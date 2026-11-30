@@ -3003,9 +3003,10 @@ namespace stan {
       // S2out/C2 entries are left unwritten.  A pair's S2 depends only on its
       // own S2/GG and on first order, so a pair kept on every step of a pass
       // is bitwise what the full carry gives.  The first order is computed for
-      // every direction: from the (a, a) pass, or a first-order pass when that
-      // pair is not selected (the same operations as the nested pass's value
-      // part, so bitwise the same).
+      // every direction from the (a, a) nested pass, run even when that pair
+      // is not selected (its second order then unwritten): a separate
+      // first-order pass is another instantiation, whose rounding the
+      // compiler need not keep the same.
       template <typename T>
       T linCmtEtaEval(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                       const double *A, int nE, int eMax,
@@ -3064,31 +3065,24 @@ namespace stan {
         Eigen::Matrix<fvv, Eigen::Dynamic, 1> ret(m);
         std::vector<fvv> d(nE);
         for (int a = 0; a < nE; a++) {
-          if (pairs != NULL && !pairs[a*eMax + a]) {
-            // first order only along a
-            std::vector<fv> d1(nE);
-            Eigen::Matrix<fv, Eigen::Dynamic, 1> ret1(m);
-            for (int c = 0; c < nE; c++) d1[c] = fv(0.0, c == a ? 1.0 : 0.0);
-            fv cp = linCmtEtaEval<fv>(p0, A, nE, eMax, G, GG, S1, S2, d1, ret1);
-            for (int i = 0; i < m; i++) S1out[i*eMax + a] = ret1(i).d_;
-            C1[a] = cp.d_;
-            if (a == 0) *val = cp.val_;
-          }
           for (int b = a; b < nE; b++) {
-            if (pairs != NULL && !pairs[a*eMax + b]) continue;
+            bool keep = pairs == NULL || pairs[a*eMax + b];
+            if (!keep && b != a) continue;
             for (int c = 0; c < nE; c++) {
               d[c] = fvv(fv(0.0, c == a ? 1.0 : 0.0), fv(c == b ? 1.0 : 0.0, 0.0));
             }
             fvv cp = linCmtEtaEval<fvv>(p0, A, nE, eMax, G, GG, S1, S2, d, ret);
             for (int i = 0; i < m; i++) {
               if (a == b) S1out[i*eMax + a] = ret(i).val_.d_;
+              if (!keep) continue;
               S2out[(i*eMax + a)*eMax + b] = ret(i).d_.d_;
               S2out[(i*eMax + b)*eMax + a] = ret(i).d_.d_;
             }
             if (a == b) C1[a] = cp.val_.d_;
+            if (a == 0 && b == 0) *val = cp.val_.val_;
+            if (!keep) continue;
             C2[a*eMax + b] = cp.d_.d_;
             C2[b*eMax + a] = cp.d_.d_;
-            if (a == 0 && b == 0) *val = cp.val_.val_;
           }
         }
       }

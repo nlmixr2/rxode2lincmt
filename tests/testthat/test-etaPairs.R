@@ -43,8 +43,8 @@
 
 test_that("a pair selection gives the full carry's selected pairs bitwise, NA elsewhere", {
   .nE <- 4L
-  # an eta x theta block with two diagonals, so directions 2 and 3 take the
-  # first-order-only pass; and one without direction 0's diagonal
+  # an eta x theta block with two diagonals, so directions 2 and 3 run their
+  # diagonal pass for the first order only; and one without direction 0's diagonal
   .sets <- list(
     rbind(c(0L, 0L), c(1L, 1L), c(0L, 2L), c(0L, 3L), c(1L, 2L), c(1L, 3L)),
     rbind(c(2L, 1L), c(3L, 3L))
