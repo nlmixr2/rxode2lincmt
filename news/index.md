@@ -4,6 +4,12 @@
 
 ### New features
 
+- `linCmt()` takes its per-thread workspace from the slot rxode2
+  recorded when it set the subject up, read through rxode2’s accessor
+  (`.rxode2ptrs()` slot 117), so a call no longer reads thread-local
+  storage. With an rxode2 that predates the accessor, the slot comes
+  from rxode2’s thread id as before.
+
 - The `linCmt()` sensitivity carry is read from rxode2’s solve buffer
   (`ind->solve`) when rxode2 sends its carry states (the new host-table
   rows `numLinCarry`, `linCmtCarryRow` and `n_all_times`), sized to each
