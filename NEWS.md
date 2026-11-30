@@ -16,6 +16,11 @@
 
 ## Bug fixes
 
+- The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
+  only when the record index or time went back, so a one-record subject
+  carried its eta sensitivities from one solve into the next.  An advance at
+  a record not after the last one advanced now starts a new pass (#36).
+
 - At a confluence the one to three compartment solutions divided by a
   vanishing difference of rates: an absorption rate at a disposition rate,
   two nearly equal disposition rates, a near-zero elimination under an
