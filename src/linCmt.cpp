@@ -168,13 +168,13 @@ static inline double *linCmtBRateSlot(rx_solving_options_ind *ind, int idx, int 
 // and read back for the same reason: the output pass re-queries an index the
 // live state has already moved past.  A slot is
 // RX_LINCMT_ORIGIN_SLOTW(m) wide: the m*RX_LINCMT_ORIGIN_MAX decomposition,
-// the `seeded` state that produced it, then the m amounts of the
-// initial-condition row (linCmtBind::originIni).  That state has to travel
+// the `seeded` state that produced it, then the m*RX_LINCMT_ORIGIN_MAX
+// propagator of the initial amounts (linCmtBind::originP).  That state has to travel
 // WITH the row rather than be read off ind->linCmtOriginSeeded, because the
 // output pass runs after iniSubject() has cleared the live flag -- which is
 // the very reason this cache exists.
-#define RX_LINCMT_ORIGIN_SLOTW(m) ((m)*RX_LINCMT_ORIGIN_MAX + 1 + (m))
-#define RX_LINCMT_ORIGIN_SLOTINI(m) ((m)*RX_LINCMT_ORIGIN_MAX + 1)
+#define RX_LINCMT_ORIGIN_SLOTW(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 1)
+#define RX_LINCMT_ORIGIN_SLOTP(m) ((m)*RX_LINCMT_ORIGIN_MAX + 1)
 static inline double *linCmtOriginSlot(rx_solving_options_ind *ind, int idx, int width, int grow) {
   if (idx < 0 || width <= 0) return NULL;
   if (IND(ind, linCmtOriginHistW) != width) {
@@ -432,13 +432,15 @@ typedef struct linCmtBind_s {
   double etaPprev[7] = {0, 0, 0, 0, 0, 0, 0};
   std::vector<double> etaGprev, etaGGprev;
   int etaHavePrev = 0;
-  // The per-origin decomposition's initial-condition row: the part of the
-  // amounts that came from the initial amounts, never read as a dose.  Row
-  // entry and output state, rolled forward with ind->linCmtOrigin /
-  // linCmtOriginOut (which have no room for it at 3 compartments + depot).
-  double originIni[RX_LINCMT_ORIGIN_MAX] = {0, 0, 0, 0};
-  double originIniOut[RX_LINCMT_ORIGIN_MAX] = {0, 0, 0, 0};
-  int originIniSet = 0;
+  // The per-origin decomposition's propagator of the initial amounts: row k
+  // is the amounts a unit initial amount in compartment k has become, laid
+  // out as ind->linCmtOrigin.  Times op->inits it is the initial-condition
+  // row, the part of the amounts never read as a dose; alone it is
+  // d amounts / d A0 (which1 = -11).  Row entry and output state, rolled
+  // forward with ind->linCmtOrigin / linCmtOriginOut.
+  double originP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
+  double originPOut[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
+  int originPSet = 0;
 } linCmtBind;
 
 // Allocated on first touch inside the solve; released with the subject in
@@ -475,7 +477,7 @@ static inline linCmtBind &linCmtBindGet(rx_solving_options_ind *ind) {
 extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
   if (IND(ind, linCmtBind) != NULL) {
     linCmtBind *b = (linCmtBind*)(IND(ind, linCmtBind));
-    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originIniSet)) {
+    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet)) {
       linCmtBind keep;
       keep.hessHist.swap(b->hessHist);
       keep.hessHave.swap(b->hessHave);
@@ -497,9 +499,9 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       memcpy(keep.etaPprev, b->etaPprev, sizeof(keep.etaPprev));
       keep.etaGprev.swap(b->etaGprev); keep.etaGGprev.swap(b->etaGGprev);
       keep.etaHavePrev = b->etaHavePrev;
-      memcpy(keep.originIni, b->originIni, sizeof(keep.originIni));
-      memcpy(keep.originIniOut, b->originIniOut, sizeof(keep.originIniOut));
-      keep.originIniSet = b->originIniSet;
+      memcpy(keep.originP, b->originP, sizeof(keep.originP));
+      memcpy(keep.originPOut, b->originPOut, sizeof(keep.originPOut));
+      keep.originPSet = b->originPSet;
       *b = std::move(keep);
       return;
     }
@@ -2594,25 +2596,41 @@ static inline double linCmtOriginIni0(rx_solving_options *op, int j) {
   return OPT(op, inits) != NULL ? OPT(op, inits)[OPT(op, linOffset) + j] : 0.0;
 }
 
-// Record this row's decomposition and initial-condition row in the per-idx
-// cache.
+// The propagator before any advance: the identity.
+static inline void linCmtOriginPident(double *P) {
+  const int st = RX_LINCMT_ORIGIN_MAX;
+  std::fill(P, P + st*st, 0.0);
+  for (int k = 0; k < st; ++k) P[k*st + k] = 1.0;
+}
+
+// The initial-condition row's amount in compartment j: what the initial
+// amounts have become under the propagator P.
+static inline double linCmtOriginIniAmt(rx_solving_options *op, const double *P,
+                                        int m, int j) {
+  double v = 0.0;
+  for (int k = 0; k < m; ++k) v += P[k*RX_LINCMT_ORIGIN_MAX + j]*linCmtOriginIni0(op, k);
+  return v;
+}
+
+// Record this row's decomposition and initial-amount propagator in the
+// per-idx cache.
 //
 // The stored flag is 1 for any usable decomposition and 2 for a poisoned one;
 // a slot never written keeps the 0 linCmtOriginSlot() zero-fills it with, so a
 // re-query can tell "this row has no answer" from "this row's answer is 0".
 // A row that only RESTORED (no advance -- the first record of a subject, whose
 // amounts are still the initial conditions) is a usable all-zero
-// decomposition whose initial-condition row is the initial amounts, but the
-// live linCmtOriginSeeded stays 0 there: it also means "the initial-condition
-// row is not set yet", which the first real advance needs.
+// decomposition whose propagator is the identity, but the live
+// linCmtOriginSeeded stays 0 there: it also means "the propagator is not set
+// yet", which the first real advance needs.
 static inline void linCmtOriginCacheRow(rx_solving_options_ind *ind, int idx, int m,
-                                       const double *O, const double *ini, int seeded) {
+                                       const double *O, const double *P, int seeded) {
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
   double *slot = linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(m), 1);
   if (slot == NULL) return;
   std::copy(O, O + m*RX_LINCMT_ORIGIN_MAX, slot);
   slot[m*RX_LINCMT_ORIGIN_MAX] = (seeded == 2) ? 2.0 : 1.0;
-  std::copy(ini, ini + m, slot + RX_LINCMT_ORIGIN_SLOTINI(m));
+  std::copy(P, P + m*RX_LINCMT_ORIGIN_MAX, slot + RX_LINCMT_ORIGIN_SLOTP(m));
 }
 
 // The per-origin decomposition of the linCmt() amounts, kept in step with the
@@ -2629,9 +2647,10 @@ static inline void linCmtOriginCacheRow(rx_solving_options_ind *ind, int idx, in
 // restricted to its own compartment.  Rounding keeps the rows summing to the
 // amounts exactly, because the residual is re-attributed every step.
 //
-// The initial amounts are not a dose: they get a row of their own
-// (linCmtBind::originIni), set from op->inits at the first advance and carried
-// like the others, so the difference never books them.  A steady-state record replaces the state outright rather than adding
+// The initial amounts are not a dose: their part of the amounts is the
+// propagator linCmtBind::originP (the identity at the first advance, carried
+// like the rows) times op->inits, so the difference never books them.
+// A steady-state record replaces the state outright rather than adding
 // to it, so its whole result belongs to the compartment the SS dose was given
 // to.  If that compartment cannot be identified the state is poisoned
 // (linCmtOriginSeeded = 2) and every later query answers NA rather than a
@@ -2663,7 +2682,7 @@ static inline void linCmtOriginRollForward(rx_solving_options_ind *ind, linCmtBi
   if (IND(ind, linCmtOriginIdx) >= 0) {
     memcpy(IND(ind, linCmtOrigin), IND(ind, linCmtOriginOut), sizeof(IND(ind, linCmtOrigin)));
     IND(ind, linCmtOriginSeeded) = IND(ind, linCmtOriginOutSeeded);
-    memcpy(b.originIni, b.originIniOut, sizeof(b.originIni));
+    memcpy(b.originP, b.originPOut, sizeof(b.originP));
   }
   IND(ind, linCmtOriginIdx) = idx;
   IND(ind, linCmtOriginSS) = IND(ind, linSS);
@@ -2675,13 +2694,13 @@ static inline void linCmtOriginRollForward(rx_solving_options_ind *ind, linCmtBi
 // seeded state to record (2 = the compartment could not be identified, so
 // nothing may be attributed).
 static inline int linCmtOriginSeedSs(rx_solving_options_ind *ind,
-                                     rx_solving_options *op, double *O, double *ini,
+                                     rx_solving_options *op, double *O, double *P,
                                      const Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
                                      int m) {
   int cmt = (IND(ind, linSS) == linCmtSsBolus) ? IND(ind, linSSbolusCmt) : IND(ind, cmt);
   int q0 = cmt - OPT(op, linOffset);
   memset(O, 0, sizeof(IND(ind, linCmtOriginOut)));
-  std::fill(ini, ini + RX_LINCMT_ORIGIN_MAX, 0.0);
+  std::fill(P, P + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, 0.0);
   if (q0 < 0 || q0 >= m || (int)fx.size() != m) return 2;
   for (int j = 0; j < m; ++j) O[q0*RX_LINCMT_ORIGIN_MAX + j] = fx(j, 0);
   return 1;
@@ -2704,20 +2723,19 @@ static inline void linCmtOriginCarryRow(stan::math::linCmtStan &lc,
 
 // Attribute whatever entered the compartments since the last advance, then
 // carry every row over this interval seeing only its own rate, and the
-// initial-condition row `ini` seeing none.  The first advance (`sIn` == 0)
-// sets `ini` to the initial amounts, so neither they nor what is left of them
-// later is booked as a dose.  Returns the seeded state to record.
+// rows of the initial-amount propagator `P` seeing none.  The first advance
+// (`sIn` == 0) sets `P` to the identity, so neither the initial amounts nor
+// what is left of them later is booked as a dose.  Returns the seeded state
+// to record.
 static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
-                                   rx_solving_options *op, double *O, double *ini,
+                                   rx_solving_options *op, double *O, double *P,
                                    const double *aPrev, const double *rate,
                                    const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
                                    int ncmt, int oral0, int trans, int m, int sIn) {
   const int st = RX_LINCMT_ORIGIN_MAX;
-  if (sIn == 0) {
-    for (int j = 0; j < m; ++j) ini[j] = linCmtOriginIni0(op, j);
-  }
+  if (sIn == 0) linCmtOriginPident(P);
   for (int j = 0; j < m; ++j) {
-    double sum = ini[j];
+    double sum = linCmtOriginIniAmt(op, P, m, j);
     for (int q = 0; q < m; ++q) sum += O[q*st + j];
     O[j*st + j] += aPrev[j] - sum;
   }
@@ -2729,7 +2747,9 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
     linCmtOriginCarryRow(lc, g, ka, O + q*st, linCmtOriginRateIdx(q, oral0), rate,
                          oral0, m);
   }
-  linCmtOriginCarryRow(lc, g, ka, ini, -1, rate, oral0, m);
+  for (int k = 0; k < m; ++k) {
+    linCmtOriginCarryRow(lc, g, ka, P + k*st, -1, rate, oral0, m);
+  }
   return 1;
 }
 
@@ -2747,21 +2767,21 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   linCmtOriginRollForward(ind, b, idx);
   double *O = IND(ind, linCmtOriginOut);
   memcpy(O, IND(ind, linCmtOrigin), sizeof(IND(ind, linCmtOriginOut)));
-  double *ini = b.originIniOut;
-  memcpy(ini, b.originIni, sizeof(b.originIniOut));
-  b.originIniSet = 1;
+  double *P = b.originPOut;
+  memcpy(P, b.originP, sizeof(b.originPOut));
+  b.originPSet = 1;
   int sIn = IND(ind, linCmtOriginSeeded), sOut;
   if (IND(ind, linSS) != 0) {
-    sOut = linCmtOriginSeedSs(ind, op, O, ini, fx, m);
+    sOut = linCmtOriginSeedSs(ind, op, O, P, fx, m);
   } else if (sIn == 2) {
     // Poisoned by an earlier record whose origin could not be identified;
     // there is nothing to attribute the amounts to any more.
     sOut = 2;
   } else {
-    sOut = linCmtOriginStep(lc, op, O, ini, aPrev, rate, th, ncmt, oral0, trans, m, sIn);
+    sOut = linCmtOriginStep(lc, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn);
   }
   IND(ind, linCmtOriginOutSeeded) = sOut;
-  linCmtOriginCacheRow(ind, idx, m, O, ini, sOut);
+  linCmtOriginCacheRow(ind, idx, m, O, P, sOut);
 }
 
 // linCmtB's which1 = -9 / -10 cases: the PER-COMPARTMENT dose-time and
@@ -2896,6 +2916,35 @@ static inline double linCmtBorigin(stan::math::linCmtStan &lc,
   return linCmtOriginDoseTime(lc, origin, th, rate, ncmt, oral0, trans, q, out, ka);
 }
 
+// linCmtB's which1 = -11: the sensitivity to the initial amounts,
+// d (output) / d A0_j, read off the propagator of the initial amounts
+// (linCmtBind::originP).  which2 = j*RX_LINCMT_ORIGIN_W2 + out, as -9/-10,
+// with j the compartment of the initial amount.  The amounts are linear in
+// A0, so the kernel's own gradient (which1 = -2, A0 held fixed) plus this
+// read times d A0 / d theta is the gradient of a model whose initial amounts
+// depend on the parameters (an initial concentration, A0 = c0*v).  It needs
+// the per-origin decomposition running (op->linCmtOriginMask != 0) and is NA
+// where -9/-10 are: a regimen the decomposition cannot follow, a poisoned
+// state.  A steady state replaces the amounts, leaving nothing of A0: 0.
+static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
+                                      rx_solving_options_ind *ind,
+                                      rx_solving_options *op,
+                                      const double *P, int seeded,
+                                      int ncmt, int oral0, int which2, int trans,
+                                      double p1, double v1, double p2, double p3,
+                                      double p4, double p5, double ka) {
+  int j, out;
+  if (!linCmtOriginDecode(lc, P, seeded, ncmt, oral0, which2, trans, &j, &out)) {
+    return NA_REAL;
+  }
+  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
+  if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) {
+    return NA_REAL;
+  }
+  if (!linCmtOriginFollows(ind, op, j, NULL)) return NA_REAL;
+  return linCmtOriginAmount(lc, P, th, oral0, j, out);
+}
+
 /*
  *  linCmtB
  *
@@ -2965,6 +3014,10 @@ static inline double linCmtBorigin(stan::math::linCmtStan &lc,
  *  reported concentration) and both need the model to declare a modeled
  *  alag()/f() on a linCmt() compartment, which is what turns the underlying
  *  decomposition on.  See linCmtBorigin() below.
+ *
+ *  When which1 is -11, the sensitivity to the initial amounts is returned:
+ *  d (output) / d A0_j, which2 = j*8 + out as for -9/-10, with the same
+ *  requirement.  See linCmtBoriginIni() below.
  *
  *  The parameter order is as follows:
  *
@@ -3605,11 +3658,14 @@ static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int ste
 // first advance (a record at the first record's time, no cached slot yet) the
 // initial-condition row is the initial amounts.  A model tracking no origin, or a later record with no
 // cached decomposition to build on, stays NA.  Writes the decomposition to O
-// (RX_LINCMT_ORIGIN_MAX squared) and *rateIdx the record whose cached rate
+// and the initial-amount propagator to P (each RX_LINCMT_ORIGIN_MAX squared;
+// no advance since the cached record leaves the propagator as it was) and
+// *rateIdx the record whose cached rate
 // applies here: the next advanced one, whose rate is the one in force after
 // this time's events (-1: none); returns the seeded state (0 or 2: NA).
 static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_options *op,
-                                       int idx, int m, double *O, int *rateIdx) {
+                                       int idx, int m, double *O, double *P,
+                                       int *rateIdx) {
   const int st = RX_LINCMT_ORIGIN_MAX;
   const int w = RX_LINCMT_ORIGIN_SLOTW(m);
   *rateIdx = -1;
@@ -3623,10 +3679,15 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   *rateIdx = linCmtOriginCached(ind, idx + 1, 1, n, w, m*st);
   if (*rateIdx < 0) *rateIdx = from;
   std::fill(O, O + st*st, 0.0);
-  if (slot != NULL) std::copy(slot, slot + m*st, O);
+  linCmtOriginPident(P);
+  if (slot != NULL) {
+    std::copy(slot, slot + m*st, O);
+    std::fill(P, P + st*st, 0.0);
+    std::copy(slot + RX_LINCMT_ORIGIN_SLOTP(m), slot + RX_LINCMT_ORIGIN_SLOTP(m) + m*st, P);
+  }
   const double *A = getAdvan(idx);
   for (int j = 0; j < m; ++j) {
-    double sum = (slot != NULL) ? slot[RX_LINCMT_ORIGIN_SLOTINI(m) + j] : linCmtOriginIni0(op, j);
+    double sum = linCmtOriginIniAmt(op, P, m, j);
     for (int q = 0; q < m; ++q) sum += O[q*st + j];
     O[j*st + j] += A[j] - sum;
   }
@@ -3656,12 +3717,22 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
   if (reQuery) {
     seeded = (origin == NULL) ? 0 : (int)origin[mOrig*RX_LINCMT_ORIGIN_MAX];
   }
+  // the initial-amount propagator (which1 = -11), as the decomposition
+  const double *P = reQuery ?
+    (origin == NULL ? NULL : origin + RX_LINCMT_ORIGIN_SLOTP(mOrig)) :
+    linCmtBindGet(ind).originPOut;
   double unsolved[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
+  double unsolvedP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
   if (reQuery && seeded == 0 && mOrig > 0 && mOrig <= RX_LINCMT_ORIGIN_MAX) {
     int rateIdx = -1;
-    seeded = linCmtOriginUnsolved(ind, op, idx, mOrig, unsolved, &rateIdx);
+    seeded = linCmtOriginUnsolved(ind, op, idx, mOrig, unsolved, unsolvedP, &rateIdx);
     origin = unsolved;
+    P = unsolvedP;
     if (rateIdx >= 0) rate = linCmtBRateSlot(ind, rateIdx, OPT(op, numLin), 0);
+  }
+  if (which1 == -11) {
+    return linCmtBoriginIni(lcb.lc, ind, op, P, seeded, ncmt, oral0, which2, trans,
+                            p1, v1, p2, p3, p4, p5, ka);
   }
   return linCmtBorigin(lcb.lc, ind, op, origin, seeded, rate, ncmt, oral0,
                        which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
@@ -3692,7 +3763,7 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   } else if (which1 == -4) {
     *out = linCmtBtransition(lcb, rx, ind, op, idx, _t, ncmt, oral0, which2, trans,
                              p1, v1, p2, p3, p4, p5, ka);
-  } else if (which1 == -9 || which1 == -10) {
+  } else if (which1 == -9 || which1 == -10 || which1 == -11) {
     *out = linCmtBoriginQuery(lcb, ind, op, idx, ncmt, oral0, which1, which2,
                               trans, p1, v1, p2, p3, p4, p5, ka);
   } else if (which1 == -7) {
@@ -4168,13 +4239,15 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
     double *slot = (mOrig > 0 && mOrig <= RX_LINCMT_ORIGIN_MAX) ?
       linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(mOrig), 1) : NULL;
     if (slot != NULL && slot[mOrig*RX_LINCMT_ORIGIN_MAX] == 0.0) {
-      // the entry state, as the rows: the initial amounts before any advance
+      // the entry state, as the rows: the identity before any advance
       const linCmtBind &b = linCmtBindGet(ind);
-      double ini[RX_LINCMT_ORIGIN_MAX];
-      for (int j = 0; j < mOrig; ++j) {
-        ini[j] = IND(ind, linCmtOriginSeeded) == 0 ? linCmtOriginIni0(op, j) : b.originIni[j];
+      double P[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
+      if (IND(ind, linCmtOriginSeeded) == 0) {
+        linCmtOriginPident(P);
+      } else {
+        memcpy(P, b.originP, sizeof(P));
       }
-      linCmtOriginCacheRow(ind, idx, mOrig, IND(ind, linCmtOrigin), ini,
+      linCmtOriginCacheRow(ind, idx, mOrig, IND(ind, linCmtOrigin), P,
                            IND(ind, linCmtOriginSeeded));
     }
   }

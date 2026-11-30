@@ -2,6 +2,13 @@
 
 ## New features
 
+- `linCmtB()` `which1 = -11` reads the sensitivity to the initial amounts,
+  d (output) / d A0_j (`which2 = j*8 + out`, as `-9`/`-10`), from a
+  propagator carried with the per-origin decomposition.  The kernel's
+  gradient plus this read times d A0 / d theta is the gradient of a model
+  whose initial amounts depend on the parameters, such as an initial
+  concentration `central(0) <- c0*v` (#26).
+
 - `linCmt()` takes its per-thread workspace from the slot rxode2 recorded when
   it set the subject up, read through rxode2's accessor (`.rxode2ptrs()` slot
   117), so a call no longer reads thread-local storage.  With an rxode2 that
