@@ -15,6 +15,9 @@
 \description{
 rxode2 calls this from its \code{.onLoad()} with the struct offsets and host
 functions described in \code{inst/include/rxode2lincmtHost.h}.  Nothing is
-validated; values are copied with bounds limits only.
+validated; values are copied with bounds limits only.  It also reads
+rxode2's own pointer table (\code{rxode2::.rxode2ptrs()}) for the accessors
+rxode2 appended there after this host table was fixed; an rxode2 without
+them leaves linCmt on its fallbacks.
 }
 \keyword{internal}

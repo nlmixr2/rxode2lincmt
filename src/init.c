@@ -16,6 +16,8 @@ SEXP _rxode2lincmt_ptrNonNull(void);
 // src/host.c
 SEXP _rxode2lincmt_iniHost(SEXP);
 SEXP _rxode2lincmt_hostInfo(void);
+SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP);
+SEXP _rxode2lincmt_hasIndSolveThread(void);
 SEXP _rxode2lincmt_hostFieldNames(void);
 // src/solComp.cpp, src/macros2micros.cpp, src/rxDerived.cpp
 SEXP _rxode2lincmt_solComp2(SEXP, SEXP, SEXP);
@@ -51,6 +53,8 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_ptrNonNull", (DL_FUNC) &_rxode2lincmt_ptrNonNull, 0},
   {"_rxode2lincmt_iniHost", (DL_FUNC) &_rxode2lincmt_iniHost, 1},
   {"_rxode2lincmt_hostInfo", (DL_FUNC) &_rxode2lincmt_hostInfo, 0},
+  {"_rxode2lincmt_iniRxode2Ptrs", (DL_FUNC) &_rxode2lincmt_iniRxode2Ptrs, 1},
+  {"_rxode2lincmt_hasIndSolveThread", (DL_FUNC) &_rxode2lincmt_hasIndSolveThread, 0},
   {"_rxode2lincmt_hostFieldNames", (DL_FUNC) &_rxode2lincmt_hostFieldNames, 0},
   {"_rxode2lincmt_solComp2", (DL_FUNC) &_rxode2lincmt_solComp2, 3},
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},

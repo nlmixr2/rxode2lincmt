@@ -81,3 +81,25 @@ test_that("before registration every offset is unset and no host function is bou
     "not linked"
   )
 })
+
+test_that("rxode2's thread-slot accessor is read from its pointer table only when the table has it", {
+  .set <- function(p) .Call(`_rxode2lincmt_iniRxode2Ptrs`, p)
+  .has <- function() .Call(`_rxode2lincmt_hasIndSolveThread`)
+  .before <- if ("rxode2" %in% loadedNamespaces()) {
+    get(".rxode2ptrs", envir = asNamespace("rxode2"))()
+  } else {
+    NULL
+  }
+  on.exit(.set(.before))
+  # no rxode2, or one whose table predates slot 117 (rxode2 5.1.8 has 117 slots)
+  .set(NULL)
+  expect_false(.has())
+  .ptr <- .rxode2lincmtPtr()[[1]]
+  .set(rep(list(.ptr), 117L))
+  expect_false(.has())
+  # an rxode2 that appended it
+  .set(rep(list(.ptr), 118L))
+  expect_true(.has())
+  .set(NULL)
+  expect_false(.has())
+})
