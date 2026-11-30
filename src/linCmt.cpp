@@ -369,6 +369,11 @@ typedef struct linB_s {
 // Pure scratch (the Eigen work matrices, the kernel object) deliberately does
 // NOT come here: it is overwritten on every call and has no meaning across
 // them, so a per-individual copy would be memory allocated to hold nothing.
+// eta-space carry: default direction stride, and the largest which1 = -39
+// accepts (every which2 encoding, at most 7*E*E - 1, stays within an int)
+#define RX_LINCMT_ETA_MAX 16
+#define RX_LINCMT_ETA_STRIDE_MAX 1024
+
 typedef struct linCmtBind_s {
   // Theta-keyed window of hoisted constants for the amortized sequential
   // row Jacobian (linCmtSeqTailJac); refilled on a theta or shape change.
@@ -401,10 +406,12 @@ typedef struct linCmtBind_s {
   // expands around one parameter vector, so a change between steps (a
   // time-varying covariate) is a carry this does not follow.
   double hessTheta[7] = {0, 0, 0, 0, 0, 0, 0};
-  // eta-space second-order carry (which1 = -30 .. -36; time-varying
+  // eta-space second-order carry (which1 = -30 .. -39; time-varying
   // parameters): this row's dp/deta and d2p/deta2 per slot, the carried
   // amounts' eta gradient/Hessian and the last row's concentration ones.
   int etaN = 0, etaPrevIdx = -1, etaValid = 1, etaScan = -1;
+  // direction stride of the sentinels' which2 encoding (which1 = -39)
+  int etaE = RX_LINCMT_ETA_MAX;
   double etaTlast = NAN;
   std::vector<double> etaG, etaGG, etaS1, etaS2, etaC1, etaC2;
   // this row's dF_c/deta and d2F_c/deta2 per linear compartment c (-37/-38):
@@ -464,7 +471,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       memcpy(keep.hessTheta, b->hessTheta, sizeof(keep.hessTheta));
       keep.etaN = b->etaN; keep.etaPrevIdx = b->etaPrevIdx;
       keep.etaValid = b->etaValid; keep.etaScan = b->etaScan;
-      keep.etaTlast = b->etaTlast;
+      keep.etaTlast = b->etaTlast; keep.etaE = b->etaE;
       keep.etaG.swap(b->etaG); keep.etaGG.swap(b->etaGG);
       keep.etaS1.swap(b->etaS1); keep.etaS2.swap(b->etaS2);
       keep.etaC1.swap(b->etaC1); keep.etaC2.swap(b->etaC2);
@@ -2052,6 +2059,19 @@ LogicalVector linCmtCarrySetFast(bool enable) {
 // [[Rcpp::export(.linCmtCarrySentinelMax)]]
 IntegerVector linCmtCarrySentinelMax() {
   return IntegerVector::create(8L);
+}
+
+//' Most directions the eta-space carry (`linCmtB(which1 = -30 .. -39)`) takes
+//'
+//' A model with more than 16 directions sets its stride with
+//' `which1 = -39`; an rxode2lincmt without this function has only the fixed
+//' stride of 16.
+//' @return integer, the largest stride `which1 = -39` accepts
+//' @keywords internal
+//' @export
+// [[Rcpp::export(.linCmtEtaDirMax)]]
+IntegerVector linCmtEtaDirMax() {
+  return IntegerVector::create(RX_LINCMT_ETA_STRIDE_MAX);
 }
 
 static inline bool lcCarryInSolve(void);
@@ -4152,7 +4172,7 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
 // Second-order reads (see linCmtBhessStep), defined at the end of this file.
 static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
                               int which1, int which2);
-// eta-space second-order carry sentinels (which1 = -30 .. -36)
+// eta-space second-order carry sentinels (which1 = -30 .. -39)
 static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
                                  linCmtBind &wsp, double _t, int ncmt, int oral0,
                                  int which1, int which2, int trans,
@@ -4190,7 +4210,7 @@ extern "C" double linCmtB(rx_solve *rx, int id,
   if (which1 == -20 || which1 == -21) {
     return linCmtBhessRead(wsp, ncmt, oral0, which1, which2);
   }
-  if (which1 <= -30 && which1 >= -38) {
+  if (which1 <= -30 && which1 >= -39) {
     return linCmtBetaSentinel(rx, ind, wsp, _t, ncmt, oral0, which1, which2, trans,
                               p1, v1, p2, p3, p4, p5, ka);
   }
@@ -4264,6 +4284,13 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 //   which1 = -36, which2 = (r*16 + a)*16 + b read d2(amount r)/deta_a deta_b
 //   which1 = -37, which2 = c*16 + a          set dF_c/deta_a        (value: p2)
 //   which1 = -38, which2 = (c*16 + a)*16 + b set d2F_c/deta_a deta_b (value: p2)
+//   which1 = -39, which2 = E                 use stride E in place of 16
+//
+// 16 is the default stride, so at most 16 directions.  A model with more
+// emits -39 with its direction count E (1 .. RX_LINCMT_ETA_STRIDE_MAX) on
+// every row before the row's sets, and encodes every which2 above with E for
+// 16.  A change of stride starts the carry over; an invalid one reads NA and
+// leaves the stride as it was.
 //
 // A bolus into linear compartment c on a row enters as F_c(eta)*amt: after
 // the advance to that row its eta derivatives, amt*dF_c and amt*d2F_c, are
@@ -4279,11 +4306,10 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 // are NA for subjects whose doses take paths this does not follow (steady
 // state, modeled lag/rate/duration (the origin redistribution),
 // replace/multiply).
-#define RX_LINCMT_ETA_MAX 16
 
 // The eta-space carry's buffers (allocated on first use).
 static inline void linCmtBetaAlloc(linCmtBind &wsp) {
-  const int E = RX_LINCMT_ETA_MAX;
+  const int E = wsp.etaE;
   if (!wsp.etaG.empty()) return;
   wsp.etaG.assign((size_t)7*E, 0.0);
   wsp.etaGG.assign((size_t)7*E*E, 0.0);
@@ -4299,7 +4325,7 @@ static inline void linCmtBetaAlloc(linCmtBind &wsp) {
 // which2 = row*E + a.
 static inline void linCmtBetaSet1(linCmtBind &wsp, std::vector<double> &v, int rows,
                                   int which2, double val) {
-  const int E = RX_LINCMT_ETA_MAX;
+  const int E = wsp.etaE;
   int r = which2 / E, a = which2 % E;
   if (which2 < 0 || r >= rows) return;
   v[r*E + a] = val;
@@ -4310,7 +4336,7 @@ static inline void linCmtBetaSet1(linCmtBind &wsp, std::vector<double> &v, int r
 // symmetric: which2 = (row*E + a)*E + b.
 static inline void linCmtBetaSet2(linCmtBind &wsp, std::vector<double> &v, int rows,
                                   int which2, double val) {
-  const int E = RX_LINCMT_ETA_MAX;
+  const int E = wsp.etaE;
   int b = which2 % E, ra = which2 / E, a = ra % E, r = ra / E;
   if (which2 < 0 || r >= rows) return;
   v[(r*E + a)*E + b] = val;
@@ -4321,7 +4347,7 @@ static inline void linCmtBetaSet2(linCmtBind &wsp, std::vector<double> &v, int r
 
 // The carry's reads (which1 = -33 .. -36), NA once it is not valid.
 static inline double linCmtBetaRead(const linCmtBind &wsp, int m, int which1, int which2) {
-  const int E = RX_LINCMT_ETA_MAX;
+  const int E = wsp.etaE;
   if (!wsp.etaValid || which2 < 0) return NA_REAL;
   switch (which1) {
   case -33: return which2 < E ? wsp.etaC1[which2] : NA_REAL;
@@ -4422,7 +4448,7 @@ static inline void linCmtBetaJump(double &s, double f, int whI, double amt) {
 // (a modeled F on an infusion, a multiply of a modeled or origin amount).
 static inline bool linCmtBetaEventCarries(linCmtBind &wsp, rx_solving_options *op,
                                           int c, int whI, int wh0, int nE) {
-  const int E = RX_LINCMT_ETA_MAX;
+  const int E = wsp.etaE;
   bool anyF = false;
   for (int a = 0; a < nE && !anyF; a++) anyF = wsp.etaF1[c*E + a] != 0.0;
   bool bolus = whI == EVIDF_NORMAL && wh0 == EVID0_REGULAR;
@@ -4439,7 +4465,7 @@ static inline bool linCmtBetaEventCarries(linCmtBind &wsp, rx_solving_options *o
 
 static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
                                    rx_solving_options *op, int idx, int m, int nE) {
-  const int E = RX_LINCMT_ETA_MAX;
+  const int E = wsp.etaE;
   if (idx < 0) return;
   int evid = getEvid(ind, IND(ind, ix)[idx]);
   int wh, cmt, wh100, whI, wh0;
@@ -4461,7 +4487,7 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
                                      linCmtBind &wsp, double _t, int ncmt, int oral0,
                                      int trans, double p1, double v1, double p2, double p3,
                                      double p4, double p5, double ka) {
-  const int E = RX_LINCMT_ETA_MAX;
+  const int E = wsp.etaE;
   if (wsp.etaScan < 0) {
     wsp.etaScan = linCmtSecondOrderUnsupported(ind, op, 1);
     if (wsp.etaScan) wsp.etaValid = 0;
@@ -4500,11 +4526,30 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   if (nE > 0 && wsp.etaValid) linCmtBetaEvent(wsp, ind, op, idx, ncmt + oral0, nE);
 }
 
+// which1 = -39: the direction stride.  A new stride drops the carry and its
+// inputs, which are encoded with the old one.
+static inline double linCmtBetaStride(linCmtBind &wsp, int which2) {
+  if (which2 < 1 || which2 > RX_LINCMT_ETA_STRIDE_MAX) return NA_REAL;
+  if (which2 == wsp.etaE) return 0.0;
+  wsp.etaE = which2;
+  std::vector<double> *bufs[] = {&wsp.etaG, &wsp.etaGG, &wsp.etaS1, &wsp.etaS2,
+                                 &wsp.etaC1, &wsp.etaC2, &wsp.etaF1, &wsp.etaF2,
+                                 &wsp.etaGprev, &wsp.etaGGprev};
+  for (std::vector<double> *v : bufs) std::vector<double>().swap(*v);
+  linCmtBetaAlloc(wsp);
+  wsp.etaN = 0;
+  wsp.etaPrevIdx = -1; // the next advance is a new pass
+  wsp.etaTlast = NAN;
+  wsp.etaHavePrev = 0;
+  return 0.0;
+}
+
 static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
                                  linCmtBind &wsp, double _t, int ncmt, int oral0,
                                  int which1, int which2, int trans,
                                  double p1, double v1, double p2, double p3,
                                  double p4, double p5, double ka) {
+  if (which1 == -39) return linCmtBetaStride(wsp, which2);
   linCmtBetaAlloc(wsp);
   switch (which1) {
   case -30: linCmtBetaSet1(wsp, wsp.etaG, 7, which2, p2); return 0.0;
