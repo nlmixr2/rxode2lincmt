@@ -2449,11 +2449,12 @@ extern "C" double linCmtA(rx_solve *rx, int id,
   (void)linCmt;
   rx_solving_options_ind *ind = RX_IND(rx, id);
   rx_solving_options *op = RXS(rx, op);
-  // rx_get_thread() honors the cross-DLL thread-id override (see rxData.cpp /
+  // The slot the subject was set up on (lcIndThread()), else rx_get_thread(),
+  // which honors the cross-DLL thread-id override (see rxData.cpp /
   // setRxThreadId): under an external OpenMP team rxode2's omp_get_thread_num()
   // would return 0 for every worker, collapsing this per-thread linCmt scratch
   // onto slot 0.
-  linA_t &lca = __linCmtA[rx_get_thread((int)__linCmtA.size())];
+  linA_t &lca = __linCmtA[lcIndThread(ind, (int)__linCmtA.size())];
   int idx = IND(ind, idx);
   // Restored row (already solved, not steady state): the amounts are in the
   // solve, so the value is the central amount over Vc -- no setup, solve or
@@ -4193,7 +4194,8 @@ extern "C" double linCmtB(rx_solve *rx, int id,
                           double ka) {
   (void)linCmt;
   // Per-thread linCmtB state (matching linCmtA pattern for thread safety)
-  int _tid = rx_get_thread(__linCmtB.size());
+  rx_solving_options_ind *ind = RX_IND(rx, id);
+  int _tid = lcIndThread(ind, (int)__linCmtB.size());
   linB_t &lcb = __linCmtB[_tid];
   // Diagnostic only (linCmtBThreads()).  The plain read in front of the
   // atomic matters: this is on the entry of a function a FOCEi fit calls
@@ -4204,7 +4206,6 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 #pragma omp atomic write
     linCmtBThreadSeen[_tid] = 1;
   }
-  rx_solving_options_ind *ind = RX_IND(rx, id);
   // The individual's own carried state: window + value memo.  Because it
   // belongs to the individual, none of the keys below need the subject id
   // any more -- this block IS the subject.

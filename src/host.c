@@ -58,6 +58,28 @@ SEXP _rxode2lincmt_iniHost(SEXP p) {
   return R_NilValue;
 }
 
+// rxode2's accessor for the subject's thread slot, read from rxode2's own
+// append-only pointer table (.rxode2ptrs(), slot 117) when that table has it;
+// NULL with an rxode2 that predates it, and linCmt then uses rx_get_thread().
+#define LC_RXODE2_PTR_IND_SOLVE_THREAD 117
+lcIndSolveThread_t _lcIndSolveThread = NULL;
+
+SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
+  _lcIndSolveThread = NULL;
+  if (TYPEOF(p) == VECSXP && Rf_length(p) > LC_RXODE2_PTR_IND_SOLVE_THREAD) {
+    SEXP e = VECTOR_ELT(p, LC_RXODE2_PTR_IND_SOLVE_THREAD);
+    if (TYPEOF(e) == EXTPTRSXP) {
+      _lcIndSolveThread = (lcIndSolveThread_t) R_ExternalPtrAddrFn(e);
+    }
+  }
+  return R_NilValue;
+}
+
+// Test hook: whether rxode2's thread-slot accessor is bound
+SEXP _rxode2lincmt_hasIndSolveThread(void) {
+  return Rf_ScalarLogical(_lcIndSolveThread != NULL);
+}
+
 // Test hook: the offsets currently held and which host functions are bound
 SEXP _rxode2lincmt_hostInfo(void) {
   SEXP off = PROTECT(Rf_allocVector(INTSXP, lcOffN));
