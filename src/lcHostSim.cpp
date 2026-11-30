@@ -434,6 +434,9 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
 struct lcSimEtaPass {
   NumericVector in[4];
   int base[4];
+  // optional pair selection: rows (a, b, from), sent with -40 on records
+  // from onwards
+  IntegerMatrix pairs;
 
   lcSimEtaPass(List ps, int n) {
     const int E = LCSIM_ETA_MAX;
@@ -445,6 +448,15 @@ struct lcSimEtaPass {
         NumericVector(b[j]);
       if (in[j].size() != b[j] && in[j].size() != (R_xlen_t)b[j]*n) {
         Rcpp::stop("linCmtEtaCarrySim: inconsistent inputs");
+      }
+    }
+    pairs = ps.containsElementNamed("pairs") ? as<IntegerMatrix>(ps["pairs"]) :
+      IntegerMatrix(0, 3);
+    if (pairs.ncol() != 3) Rcpp::stop("linCmtEtaCarrySim: inconsistent inputs");
+    for (int j = 0; j < pairs.nrow(); j++) {
+      if (pairs(j, 0) < 0 || pairs(j, 0) >= E || pairs(j, 1) < 0 || pairs(j, 1) >= E ||
+          pairs(j, 2) == NA_INTEGER) {
+        Rcpp::stop("linCmtEtaCarrySim: pair %d out of range", j + 1);
       }
     }
   }
@@ -483,17 +495,26 @@ static void lcSimEtaSet(lcSim &sim, int i, int w1, int w2, int rows,
 
 // One row of an eta-carry pass, as the generated model drives it: the value
 // call, then each nonzero input (-30/-31 per slot, -37/-38 per
-// compartment), then the advance (-32), then the reads (-33, -34).
+// compartment) and pair selection (-40), then the advance (-32), then the
+// reads (-33, -34, -36 for the m amounts).
 static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
-                        NumericMatrix &C1, NumericMatrix &C2) {
+                        NumericMatrix &C1, NumericMatrix &C2, NumericMatrix &S2) {
   const int E = LCSIM_ETA_MAX;
   sim.call(i, -1, -1);
   lcSimEtaSet(sim, i, -30, -31, 7, ps.row(0, i), ps.row(1, i));
   lcSimEtaSet(sim, i, -37, -38, 4, ps.row(2, i), ps.row(3, i));
+  for (int j = 0; j < ps.pairs.nrow(); j++) {
+    if (i >= ps.pairs(j, 2)) sim.call(i, -40, ps.pairs(j, 0)*E + ps.pairs(j, 1));
+  }
   sim.call(i, -32, 0);
   for (int a = 0; a < E; a++) {
     C1(i, a) = sim.call(i, -33, a);
-    for (int b = 0; b < E; b++) C2(i, a*E + b) = sim.call(i, -34, a*E + b);
+    for (int b = 0; b < E; b++) {
+      C2(i, a*E + b) = sim.call(i, -34, a*E + b);
+      for (int r = 0; r < sim.m; r++) {
+        S2(i, (r*E + a)*E + b) = sim.call(i, -36, (r*E + a)*E + b);
+      }
+    }
   }
 }
 
@@ -512,9 +533,12 @@ static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
 //'   d2p_k/deta_a deta_b; only `a <= b` is read) and optionally `F` (4 * 16)
 //'   and `FF` (4 * 16 * 16), the same for each compartment's bioavailability.
 //'   Each may instead hold one such block per record, record-major.
+//'   Optionally `pairs`, an integer matrix of rows `(a, b, from)`: records
+//'   `from` (0-based) onwards select pair `(a, b)` with which1 = -40.
 //' @return list with `val` (solve pass value per record) and `passes`, per
-//'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
-//'   column `a*16 + b` is d2C/deta_a deta_b)
+//'   pass a list of `C1` (records x 16, dC/deta_a), `C2` (records x 256,
+//'   column `a*16 + b` is d2C/deta_a deta_b) and `S2` (records x m*256,
+//'   column `(r*16 + a)*16 + b` is d2(amount r)/deta_a deta_b)
 //' @keywords internal
 //' @export
 // [[Rcpp::export(.linCmtEtaCarrySim)]]
@@ -545,11 +569,12 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   sim.setupStructs(3, 127, -1, 0, 0);
   NumericVector val(n, NA_REAL);
   List out(passes.size());
-  std::vector<NumericMatrix> C1s, C2s;
+  std::vector<NumericMatrix> C1s, C2s, S2s;
   for (size_t p = 0; p < layouts.size(); p++) {
     C1s.push_back(NumericMatrix(n, E));
     C2s.push_back(NumericMatrix(n, E*E));
-    out[p] = List::create(_["C1"] = C1s[p], _["C2"] = C2s[p]);
+    S2s.push_back(NumericMatrix(n, m*E*E));
+    out[p] = List::create(_["C1"] = C1s[p], _["C2"] = C2s[p], _["S2"] = S2s[p]);
   }
   sim.bind();
   sim.solvePass(val);
@@ -557,7 +582,7 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   for (size_t p = 0; p < layouts.size(); p++) {
     for (int i = 0; i < n; i++) {
       sim.ind.idx = i;
-      lcSimEtaRow(sim, i, layouts[p], C1s[p], C2s[p]);
+      lcSimEtaRow(sim, i, layouts[p], C1s[p], C2s[p], S2s[p]);
     }
   }
   sim.unbind();

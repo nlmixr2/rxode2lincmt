@@ -2997,56 +2997,89 @@ namespace stan {
       // stride; G is 7 x eMax (slot-major), GG 7 x eMax x eMax, S1 m x eMax,
       // S2 m x eMax x eMax.  Outputs the new S1/S2 and the concentration's
       // gradient C1 (eMax) and Hessian C2 (eMax x eMax).
+      //
+      // pairs (eMax x eMax, symmetric; NULL = all) selects the (a, b) pairs
+      // whose second order is computed, one nested pass each; the others'
+      // S2out/C2 entries are left unwritten.  A pair's S2 depends only on its
+      // own S2/GG and on first order, so a pair kept on every step of a pass
+      // is bitwise what the full carry gives.  The first order is computed for
+      // every direction: from the (a, a) pass, or a first-order pass when that
+      // pair is not selected (the same operations as the nested pass's value
+      // part, so bitwise the same).
+      template <typename T>
+      T linCmtEtaEval(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                      const double *A, int nE, int eMax,
+                      const double *G, const double *GG,
+                      const double *S1, const double *S2,
+                      const std::vector<T>& d,
+                      Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
+        int m = ncmt_ + oral0_;
+        int n = ncmt_*2 + oral0_;
+        Eigen::Matrix<T, Eigen::Dynamic, 1> th(n), yp(m);
+        for (int k = 0; k < n; k++) {
+          T x = p0(k);
+          for (int c = 0; c < nE; c++) {
+            double g = G[k*eMax + c];
+            if (g != 0.0) x += g*d[c];
+            for (int e = 0; e < nE; e++) {
+              double gg = GG[(k*eMax + c)*eMax + e];
+              if (gg != 0.0) x += 0.5*gg*d[c]*d[e];
+            }
+          }
+          th(k) = x;
+        }
+        for (int i = 0; i < m; i++) {
+          T y = A[i];
+          for (int c = 0; c < nE; c++) {
+            double s1 = S1[i*eMax + c];
+            if (s1 != 0.0) y += s1*d[c];
+            for (int e = 0; e < nE; e++) {
+              double s2 = S2[(i*eMax + c)*eMax + e];
+              if (s2 != 0.0) y += 0.5*s2*d[c]*d[e];
+            }
+          }
+          yp(i) = y;
+        }
+        Eigen::Matrix<T, Eigen::Dynamic, 2> g =
+          stan::math::macros2micros(th, ncmt_, trans_);
+        T ka = 0.0;
+        if (oral0_) ka = th(ncmt_*2);
+        ret.resize(m);
+        if (ncmt_ == 1) linCmtStan1<T>(g, yp, ka, ret);
+        else if (ncmt_ == 2) linCmtStan2<T>(g, yp, ka, ret);
+        else linCmtStan3<T>(g, yp, ka, ret);
+        return ret(oral0_) / getVcT<T>(th);
+      }
+
       void linCmtEtaStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                          const double *A, int nE, int eMax,
                          const double *G, const double *GG,
                          const double *S1, const double *S2,
                          double *S1out, double *S2out,
-                         double *C1, double *C2, double *val) const {
+                         double *C1, double *C2, double *val,
+                         const unsigned char *pairs = NULL) const {
         typedef stan::math::fvar<double> fv;
         typedef stan::math::fvar<fv> fvv;
         int m = ncmt_ + oral0_;
-        int n = ncmt_*2 + oral0_;
-        Eigen::Matrix<fvv, Eigen::Dynamic, 1> th(n), yp(m), ret(m);
+        Eigen::Matrix<fvv, Eigen::Dynamic, 1> ret(m);
         std::vector<fvv> d(nE);
         for (int a = 0; a < nE; a++) {
+          if (pairs != NULL && !pairs[a*eMax + a]) {
+            // first order only along a
+            std::vector<fv> d1(nE);
+            Eigen::Matrix<fv, Eigen::Dynamic, 1> ret1(m);
+            for (int c = 0; c < nE; c++) d1[c] = fv(0.0, c == a ? 1.0 : 0.0);
+            fv cp = linCmtEtaEval<fv>(p0, A, nE, eMax, G, GG, S1, S2, d1, ret1);
+            for (int i = 0; i < m; i++) S1out[i*eMax + a] = ret1(i).d_;
+            C1[a] = cp.d_;
+            if (a == 0) *val = cp.val_;
+          }
           for (int b = a; b < nE; b++) {
+            if (pairs != NULL && !pairs[a*eMax + b]) continue;
             for (int c = 0; c < nE; c++) {
               d[c] = fvv(fv(0.0, c == a ? 1.0 : 0.0), fv(c == b ? 1.0 : 0.0, 0.0));
             }
-            for (int k = 0; k < n; k++) {
-              fvv x = p0(k);
-              for (int c = 0; c < nE; c++) {
-                double g = G[k*eMax + c];
-                if (g != 0.0) x += g*d[c];
-                for (int e = 0; e < nE; e++) {
-                  double gg = GG[(k*eMax + c)*eMax + e];
-                  if (gg != 0.0) x += 0.5*gg*d[c]*d[e];
-                }
-              }
-              th(k) = x;
-            }
-            for (int i = 0; i < m; i++) {
-              fvv y = A[i];
-              for (int c = 0; c < nE; c++) {
-                double s1 = S1[i*eMax + c];
-                if (s1 != 0.0) y += s1*d[c];
-                for (int e = 0; e < nE; e++) {
-                  double s2 = S2[(i*eMax + c)*eMax + e];
-                  if (s2 != 0.0) y += 0.5*s2*d[c]*d[e];
-                }
-              }
-              yp(i) = y;
-            }
-            Eigen::Matrix<fvv, Eigen::Dynamic, 2> g =
-              stan::math::macros2micros(th, ncmt_, trans_);
-            fvv ka = 0.0;
-            if (oral0_) ka = th(ncmt_*2);
-            ret.resize(m);
-            if (ncmt_ == 1) linCmtStan1<fvv>(g, yp, ka, ret);
-            else if (ncmt_ == 2) linCmtStan2<fvv>(g, yp, ka, ret);
-            else linCmtStan3<fvv>(g, yp, ka, ret);
-            fvv cp = ret(oral0_) / getVcT<fvv>(th);
+            fvv cp = linCmtEtaEval<fvv>(p0, A, nE, eMax, G, GG, S1, S2, d, ret);
             for (int i = 0; i < m; i++) {
               if (a == b) S1out[i*eMax + a] = ret(i).val_.d_;
               S2out[(i*eMax + a)*eMax + b] = ret(i).d_.d_;

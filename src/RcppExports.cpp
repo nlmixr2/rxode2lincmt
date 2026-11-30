@@ -197,6 +197,16 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// linCmtEtaPairMask
+IntegerVector linCmtEtaPairMask();
+RcppExport SEXP _rxode2lincmt_linCmtEtaPairMask() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(linCmtEtaPairMask());
+    return rcpp_result_gen;
+END_RCPP
+}
 // linCmtCarryMaxPairs
 IntegerVector linCmtCarryMaxPairs();
 RcppExport SEXP _rxode2lincmt_linCmtCarryMaxPairs() {
