@@ -4,8 +4,10 @@
 
 test_that("the host table is restored after a simulated solve", {
   .before <- .rxode2lincmtHostInfo()
+  .acc <- .Call(`_rxode2lincmt_hasCarryAccessors`)
   .hsRun(.hsEv(0L), .hsPar(1L, 0L), 1L, 0L)
   expect_identical(.rxode2lincmtHostInfo(), .before)
+  expect_identical(.Call(`_rxode2lincmt_hasCarryAccessors`), .acc)
 })
 
 for (.ncmt in 1:3) {

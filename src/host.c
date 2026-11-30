@@ -95,9 +95,10 @@ SEXP _rxode2lincmt_hasIndSolveThread(void) {
   return Rf_ScalarLogical(_lcIndSolveThread != NULL);
 }
 
-// Test hook: whether rxode2's carry accessors are bound
+// Test hook: whether rxode2's carry accessors are bound (all three or none)
 SEXP _rxode2lincmt_hasCarryAccessors(void) {
-  return Rf_ScalarLogical(_lcIndLinCmtCarryRow != NULL);
+  return Rf_ScalarLogical(_lcIndNAllTimes != NULL && _lcOpNumLinCarry != NULL &&
+                          _lcIndLinCmtCarryRow != NULL);
 }
 
 // Test hook: the offsets currently held and which host functions are bound

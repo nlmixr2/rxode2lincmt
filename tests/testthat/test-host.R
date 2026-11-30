@@ -119,12 +119,18 @@ test_that("rxode2's carry accessors are bound only when its pointer table has al
     .set(rep(list(.ptr), .n))
     expect_false(.has())
   }
-  .p <- rep(list(.ptr), 121L)
-  .p[120L] <- list(NULL)
-  .set(.p)
-  expect_false(.has())
+  # each of slots 118-120 (R indices 119-121) missing alone
+  for (.i in 119:121) {
+    .p <- rep(list(.ptr), 121L)
+    .p[.i] <- list(NULL)
+    .set(.p)
+    expect_false(.has())
+    expect_identical(.linCmtCarryMaxPairs(), 8L)
+  }
   .set(rep(list(.ptr), 121L))
   expect_true(.has())
+  expect_identical(.linCmtCarryMaxPairs(), .Machine$integer.max)
   .set(NULL)
   expect_false(.has())
+  expect_identical(.linCmtCarryMaxPairs(), 8L)
 })
