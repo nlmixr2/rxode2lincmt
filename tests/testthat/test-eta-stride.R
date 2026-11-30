@@ -264,6 +264,9 @@ test_that("a stride change or an invalid stride reads NA for the rest of the pas
   expect_true(all(is.na(.bad$r$calls[, 2])))
   expect_identical(.reads(.bad)[1, ], .reads(.ok)[1, ])
   expect_true(all(is.na(.reads(.bad)[-1, ])))
+  # under a refused stride alone the row's sets are ignored: every read is NA
+  .last <- .etaRun(.nDir, 1025L, .w, .u)
+  expect_true(all(is.na(.reads(.last))))
   .zero <- .etaRun(.nDir, c(0L, 20L), .w, .u)
   expect_true(all(is.na(.zero$r$calls[, 1])))
   expect_identical(.reads(.zero)[1, ], .reads(.ok)[1, ])

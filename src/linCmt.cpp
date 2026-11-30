@@ -4325,12 +4325,12 @@ static inline void linCmtBetaAlloc(linCmtBind &wsp) {
 }
 
 // A first-order input (which1 = -30 per slot, -37 per compartment):
-// which2 = row*E + a.
+// which2 = row*E + a; ignored under a refused stride (which1 = -39).
 static inline void linCmtBetaSet1(linCmtBind &wsp, std::vector<double> &v, int rows,
                                   int which2, double val) {
   const int E = wsp.etaE;
   int r = which2 / E, a = which2 % E;
-  if (which2 < 0 || r >= rows) return;
+  if (which2 < 0 || r >= rows || wsp.etaEbad) return;
   v[r*E + a] = val;
   if (a + 1 > wsp.etaN) wsp.etaN = a + 1;
 }
@@ -4341,7 +4341,7 @@ static inline void linCmtBetaSet2(linCmtBind &wsp, std::vector<double> &v, int r
                                   int which2, double val) {
   const int E = wsp.etaE;
   int b = which2 % E, ra = which2 / E, a = ra % E, r = ra / E;
-  if (which2 < 0 || r >= rows) return;
+  if (which2 < 0 || r >= rows || wsp.etaEbad) return;
   v[(r*E + a)*E + b] = val;
   v[(r*E + b)*E + a] = val;
   int mx = a > b ? a : b;
