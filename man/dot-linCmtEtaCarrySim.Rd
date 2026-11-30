@@ -37,8 +37,10 @@ record}
 
 \item{passes}{list of direction layouts, each a list with \code{G} (7 * 16,
 element \code{k*16 + a} is dp_k/deta_a for slot k of (p1, v1, p2, p3, p4,
-p5, ka at 2*ncmt)) and \code{GG} (7 * 16 * 16, element \code{(k*16 + a)*16 + b}
-is d2p_k/deta_a deta_b; only \code{a <= b} is read)}
+p5, ka at 2*ncmt)), \code{GG} (7 * 16 * 16, element \code{(k*16 + a)*16 + b} is
+d2p_k/deta_a deta_b; only \code{a <= b} is read) and optionally \code{F} (4 * 16)
+and \code{FF} (4 * 16 * 16), the same for each compartment's bioavailability.
+Each may instead hold one such block per record, record-major.}
 }
 \value{
 list with \code{val} (solve pass value per record) and \code{passes}, per

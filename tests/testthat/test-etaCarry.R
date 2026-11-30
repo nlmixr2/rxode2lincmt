@@ -1,4 +1,4 @@
-# linCmtB()'s eta-space carry (which1 = -30 .. -34) driven on stand-in solver
+# linCmtB()'s eta-space carry (which1 = -30 .. -38) driven on stand-in solver
 # structs (.linCmtEtaCarrySim(), no rxode2), against finite differences.
 # Helpers are in helper-etaCarry.R and helper-hostSim.R.
 
@@ -14,23 +14,24 @@
 # between V's and ka's directions
 .ecLayoutA <- function() {
   .ecLayout(
-    data.frame(k = c(0L, 1L, 2L, 2L), a = c(0L, 1L, 0L, 2L), g = c(0.3, 2, 0.1, 0.2)),
-    data.frame(k = c(0L, 1L, 2L), a = c(0L, 1L, 0L), b = c(0L, 1L, 2L), g = c(0.05, 0.5, 0.02))
+    data.frame(r = c(0L, 1L, 2L, 2L), a = c(0L, 1L, 0L, 2L), g = c(0.3, 2, 0.1, 0.2)),
+    data.frame(r = c(0L, 1L, 2L), a = c(0L, 1L, 0L), b = c(0L, 1L, 2L), g = c(0.05, 0.5, 0.02))
   )
 }
 
 test_that("the eta carry matches finite differences with a time-varying parameter", {
-  .cs <- .ecCase()
+  .ecExpectFd(.ecCase(), 1L, 1L, .ecLayoutA(), 3L)
+})
+
+test_that("the eta carry follows a modeled bioavailability on the depot", {
   .lay <- .ecLayoutA()
-  .r <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.lay))
-  .c <- .ecCarry(.r$passes[[1]], 3L)
-  .fd <- .ecFd(.cs$ev, .cs$theta, 1L, 1L, .lay, 3L)
-  .w <- !is.na(.r$val)
-  expect_true(sum(.w) > 5L)
-  expect_equal(.c$C1[.w, ], .fd$C1[.w, ], tolerance = 1e-6)
-  expect_equal(.c$C2[.w, , ], .fd$C2[.w, , ], tolerance = 1e-4)
-  # directions past the layout's carry nothing
-  expect_true(all(.r$passes[[1]]$C1[, 4:16] == 0))
+  .f <- .ecLayout(
+    f1 = data.frame(r = 0L, a = c(1L, 3L), g = c(0.2, -0.1)),
+    f2 = data.frame(r = 0L, a = 3L, b = 3L, g = 0.04)
+  )
+  .lay$F <- .f$F
+  .lay$FF <- .f$FF
+  .ecExpectFd(.ecCase(), 1L, 1L, .lay, 4L)
 })
 
 test_that("a second pass of the same layout repeats the first", {

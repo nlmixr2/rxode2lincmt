@@ -382,32 +382,67 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
 // linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's storage stride
 #define LCSIM_ETA_MAX 16
 
-// One row of an eta-carry pass, as the generated model drives it: the
-// value call, then each nonzero dp_k/deta_a (-30) and d2p_k/deta_a deta_b
-// (-31, a <= b), then the advance (-32), then the reads (-33, -34).
-static void lcSimEtaRow(lcSim &sim, int i, const NumericVector &G,
-                        const NumericVector &GG, NumericMatrix &C1,
-                        NumericMatrix &C2) {
+// One pass's direction layout: G (7 x E), GG (7 x E x E), F (4 x E), FF
+// (4 x E x E), each either one block for every record or one per record.
+struct lcSimEtaPass {
+  NumericVector in[4];
+  int base[4];
+
+  lcSimEtaPass(List ps, int n) {
+    const int E = LCSIM_ETA_MAX;
+    const char *nm[4] = {"G", "GG", "F", "FF"};
+    const int b[4] = {7*E, 7*E*E, 4*E, 4*E*E};
+    for (int j = 0; j < 4; j++) {
+      base[j] = b[j];
+      in[j] = ps.containsElementNamed(nm[j]) ? as<NumericVector>(ps[nm[j]]) :
+        NumericVector(b[j]);
+      if (in[j].size() != b[j] && in[j].size() != (R_xlen_t)b[j]*n) {
+        Rcpp::stop("linCmtEtaCarrySim: inconsistent inputs");
+      }
+    }
+  }
+
+  // record i's block of input j
+  const double *row(int j, int i) const {
+    R_xlen_t off = in[j].size() == base[j] ? 0 : (R_xlen_t)i*base[j];
+    return in[j].begin() + off;
+  }
+};
+
+// Set each nonzero entry of one input: first order (which1 w1, which2 =
+// r*E + a) for rows rows, or second order (w2, (r*E + a)*E + b, a <= b).
+static void lcSimEtaSet(lcSim &sim, int i, int w1, int w2, int rows,
+                        const double *g1, const double *g2) {
   const int E = LCSIM_ETA_MAX;
   rx_solve *prx = (rx_solve*)&sim.rx;
   NumericMatrix &th = sim.theta;
-  sim.call(i, -1, -1);
-  for (int k = 0; k < 7; k++) {
+  for (int r = 0; r < rows; r++) {
     for (int a = 0; a < E; a++) {
-      double g = G[k*E + a];
+      double g = g1[r*E + a];
       if (g != 0.0) {
-        linCmtB(prx, 0, sim.t[i], 0, sim.ncmt, sim.oral0, -30, k*E + a, sim.trans,
+        linCmtB(prx, 0, sim.t[i], 0, sim.ncmt, sim.oral0, w1, r*E + a, sim.trans,
                 th(i, 0), th(i, 1), g, th(i, 3), th(i, 4), th(i, 5), th(i, 6));
       }
       for (int b = a; b < E; b++) {
-        int w = (k*E + a)*E + b;
-        if (GG[w] != 0.0) {
-          linCmtB(prx, 0, sim.t[i], 0, sim.ncmt, sim.oral0, -31, w, sim.trans,
-                  th(i, 0), th(i, 1), GG[w], th(i, 3), th(i, 4), th(i, 5), th(i, 6));
+        int w = (r*E + a)*E + b;
+        if (g2[w] != 0.0) {
+          linCmtB(prx, 0, sim.t[i], 0, sim.ncmt, sim.oral0, w2, w, sim.trans,
+                  th(i, 0), th(i, 1), g2[w], th(i, 3), th(i, 4), th(i, 5), th(i, 6));
         }
       }
     }
   }
+}
+
+// One row of an eta-carry pass, as the generated model drives it: the value
+// call, then each nonzero input (-30/-31 per slot, -37/-38 per
+// compartment), then the advance (-32), then the reads (-33, -34).
+static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
+                        NumericMatrix &C1, NumericMatrix &C2) {
+  const int E = LCSIM_ETA_MAX;
+  sim.call(i, -1, -1);
+  lcSimEtaSet(sim, i, -30, -31, 7, ps.row(0, i), ps.row(1, i));
+  lcSimEtaSet(sim, i, -37, -38, 4, ps.row(2, i), ps.row(3, i));
   sim.call(i, -32, 0);
   for (int a = 0; a < E; a++) {
     C1(i, a) = sim.call(i, -33, a);
@@ -426,8 +461,10 @@ static void lcSimEtaRow(lcSim &sim, int i, const NumericVector &G,
 //' @inheritParams .linCmtHostSim
 //' @param passes list of direction layouts, each a list with `G` (7 * 16,
 //'   element `k*16 + a` is dp_k/deta_a for slot k of (p1, v1, p2, p3, p4,
-//'   p5, ka at 2*ncmt)) and `GG` (7 * 16 * 16, element `(k*16 + a)*16 + b`
-//'   is d2p_k/deta_a deta_b; only `a <= b` is read)
+//'   p5, ka at 2*ncmt)), `GG` (7 * 16 * 16, element `(k*16 + a)*16 + b` is
+//'   d2p_k/deta_a deta_b; only `a <= b` is read) and optionally `F` (4 * 16)
+//'   and `FF` (4 * 16 * 16), the same for each compartment's bioavailability.
+//'   Each may instead hold one such block per record, record-major.
 //' @return list with `val` (solve pass value per record) and `passes`, per
 //'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
 //'   column `a*16 + b` is d2C/deta_a deta_b)
@@ -445,12 +482,9 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   IntegerMatrix calls(0, 2);
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
              ss, ssTau, ssVar, ssCmt);
+  std::vector<lcSimEtaPass> layouts;
   for (R_xlen_t p = 0; p < passes.size(); p++) {
-    List ps = passes[p];
-    NumericVector G = ps["G"], GG = ps["GG"];
-    if (G.size() != 7*E || GG.size() != 7*E*E) {
-      Rcpp::stop("linCmtEtaCarrySim: inconsistent inputs");
-    }
+    layouts.push_back(lcSimEtaPass(as<List>(passes[p]), n));
   }
   lcSim sim;
   sim.t = t; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = doseRate;
@@ -467,13 +501,11 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   sim.solvePass(val);
   List out(passes.size());
   sim.ind._rxFlag = 11;
-  for (R_xlen_t p = 0; p < passes.size(); p++) {
-    List ps = passes[p];
-    NumericVector G = ps["G"], GG = ps["GG"];
+  for (size_t p = 0; p < layouts.size(); p++) {
     NumericMatrix C1(n, E), C2(n, E*E);
     for (int i = 0; i < n; i++) {
       sim.ind.idx = i;
-      lcSimEtaRow(sim, i, G, GG, C1, C2);
+      lcSimEtaRow(sim, i, layouts[p], C1, C2);
     }
     out[p] = List::create(_["C1"] = C1, _["C2"] = C2);
   }
