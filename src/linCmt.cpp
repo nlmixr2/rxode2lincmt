@@ -409,7 +409,10 @@ typedef struct linCmtBind_s {
   // eta-space second-order carry (which1 = -30 .. -39; time-varying
   // parameters): this row's dp/deta and d2p/deta2 per slot, the carried
   // amounts' eta gradient/Hessian and the last row's concentration ones.
-  int etaN = 0, etaPrevIdx = -1, etaValid = 1, etaScan = -1;
+  // The inputs (etaG, etaGG, etaF1, etaF2) are row-local: cleared once the
+  // row's advance has used them.  etaN is the pass's direction count,
+  // etaNrow the count this row's inputs reach.
+  int etaN = 0, etaNrow = 0, etaPrevIdx = -1, etaValid = 1, etaScan = -1;
   // direction stride of the sentinels' which2 encoding (which1 = -39), and
   // whether the last -39 was refused (the row's encoding is then unknown)
   int etaE = RX_LINCMT_ETA_MAX, etaEbad = 0;
@@ -470,7 +473,8 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.hessLast = b->hessLast;
       keep.hessUnsupported = b->hessUnsupported;
       memcpy(keep.hessTheta, b->hessTheta, sizeof(keep.hessTheta));
-      keep.etaN = b->etaN; keep.etaPrevIdx = b->etaPrevIdx;
+      keep.etaN = b->etaN; keep.etaNrow = b->etaNrow;
+      keep.etaPrevIdx = b->etaPrevIdx;
       keep.etaValid = b->etaValid; keep.etaScan = b->etaScan;
       keep.etaTlast = b->etaTlast; keep.etaE = b->etaE;
       keep.etaEbad = b->etaEbad;
@@ -4320,6 +4324,11 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 // advance; they are row-local, so the generated model sets them on every
 // row.
 //
+// Every input is row-local: the advance clears them once used, so an entry
+// a row does not set is 0, never a value left by an earlier row, pass or
+// model.  The direction count is the highest one set since the pass began,
+// so callers may order and number their directions differently.
+//
 // k is the full parameter slot (p1, v1, p2, p3, p4, p5, ka at 2*ncmt).  The
 // advance takes the interval from its own previous invocation and the prior
 // amounts from the record it last advanced to, as the first-order carry
@@ -4351,7 +4360,7 @@ static inline void linCmtBetaSet1(linCmtBind &wsp, std::vector<double> &v, int r
   int r = which2 / E, a = which2 % E;
   if (which2 < 0 || r >= rows || wsp.etaEbad) return;
   v[r*E + a] = val;
-  if (a + 1 > wsp.etaN) wsp.etaN = a + 1;
+  if (a + 1 > wsp.etaNrow) wsp.etaNrow = a + 1;
 }
 
 // A second-order input (which1 = -31 per slot, -38 per compartment),
@@ -4364,7 +4373,7 @@ static inline void linCmtBetaSet2(linCmtBind &wsp, std::vector<double> &v, int r
   v[(r*E + a)*E + b] = val;
   v[(r*E + b)*E + a] = val;
   int mx = a > b ? a : b;
-  if (mx + 1 > wsp.etaN) wsp.etaN = mx + 1;
+  if (mx + 1 > wsp.etaNrow) wsp.etaNrow = mx + 1;
 }
 
 // The carry's reads (which1 = -33 .. -36), NA once it is not valid.
@@ -4518,6 +4527,8 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   }
   int idx = IND(ind, idx);
   bool restart = linCmtBetaRestart(wsp, ind, idx, _t);
+  wsp.etaN = (restart || wsp.etaNrow > wsp.etaN) ? wsp.etaNrow : wsp.etaN;
+  wsp.etaNrow = 0;
   double dt = ISNAN(wsp.etaTlast) ? 0.0 : (_t - wsp.etaTlast);
   int from = (wsp.etaPrevIdx >= 0 && !restart) ? wsp.etaPrevIdx : idx;
   wsp.etaTlast = _t;
@@ -4528,7 +4539,11 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
   // this row's local parameter model becomes the previous one for the next
   // interval
-  std::vector<double> Gcur = wsp.etaG, GGcur = wsp.etaGG;
+  std::vector<double> Gcur, GGcur;
+  Gcur.swap(wsp.etaG);
+  GGcur.swap(wsp.etaGG);
+  std::fill(wsp.etaC1.begin(), wsp.etaC1.end(), 0.0);
+  std::fill(wsp.etaC2.begin(), wsp.etaC2.end(), 0.0);
   const double *Guse = NULL, *GGuse = NULL;
   linCmtBetaInterval(wsp, idx, dt, nE, th, Gcur, GGcur, &Guse, &GGuse);
   if (nE > 0 && wsp.etaValid) {
@@ -4548,6 +4563,13 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   wsp.etaGprev.swap(Gcur);
   wsp.etaGGprev.swap(GGcur);
   if (nE > 0 && wsp.etaValid) linCmtBetaEvent(wsp, ind, op, idx, ncmt + oral0, nE);
+  // the next row sets its own inputs (the old previous row's buffers reused)
+  wsp.etaG.swap(Gcur);
+  wsp.etaGG.swap(GGcur);
+  wsp.etaG.assign((size_t)7*E, 0.0);
+  wsp.etaGG.assign((size_t)7*E*E, 0.0);
+  std::fill(wsp.etaF1.begin(), wsp.etaF1.end(), 0.0);
+  std::fill(wsp.etaF2.begin(), wsp.etaF2.end(), 0.0);
 }
 
 // which1 = -39: the direction stride.  A new stride drops the carry and its
@@ -4570,6 +4592,7 @@ static inline double linCmtBetaStride(linCmtBind &wsp, int which2) {
   for (std::vector<double> *v : bufs) std::vector<double>().swap(*v);
   linCmtBetaAlloc(wsp);
   wsp.etaN = 0;
+  wsp.etaNrow = 0;
   wsp.etaHavePrev = 0;
   // inside a pass the carried state is gone: refuse the rest of the pass
   if (wsp.etaPrevIdx >= 0) wsp.etaValid = 0;

@@ -69,3 +69,26 @@ test_that("a one-record subject starts a new pass at every solve", {
   expect_identical(.r$passes[[2]], .r$passes[[1]])
   expect_identical(.r$passes[[3]], .one$passes[[1]])
 })
+
+test_that("a pass's carry does not depend on the layout of the pass before it", {
+  .cs <- .ecCase()
+  .a <- .ecLayoutA()
+  # two directions in the other order: V on 0, CL on 1
+  .b <- .ecLayout(
+    data.frame(k = c(1L, 0L), a = c(0L, 1L), g = c(2, 0.3)),
+    data.frame(k = 0L, a = 1L, b = 1L, g = 0.05)
+  )
+  .fresh <- function(lay) .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(lay))$passes[[1]]
+  .ab <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.a, .b))$passes
+  expect_identical(.ab[[2]], .fresh(.b))
+  .ba <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.b, .a))$passes
+  expect_identical(.ba[[2]], .fresh(.a))
+  # and the second layout's carry is its own derivatives
+  .r <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.a, .b))
+  .c <- .ecCarry(.r$passes[[2]], 2L)
+  .fd <- .ecFd(.cs$ev, .cs$theta, 1L, 1L, .b, 2L)
+  .w <- !is.na(.r$val)
+  expect_equal(.c$C1[.w, ], .fd$C1[.w, ], tolerance = 1e-6)
+  expect_equal(.c$C2[.w, , ], .fd$C2[.w, , ], tolerance = 1e-4)
+  expect_true(all(.r$passes[[2]]$C1[, 3:16] == 0))
+})
