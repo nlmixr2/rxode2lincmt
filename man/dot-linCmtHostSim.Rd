@@ -28,7 +28,8 @@
   originMask,
   hPar,
   hStep,
-  forwardMax
+  forwardMax,
+  inits
 )
 }
 \arguments{
@@ -82,6 +83,9 @@ amount per record}
 
 \item{forwardMax}{\code{linCmtForwardMax}: the most points the forward
 difference methods use (rxode2's default is 2)}
+
+\item{inits}{initial amounts of the linCmt states (\code{op->inits}), length
+\code{ncmt + oral0}, or length 0 for none}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass

@@ -536,7 +536,7 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   NumericVector ssTau(n), ssVar(n), linH(7);
   IntegerMatrix calls(0, 2);
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
-             ss, ssTau, ssVar, ssCmt);
+             ss, ssTau, ssVar, ssCmt, NumericVector(0));
   std::vector<lcSimEtaPass> layouts;
   for (R_xlen_t p = 0; p < passes.size(); p++) {
     layouts.push_back(lcSimEtaPass(as<List>(passes[p]), n));

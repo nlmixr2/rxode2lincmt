@@ -7,12 +7,13 @@
 .oiInits <- function(m) c(30, 50, 10, 5)[seq_len(m)]
 
 # a bolus into state 0 at 0, a bolus into the last dosable state at 12, with
-# observations at both dose times
+# observations at both dose times; the subject starts on an observation, so
+# moving the first dose does not move the initial amounts with it
 .oiEv <- function(oral0) {
   .ev <- data.frame(
-    time = c(0, 0, 0.5, 2, 6, 12, 12, 12.5, 18, 24),
-    cmt = c(0L, -1L, -1L, -1L, -1L, oral0, -1L, -1L, -1L, -1L),
-    amt = c(100, 0, 0, 0, 0, 40, 0, 0, 0, 0),
+    time = c(0, 0, 0, 0.5, 2, 6, 12, 12, 12.5, 18, 24),
+    cmt = c(-1L, 0L, -1L, -1L, -1L, -1L, oral0, -1L, -1L, -1L, -1L),
+    amt = c(0, 100, 0, 0, 0, 0, 40, 0, 0, 0, 0),
     rate = 0
   )
   .ev
@@ -46,10 +47,7 @@ test_that("initial amounts reach the value and the parameter gradient", {
       .ref <- .hsRef(.ev, .p, .ncmt, .oral0, inits = .ini)
       .a <- .hsRun(.ev, .p, .ncmt, .oral0, inits = .ini)
       expect_equal(.a$lhs, .ref$lhs, tolerance = 1e-10)
-      .b <- .hsRun(.ev, .p, .ncmt, .oral0,
-        useB = TRUE, calls = .hsJgCalls(.ncmt, .oral0),
-        inits = .ini
-      )
+      .b <- .hsRun(.ev, .p, .ncmt, .oral0, useB = TRUE, calls = .hsJgCalls(.ncmt, .oral0), inits = .ini)
       expect_equal(.b$lhs, .ref$lhs, tolerance = 1e-10)
       .idx <- .hsIdx(.ncmt, .oral0)
       .fd <- vapply(
@@ -61,7 +59,8 @@ test_that("initial amounts reach the value and the parameter gradient", {
           .dn <- .p
           .dn[.j] <- .dn[.j] - .h
           (.hsRun(.ev, .up, .ncmt, .oral0, inits = .ini)$lhs -
-            .hsRun(.ev, .dn, .ncmt, .oral0, inits = .ini)$lhs) / (2 * .h)
+            .hsRun(.ev, .dn, .ncmt, .oral0, inits = .ini)$lhs) /
+            (2 * .h)
         },
         numeric(nrow(.ev))
       )
@@ -79,18 +78,33 @@ test_that("the per-origin reads never book the initial amounts as a dose", {
       .ini <- .oiInits(.m)
       .q <- seq_len(.m) - 1L
       .calls <- rbind(cbind(-10L, .oiW2(.q)), cbind(-9L, .oiW2(.q)))
-      .b <- .hsRun(.ev, .p, .ncmt, .oral0,
-        useB = TRUE, calls = .calls,
-        originMask = bitwShiftL(1L, .m) - 1L, inits = .ini
+      .b <- .hsRun(
+        .ev,
+        .p,
+        .ncmt,
+        .oral0,
+        useB = TRUE,
+        calls = .calls,
+        originMask = bitwShiftL(1L, .m) - 1L,
+        inits = .ini
       )
       expect_false(anyNA(.b$calls))
+      # the reads are the doses' alone: the same as with no initial amounts
+      .b0 <- .hsRun(.ev, .p, .ncmt, .oral0, useB = TRUE, calls = .calls, originMask = bitwShiftL(1L, .m) - 1L)
+      expect_equal(.b$calls, .b0$calls, tolerance = 1e-10)
+      # a dose record reads the amounts before its dose, the finite
+      # difference after it: compare at the observations
+      .obs <- .ev$cmt < 0L
       for (.k in seq_along(.q)) {
         .bio <- .b$calls[, .k]
         .dt <- .b$calls[, .m + .k]
         if (any(.ev$cmt == .q[.k])) {
-          expect_lt(.oiRel(.bio, .oiFd(.ev, .p, .ncmt, .oral0, .q[.k], .ini, scale = TRUE)), 1e-6)
-          .ok <- .ev$time > 0
-          expect_lt(.oiRel(.dt[.ok], .oiFd(.ev, .p, .ncmt, .oral0, .q[.k], .ini)[.ok]), 1e-6)
+          .fdF <- .oiFd(.ev, .p, .ncmt, .oral0, .q[.k], .ini, scale = TRUE)
+          expect_lt(.oiRel(.bio[.obs], .fdF[.obs]), 1e-6)
+          # moving a dose across an observation at its time is a jump
+          .ok <- .obs & !(.ev$time %in% .ev$time[.ev$cmt == .q[.k]])
+          .fdT <- .oiFd(.ev, .p, .ncmt, .oral0, .q[.k], .ini)
+          expect_lt(.oiRel(.dt[.ok], .fdT[.ok]), 1e-6)
         } else {
           # undosed: nothing came through this origin
           expect_equal(.bio, rep(0, nrow(.ev)))
@@ -110,10 +124,7 @@ test_that("an initial amount in a compartment dosed only by it reads 0 (rxode2li
     rate = 0
   )
   .p <- c(4, 20, 0, 0, 0, 0, 1.1)
-  .b <- .hsRun(.ev, .p, 1L, 1L,
-    useB = TRUE, calls = cbind(-10L, .oiW2(1L)),
-    originMask = 3L, inits = c(0, 50)
-  )
+  .b <- .hsRun(.ev, .p, 1L, 1L, useB = TRUE, calls = cbind(-10L, .oiW2(1L)), originMask = 3L, inits = c(0, 50))
   expect_equal(.b$calls[, 1], rep(0, 5))
 })
 
@@ -126,14 +137,18 @@ test_that("a steady state replaces the initial amounts", {
   )
   .ss <- data.frame(type = c(3L, 0L, 0L, 0L), tau = c(12, 0, 0, 0), var = c(100, 0, 0, 0), cmt = 0L)
   .p <- .hsPar(2L, 1L)
-  .b <- .hsRun(.ev, .p, 2L, 1L,
-    useB = TRUE, calls = cbind(-10L, .oiW2(0:1)),
-    originMask = 3L, ss = .ss, inits = c(30, 50, 10)
+  .b <- .hsRun(
+    .ev,
+    .p,
+    2L,
+    1L,
+    useB = TRUE,
+    calls = cbind(-10L, .oiW2(0:1)),
+    originMask = 3L,
+    ss = .ss,
+    inits = c(30, 50, 10)
   )
-  .b0 <- .hsRun(.ev, .p, 2L, 1L,
-    useB = TRUE, calls = cbind(-10L, .oiW2(0:1)),
-    originMask = 3L, ss = .ss
-  )
+  .b0 <- .hsRun(.ev, .p, 2L, 1L, useB = TRUE, calls = cbind(-10L, .oiW2(0:1)), originMask = 3L, ss = .ss)
   expect_equal(.b$calls, .b0$calls)
 })
 
