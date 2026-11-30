@@ -1,0 +1,150 @@
+# Drives .linCmtEtaCarrySim(): linCmtB()'s eta-space carry (which1 = -30 ..
+# -38) on one synthetic subject, with each slot's parameter
+# p_k(eta) = theta_k + G_k . eta + 1/2 eta' GG_k eta and each compartment's
+# bolus scaled by F_c(eta) = 1 + F_c . eta + 1/2 eta' FF_c eta.
+
+# One input block from data.frame(r, a, g) first-order and data.frame(r, a,
+# b, g) second-order entries (rows r, directions a and b 0-based)
+.ecBlock <- function(rows, g1, g2) {
+  .e <- 16L
+  .g <- numeric(rows * .e)
+  if (!is.null(g1)) {
+    .g[g1$r * .e + g1$a + 1L] <- g1$g
+  }
+  .gg <- numeric(rows * .e * .e)
+  if (!is.null(g2)) {
+    .gg[(g2$r * .e + g2$a) * .e + g2$b + 1L] <- g2$g
+    .gg[(g2$r * .e + g2$b) * .e + g2$a + 1L] <- g2$g
+  }
+  list(.g, .gg)
+}
+
+# A direction layout: slot entries (r = slot k) and compartment
+# bioavailability entries (r = compartment c)
+.ecLayout <- function(g1 = NULL, g2 = NULL, f1 = NULL, f2 = NULL) {
+  .p <- .ecBlock(7L, g1, g2)
+  .f <- .ecBlock(4L, f1, f2)
+  list(G = .p[[1]], GG = .p[[2]], F = .f[[1]], FF = .f[[2]])
+}
+
+# A layout per record (a list of .ecLayout()s) as one record-major layout
+.ecRows <- function(lays) {
+  .nm <- c("G", "GG", "F", "FF")
+  stats::setNames(lapply(.nm, function(.x) unlist(lapply(lays, `[[`, .x))), .nm)
+}
+
+.ecRun <- function(ev, theta, ncmt, oral0, passes) {
+  .linCmtEtaCarrySim(
+    as.double(ev$time),
+    as.integer(ev$cmt),
+    as.double(ev$amt),
+    as.double(ev$rate),
+    .hsTheta(theta, nrow(ev)),
+    as.integer(ncmt),
+    as.integer(oral0),
+    1L,
+    passes
+  )
+}
+
+# record i's block of input x (rows x 16, or rows x 16 x 16 when 2nd order)
+.ecRowBlock <- function(layout, x, rows, i, n, second) {
+  .len <- rows * 16L * (if (second) 16L else 1L)
+  .v <- layout[[x]]
+  if (length(.v) != .len) {
+    .v <- .v[(i - 1L) * .len + seq_len(.len)]
+  }
+  .v
+}
+
+# 1 + g . eta + 1/2 eta' gg eta for entry r of a block
+.ecQuad <- function(g, gg, r, eta) {
+  .e <- 16L
+  .gr <- g[r * .e + seq_len(.e)]
+  .ggr <- matrix(gg[r * .e * .e + seq_len(.e * .e)], .e, .e, byrow = TRUE)
+  sum(.gr * eta) + 0.5 * drop(eta %*% .ggr %*% eta)
+}
+
+# theta and the event table at eta: slot k is theta column k + 1, ka (slot
+# 2 * ncmt) column 7
+.ecAt <- function(ev, theta, layout, eta, ncmt, oral0) {
+  .eta <- c(eta, numeric(16L - length(eta)))
+  .n <- nrow(ev)
+  .th <- theta
+  for (.i in seq_len(.n)) {
+    .g <- .ecRowBlock(layout, "G", 7L, .i, .n, FALSE)
+    .gg <- .ecRowBlock(layout, "GG", 7L, .i, .n, TRUE)
+    for (.k in seq_len(2L * ncmt + oral0) - 1L) {
+      .col <- if (.k == 2L * ncmt) 7L else .k + 1L
+      .th[.i, .col] <- .th[.i, .col] + .ecQuad(.g, .gg, .k, .eta)
+    }
+    if (ev$cmt[.i] >= 0 && ev$rate[.i] == 0) {
+      .f <- .ecRowBlock(layout, "F", 4L, .i, .n, FALSE)
+      .ff <- .ecRowBlock(layout, "FF", 4L, .i, .n, TRUE)
+      ev$amt[.i] <- ev$amt[.i] * (1 + .ecQuad(.f, .ff, ev$cmt[.i], .eta))
+    }
+  }
+  list(ev = ev, theta = .th)
+}
+
+# central finite differences of the advanced concentration (linCmtA()'s
+# `val`) in the first nE directions: list(C1 = records x nE, C2 = records x
+# nE x nE)
+.ecFd <- function(ev, theta, ncmt, oral0, layout, nE, h1 = 1e-5, h2 = 1e-3) {
+  .val <- function(eta) {
+    .x <- .ecAt(ev, theta, layout, eta, ncmt, oral0)
+    .hsRun(.x$ev, .x$theta, ncmt, oral0)$val
+  }
+  .u <- function(a, h) {
+    .x <- numeric(nE)
+    .x[a] <- h
+    .x
+  }
+  .c1 <- vapply(
+    seq_len(nE),
+    function(.a) (.val(.u(.a, h1)) - .val(-.u(.a, h1))) / (2 * h1),
+    numeric(nrow(ev))
+  )
+  .c2 <- array(0, c(nrow(ev), nE, nE))
+  for (.a in seq_len(nE)) {
+    for (.b in seq_len(nE)) {
+      .ua <- .u(.a, h2)
+      .ub <- .u(.b, h2)
+      .c2[, .a, .b] <- (.val(.ua + .ub) - .val(.ua - .ub) - .val(-.ua + .ub) + .val(-.ua - .ub)) /
+        (4 * h2 * h2)
+    }
+  }
+  list(C1 = .c1, C2 = .c2)
+}
+
+# the carry's C1/C2 for the first nE directions, in .ecFd()'s shape
+.ecCarry <- function(pass, nE) {
+  .n <- nrow(pass$C1)
+  .c2 <- array(0, c(.n, nE, nE))
+  for (.a in seq_len(nE)) {
+    for (.b in seq_len(nE)) {
+      .c2[, .a, .b] <- pass$C2[, (.a - 1L) * 16L + .b]
+    }
+  }
+  list(C1 = pass$C1[, seq_len(nE), drop = FALSE], C2 = .c2)
+}
+
+# the carry against finite differences on every advanced record
+.ecExpectFd <- function(cs, ncmt, oral0, layout, nE, before = list()) {
+  .r <- .ecRun(cs$ev, cs$theta, ncmt, oral0, c(before, list(layout)))
+  .p <- .r$passes[[length(before) + 1L]]
+  .c <- .ecCarry(.p, nE)
+  .fd <- .ecFd(cs$ev, cs$theta, ncmt, oral0, layout, nE)
+  .w <- !is.na(.r$val)
+  testthat::expect_true(sum(.w) > 5L)
+  testthat::expect_equal(.c$C1[.w, ], .fd$C1[.w, ], tolerance = 1e-6)
+  testthat::expect_equal(.c$C2[.w, , ], .fd$C2[.w, , ], tolerance = 1e-4)
+  # directions past the layout's carry nothing
+  .u <- setdiff(seq_len(16L), seq_len(nE))
+  testthat::expect_true(all(.p$C1[, .u] == 0))
+  .uu <- as.vector(outer(seq_len(16L), seq_len(16L), function(.a, .b) {
+    .a %in% .u | .b %in% .u
+  }))
+  testthat::expect_true(all(.p$C2[, .uu] == 0))
+  invisible(.p)
+}
