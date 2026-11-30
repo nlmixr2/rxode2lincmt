@@ -378,3 +378,105 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
                       _["calls"] = callOut);
 }
+
+// linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's storage stride
+#define LCSIM_ETA_MAX 16
+
+// One row of an eta-carry pass, as the generated model drives it: the
+// value call, then each nonzero dp_k/deta_a (-30) and d2p_k/deta_a deta_b
+// (-31, a <= b), then the advance (-32), then the reads (-33, -34).
+static void lcSimEtaRow(lcSim &sim, int i, const NumericVector &G,
+                        const NumericVector &GG, NumericMatrix &C1,
+                        NumericMatrix &C2) {
+  const int E = LCSIM_ETA_MAX;
+  rx_solve *prx = (rx_solve*)&sim.rx;
+  NumericMatrix &th = sim.theta;
+  sim.call(i, -1, -1);
+  for (int k = 0; k < 7; k++) {
+    for (int a = 0; a < E; a++) {
+      double g = G[k*E + a];
+      if (g != 0.0) {
+        linCmtB(prx, 0, sim.t[i], 0, sim.ncmt, sim.oral0, -30, k*E + a, sim.trans,
+                th(i, 0), th(i, 1), g, th(i, 3), th(i, 4), th(i, 5), th(i, 6));
+      }
+      for (int b = a; b < E; b++) {
+        int w = (k*E + a)*E + b;
+        if (GG[w] != 0.0) {
+          linCmtB(prx, 0, sim.t[i], 0, sim.ncmt, sim.oral0, -31, w, sim.trans,
+                  th(i, 0), th(i, 1), GG[w], th(i, 3), th(i, 4), th(i, 5), th(i, 6));
+        }
+      }
+    }
+  }
+  sim.call(i, -32, 0);
+  for (int a = 0; a < E; a++) {
+    C1(i, a) = sim.call(i, -33, a);
+    for (int b = 0; b < E; b++) C2(i, a*E + b) = sim.call(i, -34, a*E + b);
+  }
+}
+
+//' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)
+//'
+//' Solves the subject as `.linCmtHostSim()` does (linCmtB(), AD Jacobian),
+//' then runs each pass of `passes` back to back on the same subject, each
+//' re-running every record as rxode2's output pass does and driving the
+//' carry with that pass's direction layout.  Only nonzero inputs are set, as
+//' the generated model does.
+//'
+//' @inheritParams .linCmtHostSim
+//' @param passes list of direction layouts, each a list with `G` (7 * 16,
+//'   element `k*16 + a` is dp_k/deta_a for slot k of (p1, v1, p2, p3, p4,
+//'   p5, ka at 2*ncmt)) and `GG` (7 * 16 * 16, element `(k*16 + a)*16 + b`
+//'   is d2p_k/deta_a deta_b; only `a <= b` is read)
+//' @return list with `val` (solve pass value per record) and `passes`, per
+//'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
+//'   column `a*16 + b` is d2C/deta_a deta_b)
+//' @keywords internal
+//' @export
+// [[Rcpp::export(.linCmtEtaCarrySim)]]
+List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt,
+                       NumericVector doseRate, NumericMatrix theta, int ncmt, int oral0,
+                       int trans, List passes) {
+  const int E = LCSIM_ETA_MAX;
+  int n = t.size();
+  int m = ncmt + oral0;
+  IntegerVector ss(n), ssCmt(n);
+  NumericVector ssTau(n), ssVar(n), linH(7);
+  IntegerMatrix calls(0, 2);
+  lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
+             ss, ssTau, ssVar, ssCmt);
+  for (R_xlen_t p = 0; p < passes.size(); p++) {
+    List ps = passes[p];
+    NumericVector G = ps["G"], GG = ps["GG"];
+    if (G.size() != 7*E || GG.size() != 7*E*E) {
+      Rcpp::stop("linCmtEtaCarrySim: inconsistent inputs");
+    }
+  }
+  lcSim sim;
+  sim.t = t; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = doseRate;
+  sim.theta = theta; sim.ss = ss; sim.ssTau = ssTau; sim.ssVar = ssVar; sim.ssCmt = ssCmt;
+  sim.n = n; sim.ncmt = ncmt; sim.oral0 = oral0; sim.trans = trans; sim.m = m;
+  sim.useB = true; sim.hPar = -1; sim.hStep = 0.0;
+  sim.forwardMax = 2;
+  sim.neq = m + ncmt*(2*ncmt + oral0) + oral0;
+  sim.h.assign(7, 0.0);
+  sim.fillRecords();
+  sim.setupStructs(3, 127, -1, 0, 0);
+  sim.bind();
+  NumericVector val(n, NA_REAL);
+  sim.solvePass(val);
+  List out(passes.size());
+  sim.ind._rxFlag = 11;
+  for (R_xlen_t p = 0; p < passes.size(); p++) {
+    List ps = passes[p];
+    NumericVector G = ps["G"], GG = ps["GG"];
+    NumericMatrix C1(n, E), C2(n, E*E);
+    for (int i = 0; i < n; i++) {
+      sim.ind.idx = i;
+      lcSimEtaRow(sim, i, G, GG, C1, C2);
+    }
+    out[p] = List::create(_["C1"] = C1, _["C2"] = C2);
+  }
+  sim.unbind();
+  return List::create(_["val"] = val, _["passes"] = out);
+}
