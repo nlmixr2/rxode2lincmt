@@ -38,6 +38,7 @@ struct lcSimRx {
 #define LCSIM_op(f, t, d) t f d;
 struct lcSimOp {
   RXLC_HOST_FIELDS(LCSIM_FLD_)
+  int numLinCarry; // read through the carry accessor, not an offset
 };
 #undef LCSIM_op
 #undef LCSIM_ind
@@ -45,6 +46,7 @@ struct lcSimOp {
 #define LCSIM_ind(f, t, d) t f d;
 struct lcSimInd {
   RXLC_HOST_FIELDS(LCSIM_FLD_)
+  int n_all_times, linCmtCarryRow; // read through the carry accessors
 };
 #undef LCSIM_rx
 #undef LCSIM_op
@@ -57,6 +59,17 @@ struct lcSimInd {
 
 static lcSimRx *lcSimRxCur = NULL;
 static std::vector<double> lcSimTimes;
+
+// Stand-ins for rxode2's carry accessors
+static int lcSimNAll(rx_solving_options_ind *ind) {
+  return ((lcSimInd*)ind)->n_all_times;
+}
+static int lcSimNumLinCarry(rx_solving_options *op) {
+  return ((lcSimOp*)op)->numLinCarry;
+}
+static int *lcSimCarryRow(rx_solving_options_ind *ind) {
+  return &((lcSimInd*)ind)->linCmtCarryRow;
+}
 
 static rx_solve *lcSimGetRxSolve(void) {
   return (rx_solve*)lcSimRxCur;
@@ -94,6 +107,9 @@ struct lcSim {
   ptrdiff_t saved[lcOffN];
   lcHostFn_getTime savedGetTime;
   lcHostFn_getRxSolve savedGetRx;
+  lcIndInt_t savedNAll;
+  lcOpInt_t savedNCarry;
+  lcIndIntP_t savedRow;
 
   double call(int i, int which1, int which2) {
     rx_solve *prx = (rx_solve*)&rx;
@@ -186,6 +202,12 @@ struct lcSim {
     lcSimTimes.assign(t.begin(), t.end());
     _lcHost_getTime = &lcSimGetTime;
     _lcHost_getRxSolve = &lcSimGetRxSolve;
+    savedNAll = _lcIndNAllTimes;
+    savedNCarry = _lcOpNumLinCarry;
+    savedRow = _lcIndLinCmtCarryRow;
+    _lcIndNAllTimes = &lcSimNAll;
+    _lcOpNumLinCarry = &lcSimNumLinCarry;
+    _lcIndLinCmtCarryRow = &lcSimCarryRow;
     ensureLinCmtA(1);
     ensureLinCmtB(1);
   }
@@ -200,6 +222,9 @@ struct lcSim {
     memcpy(_lcOff, saved, sizeof(saved));
     _lcHost_getTime = savedGetTime;
     _lcHost_getRxSolve = savedGetRx;
+    _lcIndNAllTimes = savedNAll;
+    _lcOpNumLinCarry = savedNCarry;
+    _lcIndLinCmtCarryRow = savedRow;
     lcSimRxCur = NULL;
   }
 

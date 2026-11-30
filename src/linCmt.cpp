@@ -2153,7 +2153,7 @@ NumericVector linCmtCarryLiveTest(int id, NumericVector t, NumericVector tPrior,
   int m = ncmt + oral0;
   int npair = m > 0 ? lcCarryNpair(RXS(rx, op), m) : 0;
   // in ind->solve, the -5 at call i works on record row i
-  int nRow = lcCarryInSolve() ? IND(ind, n_all_times) : INT_MAX;
+  int nRow = lcCarryInSolve() ? _lcIndNAllTimes(ind) : INT_MAX;
   NumericVector out(n);
   NumericVector av = addVal.isNull() ? NumericVector(n, 0.0) : NumericVector(addVal);
   for (int i = 0; i < n; i++) {
@@ -3030,9 +3030,9 @@ static inline double linCmtBtransition(linB_t &lcb, rx_solve *rx,
 }
 
 // The carry, d(Alast)/d(eta) for each carried (linCmt parameter, eta)
-// pair: element (row r, pair p) is x[r*rs + p*ps].  An rxode2 that sends
-// op->numLinCarry keeps it in ind->solve, the last numLinCarry states of
-// each record's row (state r + m*p); the carry in use is the row of the
+// pair: element (row r, pair p) is x[r*rs + p*ps].  An rxode2 with the
+// carry accessors (src/host.c) keeps it in ind->solve, the last
+// op->numLinCarry states of each record's row (state r + m*p); the carry in use is the row of the
 // record last advanced (ind->linCmtCarryRow, -1 before any, -2 once a -5
 // found no row, after which the subject's carry is NA).  An older
 // rxode2 has only the fixed ind->linCmtCarryT, 4 rows by
@@ -3044,22 +3044,22 @@ struct lcCarryV {
 };
 
 static inline bool lcCarryInSolve(void) {
-  return LC_HAS(op, numLinCarry) && LC_HAS(ind, linCmtCarryRow) &&
-    LC_HAS(ind, n_all_times);
+  return _lcOpNumLinCarry != NULL && _lcIndLinCmtCarryRow != NULL &&
+    _lcIndNAllTimes != NULL;
 }
 
 // Pairs the carry holds for m = ncmt + oral0
 static inline int lcCarryNpair(rx_solving_options *op, int m) {
-  return lcCarryInSolve() ? OPT(op, numLinCarry)/m : RX_LINCMT_CARRY_MAXPAIRS;
+  return lcCarryInSolve() ? _lcOpNumLinCarry(op)/m : RX_LINCMT_CARRY_MAXPAIRS;
 }
 
 // Record row k's carry in ind->solve, or NULL when there is none
 static inline double *lcCarrySolveRow(rx_solving_options_ind *ind,
                                       rx_solving_options *op, int k) {
-  int n = OPT(op, numLinCarry);
+  int n = _lcOpNumLinCarry(op);
   int neq = rxEffNeq(ind, op);
   int off = OPT(op, neq) - n;
-  if (n <= 0 || k < 0 || k >= IND(ind, n_all_times) || off < 0 || off + n > neq ||
+  if (n <= 0 || k < 0 || k >= _lcIndNAllTimes(ind) || off < 0 || off + n > neq ||
       IND(ind, solve) == NULL) {
     return NULL;
   }
@@ -3074,7 +3074,7 @@ static inline lcCarryV lcCarryView(rx_solving_options_ind *ind, rx_solving_optio
     return v;
   }
   lcCarryV v = {lcCarrySolveRow(ind, op, k), 1, m, 0};
-  if (v.x != NULL) v.npair = OPT(op, numLinCarry)/m;
+  if (v.x != NULL) v.npair = _lcOpNumLinCarry(op)/m;
   return v;
 }
 
@@ -3083,13 +3083,13 @@ static inline lcCarryV lcCarryView(rx_solving_options_ind *ind, rx_solving_optio
 static inline lcCarryV lcCarryCur(rx_solving_options_ind *ind, rx_solving_options *op,
                                   int m, int idx) {
   if (!lcCarryInSolve()) return lcCarryView(ind, op, m, 0);
-  int k = IND(ind, linCmtCarryRow);
+  int k = *_lcIndLinCmtCarryRow(ind);
   if (k >= 0) return lcCarryView(ind, op, m, k);
   if (k < -1) return lcCarryView(ind, op, m, -1);
   lcCarryV v = lcCarryView(ind, op, m, idx);
   if (v.x != NULL) {
-    memset(v.x, 0, (size_t)OPT(op, numLinCarry)*sizeof(double));
-    IND(ind, linCmtCarryRow) = idx;
+    memset(v.x, 0, (size_t)_lcOpNumLinCarry(op)*sizeof(double));
+    *_lcIndLinCmtCarryRow(ind) = idx;
   }
   return v;
 }
@@ -3102,13 +3102,13 @@ static inline lcCarryV lcCarryCur(rx_solving_options_ind *ind, rx_solving_option
 static inline lcCarryV lcCarryToRow(rx_solving_options_ind *ind, rx_solving_options *op,
                                     int m, int idx) {
   if (!lcCarryInSolve()) return lcCarryView(ind, op, m, 0);
-  int k = IND(ind, linCmtCarryRow);
+  int k = *_lcIndLinCmtCarryRow(ind);
   lcCarryV v = lcCarryView(ind, op, m, k < -1 ? -1 : idx);
   if (v.x == NULL) {
-    IND(ind, linCmtCarryRow) = -2;
+    *_lcIndLinCmtCarryRow(ind) = -2;
     return v;
   }
-  size_t nb = (size_t)OPT(op, numLinCarry)*sizeof(double);
+  size_t nb = (size_t)_lcOpNumLinCarry(op)*sizeof(double);
   if (k != idx) {
     double *src = (k >= 0) ? lcCarrySolveRow(ind, op, k) : NULL;
     if (src == NULL) {
@@ -3116,7 +3116,7 @@ static inline lcCarryV lcCarryToRow(rx_solving_options_ind *ind, rx_solving_opti
     } else {
       memcpy(v.x, src, nb);
     }
-    IND(ind, linCmtCarryRow) = idx;
+    *_lcIndLinCmtCarryRow(ind) = idx;
   }
   return v;
 }
@@ -3273,14 +3273,14 @@ struct lcCarryProbeInd {
   lcT_indlinCmtCarryVarying linCmtCarryVarying;
   lcT_indsolve solve;
   lcT_indneqOverride neqOverride;
-  lcT_indn_all_times n_all_times;
-  lcT_indlinCmtCarryRow linCmtCarryRow;
+  int n_all_times;
+  int linCmtCarryRow;
 };
 struct lcCarryProbeOp {
   lcT_oplinOffset linOffset;
   lcT_oplinCmtOriginMask linCmtOriginMask;
   lcT_opneq neq;
-  lcT_opnumLinCarry numLinCarry;
+  int numLinCarry;
 };
 
 // The probe's input checks; returns the pair count.
@@ -3299,8 +3299,19 @@ static int lcCarryProbeNpair(SEXP evidS, SEXP doseS, SEXP thetaS, SEXP MS,
   return npair;
 }
 
+// The probe's stand-ins for rxode2's carry accessors
+static int lcCarryProbeNAll(rx_solving_options_ind *ind) {
+  return ((lcCarryProbeInd*)ind)->n_all_times;
+}
+static int lcCarryProbeNumLinCarry(rx_solving_options *op) {
+  return ((lcCarryProbeOp*)op)->numLinCarry;
+}
+static int *lcCarryProbeRowP(rx_solving_options_ind *ind) {
+  return &((lcCarryProbeInd*)ind)->linCmtCarryRow;
+}
+
 // Points the offsets the carry reads at the probe's structs; without
-// inSolve the solve-buffer rows read as absent, as from an older rxode2.
+// inSolve the carry accessors are unset, as with an older rxode2.
 static void lcCarryProbeSetOff(int inSolve) {
   _lcOff[lcOff_indix] = offsetof(lcCarryProbeInd, ix);
   _lcOff[lcOff_indevid] = offsetof(lcCarryProbeInd, evid);
@@ -3316,9 +3327,9 @@ static void lcCarryProbeSetOff(int inSolve) {
   _lcOff[lcOff_indsolve] = offsetof(lcCarryProbeInd, solve);
   _lcOff[lcOff_indneqOverride] = offsetof(lcCarryProbeInd, neqOverride);
   _lcOff[lcOff_opneq] = offsetof(lcCarryProbeOp, neq);
-  _lcOff[lcOff_indn_all_times] = inSolve ? offsetof(lcCarryProbeInd, n_all_times) : -1;
-  _lcOff[lcOff_indlinCmtCarryRow] = inSolve ? offsetof(lcCarryProbeInd, linCmtCarryRow) : -1;
-  _lcOff[lcOff_opnumLinCarry] = inSolve ? offsetof(lcCarryProbeOp, numLinCarry) : -1;
+  _lcIndNAllTimes = inSolve ? &lcCarryProbeNAll : NULL;
+  _lcOpNumLinCarry = inSolve ? &lcCarryProbeNumLinCarry : NULL;
+  _lcIndLinCmtCarryRow = inSolve ? &lcCarryProbeRowP : NULL;
 }
 
 // One probe row: the -5 advance, the -7 adds, then the carry into out.
@@ -3397,6 +3408,9 @@ extern "C" SEXP _rxode2lincmt_carryEventProbe(SEXP evidS, SEXP doseS, SEXP theta
   // nothing below calls back into R until the offsets are restored
   ptrdiff_t saved[lcOffN];
   memcpy(saved, _lcOff, sizeof(saved));
+  lcIndInt_t savedNAll = _lcIndNAllTimes;
+  lcOpInt_t savedNCarry = _lcOpNumLinCarry;
+  lcIndIntP_t savedRow = _lcIndLinCmtCarryRow;
   lcCarryProbeSetOff(inSolve);
   int fastPrev = linCmtCarryFastEnabled;
   linCmtCarryFastEnabled = fast;
@@ -3405,6 +3419,9 @@ extern "C" SEXP _rxode2lincmt_carryEventProbe(SEXP evidS, SEXP doseS, SEXP theta
   }
   linCmtCarryFastEnabled = fastPrev;
   memcpy(_lcOff, saved, sizeof(saved));
+  _lcIndNAllTimes = savedNAll;
+  _lcOpNumLinCarry = savedNCarry;
+  _lcIndLinCmtCarryRow = savedRow;
   for (int i = 0; i < nAll; ++i) {
     for (int j = 0; j < pad; ++j) {
       if (solve[(size_t)i*neq + j] != -1.0) {
@@ -3534,7 +3551,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   const bool first = getTime(IND(ind, ix)[idx], ind) == getTime(IND(ind, ix)[0], ind);
   if (slot == NULL && !first) return 0;
   if (slot != NULL && slot[m*st] == 2.0) return 2;
-  const int n = LC_HAS(ind, n_all_times) ? IND(ind, n_all_times) : INT_MAX;
+  const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : INT_MAX;
   *rateIdx = linCmtOriginCached(ind, idx + 1, 1, n, w, m*st);
   if (*rateIdx < 0) *rateIdx = from;
   std::fill(O, O + st*st, 0.0);
