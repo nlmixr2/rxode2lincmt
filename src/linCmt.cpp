@@ -4561,6 +4561,42 @@ static inline void linCmtBetaSsModel(linCmtBind &wsp, int idx,
 // steady-state bolus (its closed form is linear in the amount, F*amt as
 // solved); on a steady-state infusion F changes its rate or duration, which
 // this does not follow.
+static inline bool linCmtBetaAnyF(const linCmtBind &wsp, int c, int m, int nE) {
+  const int E = RX_LINCMT_ETA_MAX;
+  if (c < 0 || c >= m) return false;
+  for (int a = 0; a < nE; a++) {
+    if (wsp.etaF1[c*E + a] != 0.0) return true;
+    for (int b = 0; b < nE; b++) {
+      if (wsp.etaF2[(c*E + a)*E + b] != 0.0) return true;
+    }
+  }
+  return false;
+}
+
+// The eta gradient R1 and Hessian R2 of a steady-state record's amount
+// relative to the solved one (F*amt): 0 no modeled F, 1 filled, -1 a modeled
+// F this does not follow (on an infusion, or an F it cannot recover).
+static inline int linCmtBetaSsRatio(const linCmtBind &wsp, rx_solving_options_ind *ind,
+                                    rx_solving_options *op, int idx, int m, int nE,
+                                    const lcSsStage &first,
+                                    std::vector<double> &R1, std::vector<double> &R2) {
+  const int E = RX_LINCMT_ETA_MAX;
+  int wh, cmt, wh100, whI, wh0;
+  getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
+  int c = cmt - OPT(op, linOffset);
+  if (!linCmtBetaAnyF(wsp, c, m, nE)) return 0;
+  double amt = getDose(ind, IND(ind, ix)[idx]);
+  double f = amt != 0.0 ? first.st.var/amt : 0.0;
+  if (first.st.type != linCmtSsBolus || f == 0.0 || !R_FINITE(f)) return -1;
+  R1.assign((size_t)E, 0.0);
+  R2.assign((size_t)E*E, 0.0);
+  for (int a = 0; a < nE; a++) {
+    R1[a] = wsp.etaF1[c*E + a]/f;
+    for (int b = 0; b < nE; b++) R2[a*E + b] = wsp.etaF2[(c*E + a)*E + b]/f;
+  }
+  return 1;
+}
+
 static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                                     rx_solving_options_ind *ind, rx_solving_options *op,
                                     int idx, int m, int nE,
@@ -4569,38 +4605,18 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                                     double *S1n, double *S2n) {
   const int E = RX_LINCMT_ETA_MAX;
   const std::vector<lcSsStage> &sq = wsp.ssSeq[idx];
-  if (sq.empty() || sq[0].st.type == linCmtNormal) {
+  std::vector<double> R1, R2;
+  int fr = (sq.empty() || sq[0].st.type == linCmtNormal) ? -1 :
+    linCmtBetaSsRatio(wsp, ind, op, idx, m, nE, sq[0], R1, R2);
+  if (fr < 0) {
     wsp.etaValid = 0;
     return;
-  }
-  int wh, cmt, wh100, whI, wh0;
-  getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
-  int c = cmt - OPT(op, linOffset);
-  bool anyF = false;
-  for (int a = 0; c >= 0 && c < m && a < nE && !anyF; a++) {
-    anyF = wsp.etaF1[c*E + a] != 0.0;
-    for (int b = 0; b < nE && !anyF; b++) anyF = wsp.etaF2[(c*E + a)*E + b] != 0.0;
-  }
-  std::vector<double> R1, R2;
-  if (anyF) {
-    double amt = getDose(ind, IND(ind, ix)[idx]);
-    double f = amt != 0.0 ? sq[0].st.var/amt : 0.0;
-    if (sq[0].st.type != linCmtSsBolus || f == 0.0 || !R_FINITE(f)) {
-      wsp.etaValid = 0;
-      return;
-    }
-    R1.assign((size_t)E, 0.0);
-    R2.assign((size_t)E*E, 0.0);
-    for (int a = 0; a < nE; a++) {
-      R1[a] = wsp.etaF1[c*E + a]/f;
-      for (int b = 0; b < nE; b++) R2[a*E + b] = wsp.etaF2[(c*E + a)*E + b]/f;
-    }
   }
   std::vector<stan::math::linCmtStan::etaSsStage> st(sq.size());
   for (size_t s = 0; s < sq.size(); s++) st[s] = sq[s].st;
   double val = 0.0;
   lc.linCmtEtaSsStep(th, nE, E, Guse, GGuse, st.data(), (int)st.size(),
-                     anyF ? R1.data() : NULL, anyF ? R2.data() : NULL,
+                     fr ? R1.data() : NULL, fr ? R2.data() : NULL,
                      S1n, S2n, wsp.etaC1.data(), wsp.etaC2.data(), &val);
 }
 
