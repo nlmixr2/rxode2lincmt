@@ -110,6 +110,7 @@ struct lcSim {
   lcIndInt_t savedNAll;
   lcOpInt_t savedNCarry;
   lcIndIntP_t savedRow;
+  lcIndSolveThread_t savedThread;
 
   double call(int i, int which1, int which2) {
     rx_solve *prx = (rx_solve*)&rx;
@@ -193,24 +194,27 @@ struct lcSim {
   // Point the host table at the stand-ins.  Callers allocate every R object
   // before this: an R error longjmps past unbind() and the destructor.
   void bind() {
-    bound = true;
+    lcSimTimes.assign(t.begin(), t.end());
     memcpy(saved, _lcOff, sizeof(saved));
     savedGetTime = _lcHost_getTime;
     savedGetRx = _lcHost_getRxSolve;
+    savedNAll = _lcIndNAllTimes;
+    savedNCarry = _lcOpNumLinCarry;
+    savedRow = _lcIndLinCmtCarryRow;
+    savedThread = _lcIndSolveThread;
+    bound = true;
     _lcOff[lcOffIndSize] = sizeof(lcSimInd);
     _lcOff[lcOffCarryMax] = RXLC_CARRY_MAXPAIRS;
     _lcOff[lcOffOriginMax] = RXLC_ORIGIN_MAX;
     RXLC_HOST_FIELDS(LCSIM_OFF_)
     lcSimRxCur = &rx;
-    lcSimTimes.assign(t.begin(), t.end());
     _lcHost_getTime = &lcSimGetTime;
     _lcHost_getRxSolve = &lcSimGetRxSolve;
-    savedNAll = _lcIndNAllTimes;
-    savedNCarry = _lcOpNumLinCarry;
-    savedRow = _lcIndLinCmtCarryRow;
     _lcIndNAllTimes = &lcSimNAll;
     _lcOpNumLinCarry = &lcSimNumLinCarry;
     _lcIndLinCmtCarryRow = &lcSimCarryRow;
+    // rxode2's thread-slot accessor would read past the stand-in subject
+    _lcIndSolveThread = NULL;
     ensureLinCmtA(1);
     ensureLinCmtB(1);
   }
@@ -234,6 +238,7 @@ struct lcSim {
     _lcIndNAllTimes = savedNAll;
     _lcOpNumLinCarry = savedNCarry;
     _lcIndLinCmtCarryRow = savedRow;
+    _lcIndSolveThread = savedThread;
     lcSimRxCur = NULL;
   }
 
