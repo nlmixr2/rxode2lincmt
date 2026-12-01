@@ -188,9 +188,12 @@ struct lcSim {
     ind.n_all_times = n;
   }
 
-  // Point the host table at the stand-ins; nothing until unbind() calls back
-  // into R with an error.
+  bool bound = false;
+
+  // Point the host table at the stand-ins.  Callers allocate every R object
+  // before this: an R error longjmps past unbind() and the destructor.
   void bind() {
+    bound = true;
     memcpy(saved, _lcOff, sizeof(saved));
     savedGetTime = _lcHost_getTime;
     savedGetRx = _lcHost_getRxSolve;
@@ -217,7 +220,13 @@ struct lcSim {
     linCmtBindFree((rx_solving_options_ind*)&ind);
   }
 
+  // A C++ exception (Rcpp::stop) while bound still restores the host table.
+  ~lcSim() {
+    if (bound) unbind();
+  }
+
   void unbind() {
+    bound = false;
     freeInd();
     memcpy(_lcOff, saved, sizeof(saved));
     _lcHost_getTime = savedGetTime;
@@ -290,12 +299,10 @@ struct lcSim {
     }
   }
 
-  NumericMatrix state() const {
-    NumericMatrix out(n, neq);
+  void state(NumericMatrix &out) const {
     for (int i = 0; i < n; i++) {
       for (int j = 0; j < neq; j++) out(i, j) = solve[(size_t)i*neq + j];
     }
-    return out;
   }
 };
 
@@ -384,9 +391,9 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.h.assign(linH.begin(), linH.end());
   sim.fillRecords();
   sim.setupStructs(sensType, ndiff, sensPhi, lagMask, originMask);
-  sim.bind();
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
-  NumericMatrix callOut(n, calls.nrow());
+  NumericMatrix callOut(n, calls.nrow()), state(n, sim.neq);
+  sim.bind();
   if (useB && !linCmtSensIsAD(sensType)) {
     // rxode2's step-size setup starts with a base solve with linH zeroed,
     // which resets the kernel's theta scaling for the first subject
@@ -398,7 +405,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   }
   sim.solvePass(val);
   sim.outputPass(calls, lhs, callOut);
-  NumericMatrix state = sim.state();
+  sim.state(state);
   sim.unbind();
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
                       _["calls"] = callOut);
@@ -521,18 +528,22 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   sim.h.assign(7, 0.0);
   sim.fillRecords();
   sim.setupStructs(3, 127, -1, 0, 0);
-  sim.bind();
   NumericVector val(n, NA_REAL);
-  sim.solvePass(val);
   List out(passes.size());
+  std::vector<NumericMatrix> C1s, C2s;
+  for (size_t p = 0; p < layouts.size(); p++) {
+    C1s.push_back(NumericMatrix(n, E));
+    C2s.push_back(NumericMatrix(n, E*E));
+    out[p] = List::create(_["C1"] = C1s[p], _["C2"] = C2s[p]);
+  }
+  sim.bind();
+  sim.solvePass(val);
   sim.ind._rxFlag = 11;
   for (size_t p = 0; p < layouts.size(); p++) {
-    NumericMatrix C1(n, E), C2(n, E*E);
     for (int i = 0; i < n; i++) {
       sim.ind.idx = i;
-      lcSimEtaRow(sim, i, layouts[p], C1, C2);
+      lcSimEtaRow(sim, i, layouts[p], C1s[p], C2s[p]);
     }
-    out[p] = List::create(_["C1"] = C1, _["C2"] = C2);
   }
   sim.unbind();
   return List::create(_["val"] = val, _["passes"] = out);
