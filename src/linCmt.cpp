@@ -369,6 +369,12 @@ typedef struct linB_s {
 // Pure scratch (the Eigen work matrices, the kernel object) deliberately does
 // NOT come here: it is overwritten on every call and has no meaning across
 // them, so a per-individual copy would be memory allocated to hold nothing.
+// One kernel call of a steady-state record (see linCmtBind::ssSeq).
+typedef struct lcSsStage_s {
+  stan::math::linCmtStan::etaSsStage st;
+  double th[7];
+} lcSsStage;
+
 typedef struct linCmtBind_s {
   // Theta-keyed window of hoisted constants for the amortized sequential
   // row Jacobian (linCmtSeqTailJac); refilled on a theta or shape change.
@@ -419,6 +425,13 @@ typedef struct linCmtBind_s {
   double etaPprev[7] = {0, 0, 0, 0, 0, 0, 0};
   std::vector<double> etaGprev, etaGGprev;
   int etaHavePrev = 0;
+  // the kernel calls that solved each steady-state record (its closed form,
+  // then any advances), with their parameters, for the eta-space carry to
+  // replay; ssSeqState per record: 0 none, 1 recorded, 2 a steady state
+  // solved without a closed form (iterated), which the carry cannot follow
+  std::vector<std::vector<lcSsStage> > ssSeq;
+  std::vector<signed char> ssSeqState;
+  int ssSeqIdx = -1;
 } linCmtBind;
 
 // Allocated on first touch inside the solve; released with the subject in
@@ -3734,7 +3747,8 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 
 // Doses whose input the second-order carries do not follow: a modeled lag,
 // rate or duration (they move or reshape the input in time), replace and
-// multiply records, and (ss != NULL) steady state.  A modeled bioavailability
+// multiply records (ssCounts = 0, the parameter-space carry) and, for the
+// eta-space carry (ssCounts = 1), an added steady state (ss = 2).  A modeled bioavailability
 // is not among them: it scales a dose amount, which carries no dependence on
 // the PK parameters (the eta-space carry adds its own eta dependence as a
 // jump).  rxode2 sets linCmtOriginMask for any modeled input, F included, so
@@ -3745,9 +3759,10 @@ static inline int linCmtSecondOrderUnsupported(rx_solving_options_ind *ind,
   int dosed = 0, ssInf = 0, rm = 0;
   linCmtDoseScan(ind, op, &dosed, &ssInf, NULL, &rm);
   // The eta-space carry (ssCounts) applies replace and multiply records
-  // itself (linCmtBetaSentinel); an added steady state (ss = 2) it does not.
+  // itself (linCmtBetaSentinel) and replays a steady state's solve
+  // (linCmtBetaSsStep); an added steady state (ss = 2) it does not follow.
+  (void)ssInf;
   if (rm && !ssCounts) return 1;
-  if (ssCounts && ssInf) return 1;
   if (OPT(op, linCmtLagMask) != 0) return 1;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     int wh, cmt, wh100, whI, wh0;
@@ -3908,6 +3923,47 @@ static inline void linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   wsp.hessLast = idx;
 }
 
+// Record a solved call at a steady-state record for the eta-space carry
+// (linCmtBind::ssSeq): a closed form starts the record's sequence, a later
+// call at the same record adds an advance.  A steady state solved without a
+// closed form (doSS, linSS normal, nothing started) is marked unknown.  A
+// first call at any other record clears what an earlier pass left there.
+static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
+                                   int idx, double dt, const double *r, int oral0,
+                                   Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
+  if (idx < 0 || IND(ind, linCmtHparIndex) >= -1) return;
+  int linSS = IND(ind, linSS);
+  if ((int)wsp.ssSeq.size() <= idx) {
+    if (linSS == linCmtNormal && !IND(ind, doSS)) {
+      wsp.ssSeqIdx = idx; // nothing recorded here (the common case)
+      return;
+    }
+    wsp.ssSeq.resize(idx + 1);
+    wsp.ssSeqState.resize(idx + 1, 0);
+  }
+  if (idx != wsp.ssSeqIdx || linSS != linCmtNormal) {
+    wsp.ssSeq[idx].clear();
+    wsp.ssSeqState[idx] = 0;
+  }
+  wsp.ssSeqIdx = idx;
+  if (wsp.ssSeqState[idx] == 2) return;
+  if (linSS == linCmtNormal && wsp.ssSeqState[idx] == 0) {
+    if (IND(ind, doSS)) wsp.ssSeqState[idx] = 2;
+    return;
+  }
+  lcSsStage stg;
+  stg.st.type = linSS;
+  stg.st.cmt = IND(ind, linSSbolusCmt);
+  stg.st.var = IND(ind, linSSvar);
+  stg.st.tau = IND(ind, linSStau);
+  stg.st.dt = dt;
+  stg.st.rate[0] = r[0];
+  stg.st.rate[1] = oral0 ? r[1] : 0.0;
+  for (int i = 0; i < 7; i++) stg.th[i] = i < theta.size() ? theta(i) : 0.0;
+  wsp.ssSeq[idx].push_back(stg);
+  wsp.ssSeqState[idx] = 1;
+}
+
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
 // the Jacobian.  ind->tprior is the prior solved time, ind->tout the time
@@ -3929,7 +3985,9 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   }
 #pragma omp atomic
   linCmtValCompN++;
-  lcb.lc.setDt(IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior)));
+  double dt = IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior));
+  lcb.lc.setDt(dt);
+  linCmtBssRecord(wsp, ind, idx, dt, r, oral0, theta);
   if (IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
     // the parameters this record is advanced with (the eta-space carry
     // matches its interval's parameters against them)
@@ -4276,10 +4334,12 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 // k is the full parameter slot (p1, v1, p2, p3, p4, p5, ka at 2*ncmt).  The
 // advance takes the interval from its own previous invocation and the prior
 // amounts from the record it last advanced to, as the first-order carry
-// (which1 = -5) does; a record index going backwards is a new pass.  Reads
-// are NA for subjects whose doses take paths this does not follow (steady
-// state, modeled lag/rate/duration (the origin redistribution),
-// replace/multiply).
+// (which1 = -5) does; a record index going backwards is a new pass.  A
+// steady-state record replays the kernel calls that solved it
+// (linCmtBetaSsStep).  Reads are NA for subjects whose doses take paths
+// this does not follow: an added steady state (ss = 2), a steady state
+// solved without a closed form, a modeled lag, rate or duration, and a
+// modeled F on an infusion or on a multiply.
 #define RX_LINCMT_ETA_MAX 16
 
 // The eta-space carry's buffers (allocated on first use).
@@ -4426,7 +4486,8 @@ static inline bool linCmtBetaEventCarries(linCmtBind &wsp, rx_solving_options *o
   const int E = RX_LINCMT_ETA_MAX;
   bool anyF = false;
   for (int a = 0; a < nE && !anyF; a++) anyF = wsp.etaF1[c*E + a] != 0.0;
-  bool bolus = whI == EVIDF_NORMAL && wh0 == EVID0_REGULAR;
+  // a steady-state bolus record's dose goes in after its steady state
+  bool bolus = whI == EVIDF_NORMAL && (wh0 == EVID0_REGULAR || wh0 == EVID0_SS);
   if (!bolus && whI != EVIDF_REPLACE && whI != EVIDF_MULT) {
     if (anyF) wsp.etaValid = 0; // a modeled F on an infusion
     return false;
@@ -4457,6 +4518,92 @@ static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
   }
 }
 
+// The steady-state record idx's replay state: 0 an ordinary record, 1 its
+// solve was recorded (linCmtBssRecord), 2 one the carry cannot follow.
+static inline int linCmtBetaSsState(const linCmtBind &wsp, int idx) {
+  if (idx < 0 || idx >= (int)wsp.ssSeqState.size()) return 0;
+  return wsp.ssSeqState[idx];
+}
+
+// The local parameter model of a steady-state record: every recorded call
+// used this row's parameters, or every one the previous row's (locf);
+// anything else is invalid.  Updates the previous row's parameters as
+// linCmtBetaInterval() does.
+static inline void linCmtBetaSsModel(linCmtBind &wsp, int idx,
+                                     Eigen::Matrix<double, -1, 1> &th,
+                                     const std::vector<double> &Gcur,
+                                     const std::vector<double> &GGcur,
+                                     const double **Guse, const double **GGuse) {
+  double Pcur[7];
+  for (int i = 0; i < 7; i++) Pcur[i] = i < th.size() ? th(i) : 0.0;
+  int n = (int)th.size();
+  const std::vector<lcSsStage> &sq = wsp.ssSeq[idx];
+  bool cur = true, prev = wsp.etaHavePrev != 0;
+  for (size_t s = 0; s < sq.size(); s++) {
+    cur = cur && linCmtSameBitsN(sq[s].th, Pcur, n);
+    prev = prev && linCmtSameBitsN(sq[s].th, wsp.etaPprev, n);
+  }
+  *Guse = Gcur.data();
+  *GGuse = GGcur.data();
+  if (!cur && prev) {
+    for (int i = 0; i < n; i++) th(i) = wsp.etaPprev[i];
+    *Guse = wsp.etaGprev.data();
+    *GGuse = wsp.etaGGprev.data();
+  } else if (!cur) {
+    wsp.etaValid = 0;
+  }
+  memcpy(wsp.etaPprev, Pcur, sizeof(Pcur));
+  wsp.etaHavePrev = 1;
+}
+
+// The eta-space state after steady-state record idx: its recorded solve
+// replayed with p(eta).  A modeled F on the record's compartment scales a
+// steady-state bolus (its closed form is linear in the amount, F*amt as
+// solved); on a steady-state infusion F changes its rate or duration, which
+// this does not follow.
+static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
+                                    rx_solving_options_ind *ind, rx_solving_options *op,
+                                    int idx, int m, int nE,
+                                    Eigen::Matrix<double, -1, 1> &th,
+                                    const double *Guse, const double *GGuse,
+                                    double *S1n, double *S2n) {
+  const int E = RX_LINCMT_ETA_MAX;
+  const std::vector<lcSsStage> &sq = wsp.ssSeq[idx];
+  if (sq.empty() || sq[0].st.type == linCmtNormal) {
+    wsp.etaValid = 0;
+    return;
+  }
+  int wh, cmt, wh100, whI, wh0;
+  getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
+  int c = cmt - OPT(op, linOffset);
+  bool anyF = false;
+  for (int a = 0; c >= 0 && c < m && a < nE && !anyF; a++) {
+    anyF = wsp.etaF1[c*E + a] != 0.0;
+    for (int b = 0; b < nE && !anyF; b++) anyF = wsp.etaF2[(c*E + a)*E + b] != 0.0;
+  }
+  std::vector<double> R1, R2;
+  if (anyF) {
+    double amt = getDose(ind, IND(ind, ix)[idx]);
+    double f = amt != 0.0 ? sq[0].st.var/amt : 0.0;
+    if (sq[0].st.type != linCmtSsBolus || f == 0.0 || !R_FINITE(f)) {
+      wsp.etaValid = 0;
+      return;
+    }
+    R1.assign((size_t)E, 0.0);
+    R2.assign((size_t)E*E, 0.0);
+    for (int a = 0; a < nE; a++) {
+      R1[a] = wsp.etaF1[c*E + a]/f;
+      for (int b = 0; b < nE; b++) R2[a*E + b] = wsp.etaF2[(c*E + a)*E + b]/f;
+    }
+  }
+  std::vector<stan::math::linCmtStan::etaSsStage> st(sq.size());
+  for (size_t s = 0; s < sq.size(); s++) st[s] = sq[s].st;
+  double val = 0.0;
+  lc.linCmtEtaSsStep(th, nE, E, Guse, GGuse, st.data(), (int)st.size(),
+                     anyF ? R1.data() : NULL, anyF ? R2.data() : NULL,
+                     S1n, S2n, wsp.etaC1.data(), wsp.etaC2.data(), &val);
+}
+
 // The -32 advance: one step of the carry from the previous record.
 static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_options *op,
                                      linCmtBind &wsp, double _t, int ncmt, int oral0,
@@ -4481,8 +4628,20 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   // interval
   std::vector<double> Gcur = wsp.etaG, GGcur = wsp.etaGG;
   const double *Guse = NULL, *GGuse = NULL;
-  linCmtBetaInterval(wsp, idx, dt, nE, th, Gcur, GGcur, &Guse, &GGuse);
-  if (nE > 0 && wsp.etaValid) {
+  int ss = linCmtBetaSsState(wsp, idx);
+  if (ss == 2) wsp.etaValid = 0;
+  if (ss == 1) {
+    linCmtBetaSsModel(wsp, idx, th, Gcur, GGcur, &Guse, &GGuse);
+  } else {
+    linCmtBetaInterval(wsp, idx, dt, nE, th, Gcur, GGcur, &Guse, &GGuse);
+  }
+  if (nE > 0 && wsp.etaValid && ss == 1) {
+    std::vector<double> S1n((size_t)4*E, 0.0), S2n((size_t)4*E*E, 0.0);
+    linCmtBetaSsStep(lc, wsp, ind, op, idx, ncmt + oral0, nE, th, Guse, GGuse,
+                     S1n.data(), S2n.data());
+    wsp.etaS1.swap(S1n);
+    wsp.etaS2.swap(S2n);
+  } else if (nE > 0 && wsp.etaValid) {
     const double *A = getAdvan(from);
     const double *r = linCmtBcarryRate(ind, op, idx);
     lc.setRate(const_cast<double*>(r));

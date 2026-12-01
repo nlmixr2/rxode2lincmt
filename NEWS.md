@@ -2,6 +2,15 @@
 
 ## New features
 
+- The eta-space second-order carry (`which1 = -30 .. -38`) follows
+  steady-state records (a bolus, an infusion with an interval, a constant
+  infusion): it replays the closed form and advances that solved the record
+  with the row's parameters as functions of eta, including a modeled
+  bioavailability on a steady-state bolus.  A steady-state bolus used to be
+  stepped over from the previous record, which gave wrong derivatives, and a
+  steady-state infusion read `NA`.  An added steady state (`ss = 2`) and a
+  modeled bioavailability on a steady-state infusion still read `NA` (#19).
+
 - `linCmt()` takes its per-thread workspace from the slot rxode2 recorded when
   it set the subject up, read through rxode2's accessor (`.rxode2ptrs()` slot
   117), so a call no longer reads thread-local storage.  With an rxode2 that

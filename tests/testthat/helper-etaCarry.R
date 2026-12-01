@@ -33,7 +33,9 @@
   stats::setNames(lapply(.nm, function(.x) unlist(lapply(lays, `[[`, .x))), .nm)
 }
 
-.ecRun <- function(ev, theta, ncmt, oral0, passes) {
+# ss: NULL or data.frame(type, tau, var) as for .hsRun() (the steady state
+# goes into the record's dose compartment)
+.ecRun <- function(ev, theta, ncmt, oral0, passes, ss = NULL) {
   .linCmtEtaCarrySim(
     as.double(ev$time),
     as.integer(ev$cmt),
@@ -43,7 +45,10 @@
     as.integer(ncmt),
     as.integer(oral0),
     1L,
-    passes
+    passes,
+    if (is.null(ss)) NULL else as.integer(ss$type),
+    if (is.null(ss)) NULL else as.double(ss$tau),
+    if (is.null(ss)) NULL else as.double(ss$var)
   )
 }
 
@@ -65,9 +70,10 @@
   sum(.gr * eta) + 0.5 * drop(eta %*% .ggr %*% eta)
 }
 
-# theta and the event table at eta: slot k is theta column k + 1, ka (slot
-# 2 * ncmt) column 7
-.ecAt <- function(ev, theta, layout, eta, ncmt, oral0) {
+# theta, the event table and the steady states at eta: slot k is theta
+# column k + 1, ka (slot 2 * ncmt) column 7; F scales a bolus, a
+# steady-state one's amount included
+.ecAt <- function(ev, theta, layout, eta, ncmt, oral0, ss = NULL) {
   .eta <- c(eta, numeric(16L - length(eta)))
   .n <- nrow(ev)
   .th <- theta
@@ -81,19 +87,23 @@
     if (ev$cmt[.i] >= 0 && ev$rate[.i] == 0) {
       .f <- .ecRowBlock(layout, "F", 4L, .i, .n, FALSE)
       .ff <- .ecRowBlock(layout, "FF", 4L, .i, .n, TRUE)
-      ev$amt[.i] <- ev$amt[.i] * (1 + .ecQuad(.f, .ff, ev$cmt[.i], .eta))
+      .s <- 1 + .ecQuad(.f, .ff, ev$cmt[.i], .eta)
+      ev$amt[.i] <- ev$amt[.i] * .s
+      if (!is.null(ss) && ss$type[.i] == 3L) {
+        ss$var[.i] <- ss$var[.i] * .s
+      }
     }
   }
-  list(ev = ev, theta = .th)
+  list(ev = ev, theta = .th, ss = ss)
 }
 
 # central finite differences of the advanced concentration (linCmtA()'s
 # `val`) in the first nE directions: list(C1 = records x nE, C2 = records x
 # nE x nE)
-.ecFd <- function(ev, theta, ncmt, oral0, layout, nE, h1 = 1e-5, h2 = 1e-3) {
+.ecFd <- function(ev, theta, ncmt, oral0, layout, nE, h1 = 1e-5, h2 = 1e-3, ss = NULL) {
   .val <- function(eta) {
-    .x <- .ecAt(ev, theta, layout, eta, ncmt, oral0)
-    .hsRun(.x$ev, .x$theta, ncmt, oral0)$val
+    .x <- .ecAt(ev, theta, layout, eta, ncmt, oral0, ss)
+    .hsRun(.x$ev, .x$theta, ncmt, oral0, ss = .ecSsFull(.x$ss, .x$ev))$val
   }
   .u <- function(a, h) {
     .x <- numeric(nE)
@@ -117,6 +127,14 @@
   list(C1 = .c1, C2 = .c2)
 }
 
+# .hsRun()'s steady-state table (with the compartment) from .ecRun()'s
+.ecSsFull <- function(ss, ev) {
+  if (is.null(ss)) {
+    return(NULL)
+  }
+  data.frame(type = ss$type, tau = ss$tau, var = ss$var, cmt = pmax(ev$cmt, 0L))
+}
+
 # the carry's C1/C2 for the first nE directions, in .ecFd()'s shape
 .ecCarry <- function(pass, nE) {
   .n <- nrow(pass$C1)
@@ -131,10 +149,10 @@
 
 # the carry against finite differences on every advanced record
 .ecExpectFd <- function(cs, ncmt, oral0, layout, nE, before = list()) {
-  .r <- .ecRun(cs$ev, cs$theta, ncmt, oral0, c(before, list(layout)))
+  .r <- .ecRun(cs$ev, cs$theta, ncmt, oral0, c(before, list(layout)), cs$ss)
   .p <- .r$passes[[length(before) + 1L]]
   .c <- .ecCarry(.p, nE)
-  .fd <- .ecFd(cs$ev, cs$theta, ncmt, oral0, layout, nE)
+  .fd <- .ecFd(cs$ev, cs$theta, ncmt, oral0, layout, nE, ss = cs$ss)
   .w <- !is.na(.r$val)
   testthat::expect_true(sum(.w) > 5L)
   testthat::expect_equal(.c$C1[.w, ], .fd$C1[.w, ], tolerance = 1e-6)
