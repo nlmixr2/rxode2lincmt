@@ -4323,7 +4323,8 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 // k is the full parameter slot (p1, v1, p2, p3, p4, p5, ka at 2*ncmt).  The
 // advance takes the interval from its own previous invocation and the prior
 // amounts from the record it last advanced to, as the first-order carry
-// (which1 = -5) does; a record index going backwards is a new pass.  Reads
+// (which1 = -5) does; a record index not after the last one advanced is a
+// new pass (each record advances once per pass).  Reads
 // are NA for subjects whose doses take paths this does not follow (steady
 // state, modeled lag/rate/duration (the origin redistribution),
 // replace/multiply).
@@ -4378,11 +4379,13 @@ static inline double linCmtBetaRead(const linCmtBind &wsp, int m, int which1, in
   }
 }
 
-// Start the carry over when a new pass begins (the record or the time going
-// back, a reset record); returns whether it did.
+// Start the carry over when a new pass begins (the record not after the
+// last one advanced -- each record advances once per pass, so a one-record
+// subject's next solve is a new pass -- the time going back, a reset
+// record); returns whether it did.
 static inline bool linCmtBetaRestart(linCmtBind &wsp, rx_solving_options_ind *ind,
                                      int idx, double _t) {
-  bool restart = wsp.etaPrevIdx < 0 || idx < wsp.etaPrevIdx ||
+  bool restart = wsp.etaPrevIdx < 0 || idx <= wsp.etaPrevIdx ||
     (!ISNAN(wsp.etaTlast) && _t < wsp.etaTlast) ||
     (idx >= 0 && getEvid(ind, IND(ind, ix)[idx]) == 3);
   if (!restart) return false;

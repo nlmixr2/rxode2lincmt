@@ -21,6 +21,10 @@
 
 ## Bug fixes
 
+- The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
+  only when the record index or time went back, so a one-record subject
+  carried its eta sensitivities from one solve into the next.  An advance at
+  a record not after the last one advanced now starts a new pass (#36).
 - The host table is back to the released 0.1.0 field list, so the released
   rxode2 compiles against these headers again; the carry fields are read
   through rxode2 pointer-table accessors instead of new host-table rows
