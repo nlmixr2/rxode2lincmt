@@ -38,6 +38,11 @@
   rxode2 compiles against these headers again; the carry fields are read
   through rxode2 pointer-table accessors instead of new host-table rows
   (#37).
+- The eta-space carry (`linCmtB()` `which1 = -30` to `-38`) cleared its
+  per-row inputs only when overwritten and kept its direction count for the
+  subject's lifetime, so a pass could pick up derivatives left by an earlier
+  model with another direction layout.  Inputs are now cleared after each
+  row's advance and the direction count restarts with each pass (#28).
 
 - At a confluence the one to three compartment solutions divided by a
   vanishing difference of rates: an absorption rate at a disposition rate,
