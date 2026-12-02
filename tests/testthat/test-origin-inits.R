@@ -58,9 +58,9 @@ test_that("initial amounts reach the value and the parameter gradient", {
           .up[.j] <- .up[.j] + .h
           .dn <- .p
           .dn[.j] <- .dn[.j] - .h
-          (.hsRun(.ev, .up, .ncmt, .oral0, inits = .ini)$lhs -
-            .hsRun(.ev, .dn, .ncmt, .oral0, inits = .ini)$lhs) /
-            (2 * .h)
+          .fUp <- .hsRun(.ev, .up, .ncmt, .oral0, inits = .ini)$lhs
+          .fDn <- .hsRun(.ev, .dn, .ncmt, .oral0, inits = .ini)$lhs
+          (.fUp - .fDn) / (2 * .h)
         },
         numeric(nrow(.ev))
       )
