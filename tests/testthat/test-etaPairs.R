@@ -99,3 +99,24 @@ test_that("the eta carry hook rejects a pair outside the directions", {
   expect_error(.ecRun(.cs$ev, .cs$theta, 1L, 0L, list(.lay)), "out of range")
   expect_identical(.linCmtEtaPairMask(), 1L)
 })
+
+test_that("a pair selection is encoded with the stride (which1 = -39)", {
+  .nDir <- 18L
+  .w <- seq(-0.3, 0.3, length.out = .nDir)
+  .u <- seq(0.2, -0.1, length.out = .nDir)
+  .sel <- list(c(0L, 0L), c(3L, 17L), c(17L, 17L), c(2L, 5L))
+  .full <- .etaRun(.nDir, 20L, .w, .u)
+  .x <- .etaRun(.nDir, 20L, .w, .u, sel = .sel)
+  .on <- vapply(
+    .x$c$pairs,
+    function(p) any(vapply(.sel, function(s) all(s + 1L == p), logical(1))),
+    logical(1)
+  )
+  expect_identical(sum(.on), length(.sel))
+  expect_identical(.x$r$calls[, .x$c$read1], .full$r$calls[, .full$c$read1])
+  .r2 <- .x$r$calls[, .x$c$read2]
+  .f2 <- .full$r$calls[, .full$c$read2]
+  expect_identical(.r2[, .on], .f2[, .on])
+  expect_true(all(is.finite(.f2)))
+  expect_true(all(is.na(.r2[, !.on])))
+})
