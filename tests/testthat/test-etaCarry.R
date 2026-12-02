@@ -69,3 +69,49 @@ test_that("a one-record subject starts a new pass at every solve", {
   expect_identical(.r$passes[[2]], .r$passes[[1]])
   expect_identical(.r$passes[[3]], .one$passes[[1]])
 })
+
+# two directions in the other order: V on 0, CL on 1
+.ecLayoutB <- function() {
+  .ecLayout(
+    data.frame(r = c(1L, 0L), a = c(0L, 1L), g = c(2, 0.3)),
+    data.frame(r = 0L, a = 1L, b = 1L, g = 0.05)
+  )
+}
+
+.ecFresh <- function(cs, lay) .ecRun(cs$ev, cs$theta, 1L, 1L, list(lay))$passes[[1]]
+
+test_that("a pass's carry does not depend on the layout of the pass before it", {
+  .cs <- .ecCase()
+  .a <- .ecLayoutA()
+  .b <- .ecLayoutB()
+  .ab <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.a, .b))$passes
+  expect_identical(.ab[[2]], .ecFresh(.cs, .b))
+  .ba <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.b, .a))$passes
+  expect_identical(.ba[[2]], .ecFresh(.cs, .a))
+  # the second layout's carry is its own derivatives
+  .ecExpectFd(.cs, 1L, 1L, .b, 2L, before = list(.a))
+})
+
+test_that("bioavailability inputs do not outlive their pass", {
+  .cs <- .ecCase()
+  .f <- .ecLayoutA()
+  .f$F <- .ecLayout(f1 = data.frame(r = 0L, a = 3L, g = 0.5))$F
+  .ab <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.f, .ecLayoutB()))$passes
+  expect_identical(.ab[[2]], .ecFresh(.cs, .ecLayoutB()))
+})
+
+test_that("a pass with no directions reads zero after one with some", {
+  .cs <- .ecCase()
+  .r <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.ecLayoutA(), .ecLayout()))$passes[[2]]
+  expect_true(all(.r$C1 == 0))
+  expect_true(all(.r$C2 == 0))
+})
+
+test_that("an input a record leaves unset is zero, not the previous record's", {
+  # CL's direction is set before t = 6 only (V's on every record)
+  .cs <- .ecCase()
+  .early <- .ecLayout(data.frame(r = c(0L, 1L), a = c(0L, 1L), g = c(0.3, 2)))
+  .late <- .ecLayout(data.frame(r = 1L, a = 1L, g = 2))
+  .lay <- .ecRows(ifelse(.cs$ev$time < 6, list(.early), list(.late)))
+  .ecExpectFd(.cs, 1L, 1L, .lay, 2L)
+})
