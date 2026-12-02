@@ -58,10 +58,17 @@ static inline int rx_get_thread(int mx) {
   return _lcHost_rxThreadSlot(mx);
 }
 
-/* rxode2's accessor for 1 + the subject's thread slot (0 = none), from
-   rxode2's pointer table; NULL with an rxode2 that predates it (src/host.c) */
+/* rxode2's accessors from its own pointer table (src/host.c); each is NULL
+   with an rxode2 that predates it.  1 + the subject's thread slot (0 = none): */
 typedef int (*lcIndSolveThread_t)(rx_solving_options_ind *);
 extern lcIndSolveThread_t _lcIndSolveThread;
+/* ind->n_all_times, op->numLinCarry and &ind->linCmtCarryRow: */
+typedef int (*lcIndInt_t)(rx_solving_options_ind *);
+typedef int (*lcOpInt_t)(rx_solving_options *);
+typedef int *(*lcIndIntP_t)(rx_solving_options_ind *);
+extern lcIndInt_t _lcIndNAllTimes;
+extern lcOpInt_t _lcOpNumLinCarry;
+extern lcIndIntP_t _lcIndLinCmtCarryRow;
 
 /* The subject's thread slot for a pool of mx: the one rxode2 recorded at its
    setup, so no thread-local read per call; else rx_get_thread() */
