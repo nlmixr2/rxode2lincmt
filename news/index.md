@@ -11,14 +11,20 @@
   from rxode2’s thread id as before.
 
 - The `linCmt()` sensitivity carry is read from rxode2’s solve buffer
-  (`ind->solve`) when rxode2 sends its carry states (the new host-table
-  rows `numLinCarry`, `linCmtCarryRow` and `n_all_times`), sized to each
+  (`ind->solve`) when rxode2 sends its carry states (read through
+  rxode2’s accessors in `.rxode2ptrs()` slots 118-120), sized to each
   model, so it has no cap;
   [`.linCmtCarryMaxPairs()`](https://nlmixr2.github.io/rxode2lincmt/reference/dot-linCmtCarryMaxPairs.md)
   reports `.Machine$integer.max` then. With an rxode2 that does not send
   them the carry stays in the fixed 8-pair array, as before.
 
 ### Bug fixes
+
+- The host table is back to the released 0.1.0 field list, so the
+  released rxode2 compiles against these headers again; the carry fields
+  are read through rxode2 pointer-table accessors instead of new
+  host-table rows
+  ([\#37](https://github.com/nlmixr2/rxode2lincmt/issues/37)).
 
 - At a confluence the one to three compartment solutions divided by a
   vanishing difference of rates: an absorption rate at a disposition
@@ -35,6 +41,7 @@
   unchanged (bitwise). Every case of a 60-digit reference now matches to
   1e-10 in value and 1e-9 in gradient
   ([\#18](https://github.com/nlmixr2/rxode2lincmt/issues/18)).
+
 - Internal test hook
   [`.linCmtHostSim()`](https://nlmixr2.github.io/rxode2lincmt/reference/dot-linCmtHostSim.md)
   solves a synthetic subject through `linCmtA()`/`linCmtB()` on stand-in
