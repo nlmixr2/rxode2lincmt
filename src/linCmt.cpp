@@ -4677,6 +4677,32 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                      S1n, S2n, wsp.etaC1.data(), wsp.etaC2.data(), &val);
 }
 
+// One carry step into new etaS1/etaS2: the steady-state stage step or the
+// interval step from record `from`.
+static inline void linCmtBetaStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
+                                  rx_solving_options_ind *ind, rx_solving_options *op,
+                                  int idx, int from, bool ssRec, double dt, int ncmtO,
+                                  int nE, Eigen::Matrix<double, -1, 1> &th,
+                                  const double *Guse, const double *GGuse) {
+  const int E = wsp.etaE;
+  std::vector<double> S1n((size_t)4*E, 0.0), S2n((size_t)4*E*E, 0.0);
+  if (ssRec) {
+    linCmtBetaSsStep(lc, wsp, ind, op, idx, ncmtO, nE, th, Guse, GGuse,
+                     S1n.data(), S2n.data());
+  } else {
+    const double *A = getAdvan(from);
+    const double *r = linCmtBcarryRate(ind, op, idx);
+    lc.setRate(const_cast<double*>(r));
+    lc.setDt(dt);
+    double val = 0.0;
+    lc.linCmtEtaStep(th, A, nE, E, Guse, GGuse,
+                     wsp.etaS1.data(), wsp.etaS2.data(), S1n.data(), S2n.data(),
+                     wsp.etaC1.data(), wsp.etaC2.data(), &val);
+  }
+  wsp.etaS1.swap(S1n);
+  wsp.etaS2.swap(S2n);
+}
+
 // The -32 advance: one step of the carry from the previous record.
 static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_options *op,
                                      linCmtBind &wsp, double _t, int ncmt, int oral0,
@@ -4714,24 +4740,9 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   } else {
     linCmtBetaInterval(wsp, idx, dt, nE, th, Gcur, GGcur, &Guse, &GGuse);
   }
-  if (nE > 0 && wsp.etaValid && ss == 1) {
-    std::vector<double> S1n((size_t)4*E, 0.0), S2n((size_t)4*E*E, 0.0);
-    linCmtBetaSsStep(lc, wsp, ind, op, idx, ncmt + oral0, nE, th, Guse, GGuse,
-                     S1n.data(), S2n.data());
-    wsp.etaS1.swap(S1n);
-    wsp.etaS2.swap(S2n);
-  } else if (nE > 0 && wsp.etaValid) {
-    const double *A = getAdvan(from);
-    const double *r = linCmtBcarryRate(ind, op, idx);
-    lc.setRate(const_cast<double*>(r));
-    lc.setDt(dt);
-    std::vector<double> S1n((size_t)4*E, 0.0), S2n((size_t)4*E*E, 0.0);
-    double val = 0.0;
-    lc.linCmtEtaStep(th, A, nE, E, Guse, GGuse,
-                     wsp.etaS1.data(), wsp.etaS2.data(), S1n.data(), S2n.data(),
-                     wsp.etaC1.data(), wsp.etaC2.data(), &val);
-    wsp.etaS1.swap(S1n);
-    wsp.etaS2.swap(S2n);
+  if (nE > 0 && wsp.etaValid) {
+    linCmtBetaStep(lc, wsp, ind, op, idx, from, ss == 1, dt, ncmt + oral0, nE,
+                   th, Guse, GGuse);
   }
   // after the step has used the previous row's model (Guse may point at it)
   wsp.etaGprev.swap(Gcur);
