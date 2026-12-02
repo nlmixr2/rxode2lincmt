@@ -164,6 +164,20 @@ test_that("the probe restores the offsets and the fast-path switch", {
     fast = FALSE
   )
   expect_identical(.rxode2lincmtHostInfo()$offsets, .off)
+  # and the carry accessors it swaps in with inSolve
+  .acc <- .Call(`_rxode2lincmt_hasCarryAccessors`)
+  .carryProbe(
+    .cs$evid,
+    .cs$dose,
+    .cs$theta,
+    .cs$M,
+    .cs$add,
+    1L,
+    0L,
+    inSolve = TRUE,
+    fast = FALSE
+  )
+  expect_identical(.Call(`_rxode2lincmt_hasCarryAccessors`), .acc)
   expect_true(.linCmtCarrySetFast(.fast))
   expect_error(
     .carryProbe(

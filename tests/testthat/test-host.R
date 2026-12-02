@@ -57,14 +57,12 @@ test_that("the host field list keeps its released order", {
     "ind_linCmtOriginSS",
     "ind_linCmtOriginHist",
     "ind_linCmtOriginHistCap",
-    "ind_linCmtOriginHistW",
-    "ind_n_all_times",
-    "op_numLinCarry",
-    "ind_linCmtCarryRow"
+    "ind_linCmtOriginHistW"
   )
   .nm <- .rxode2lincmtHostFieldNames()
-  expect_gte(length(.nm), length(.frozen))
-  expect_identical(.nm[seq_along(.frozen)], .frozen)
+  # exactly the released 0.1.0 list: a row appended after a release breaks
+  # compiling the released rxode2 against this header (#37)
+  expect_identical(.nm, .frozen)
   expect_length(.rxode2lincmtHostInfo()$offsets, 3L + length(.nm))
 })
 
@@ -74,7 +72,7 @@ test_that("before registration every offset is unset and no host function is bou
   expect_true(all(.info$offsets == -1L))
   expect_named(.info$fns, c("getTime", "rxThreadSlot", "getRxSolve"))
   expect_false(any(.info$fns))
-  # without rxode2's carry rows the carry is the fixed array
+  # without rxode2's carry accessors the carry is the fixed array
   expect_identical(.linCmtCarryMaxPairs(), 8L)
   expect_error(
     .linCmtCarryLiveTest(0L, 1, 0, matrix(1, 1, 7), 1L, 0L, 1L, -5L, 0L),
@@ -102,4 +100,37 @@ test_that("rxode2's thread-slot accessor is read from its pointer table only whe
   expect_true(.has())
   .set(NULL)
   expect_false(.has())
+})
+
+test_that("rxode2's carry accessors are bound only when its pointer table has all three (#37)", {
+  .set <- function(p) .Call(`_rxode2lincmt_iniRxode2Ptrs`, p)
+  .has <- function() .Call(`_rxode2lincmt_hasCarryAccessors`)
+  .before <- if ("rxode2" %in% loadedNamespaces()) {
+    get(".rxode2ptrs", envir = asNamespace("rxode2"))()
+  } else {
+    NULL
+  }
+  on.exit(.set(.before))
+  .ptr <- .rxode2lincmtPtr()[[1]]
+  .set(NULL)
+  expect_false(.has())
+  # slots 118-120; any of them missing keeps the fixed array
+  for (.n in 118:120) {
+    .set(rep(list(.ptr), .n))
+    expect_false(.has())
+  }
+  # each of slots 118-120 (R indices 119-121) missing alone
+  for (.i in 119:121) {
+    .p <- rep(list(.ptr), 121L)
+    .p[.i] <- list(NULL)
+    .set(.p)
+    expect_false(.has())
+    expect_identical(.linCmtCarryMaxPairs(), 8L)
+  }
+  .set(rep(list(.ptr), 121L))
+  expect_true(.has())
+  expect_identical(.linCmtCarryMaxPairs(), .Machine$integer.max)
+  .set(NULL)
+  expect_false(.has())
+  expect_identical(.linCmtCarryMaxPairs(), 8L)
 })

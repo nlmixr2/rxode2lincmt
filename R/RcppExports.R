@@ -25,6 +25,8 @@
 #' @param sensPhi `linCmtSensPhi` control (-1 unset, 0, 1, 2)
 #' @param calls integer matrix of extra `(which1, which2)` linCmtB() calls
 #'   made after each record's value call in the output pass
+#' @param callVal numeric matrix (records x calls) of the `p2` each call
+#'   passes (`NA` for the record's own); a 0 x 0 matrix for none
 #' @param linH finite-difference steps (length 7) for the FD methods
 #' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
 #'   repeated infusion, 3 repeated bolus) evaluated at that record
@@ -42,8 +44,8 @@
 #'   pass results of `calls`, one row per record)
 #' @keywords internal
 #' @export
-.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax) {
-    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax)
+.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax) {
+    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax)
 }
 
 #' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)
@@ -215,6 +217,18 @@ linCmtModelHess <- function(dt, p1, v1, p2, p3, p4, p5, ka, alastNV, alastH, rat
 #' @export
 .linCmtCarrySentinelMax <- function() {
     .Call(`_rxode2lincmt_linCmtCarrySentinelMax`)
+}
+
+#' Most directions the eta-space carry (`linCmtB(which1 = -30 .. -39)`) takes
+#'
+#' A model with more than 16 directions sets its stride with
+#' `which1 = -39`; an rxode2lincmt without this function has only the fixed
+#' stride of 16.
+#' @return integer, the largest stride `which1 = -39` accepts
+#' @keywords internal
+#' @export
+.linCmtEtaDirMax <- function() {
+    .Call(`_rxode2lincmt_linCmtEtaDirMax`)
 }
 
 #' Carry pairs a linCmt() model can carry at once

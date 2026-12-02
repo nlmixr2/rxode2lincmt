@@ -18,6 +18,7 @@
   ndiff,
   sensPhi,
   calls,
+  callVal,
   linH,
   ss,
   ssTau,
@@ -59,6 +60,9 @@ record}
 
 \item{calls}{integer matrix of extra \verb{(which1, which2)} linCmtB() calls
 made after each record's value call in the output pass}
+
+\item{callVal}{numeric matrix (records x calls) of the \code{p2} each call
+passes (\code{NA} for the record's own); a 0 x 0 matrix for none}
 
 \item{linH}{finite-difference steps (length 7) for the FD methods}
 

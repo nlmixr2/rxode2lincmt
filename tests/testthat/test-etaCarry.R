@@ -122,3 +122,24 @@ test_that("a modeled bioavailability on a steady-state infusion reads NA", {
   expect_true(all(is.na(.p$C1[.w, 1])))
   expect_true(all(!is.na(.p$C1[!.w, 1])))
 })
+
+test_that("a one-record subject starts a new pass at every solve", {
+  # the record index and time never go back, so the pass is found by the
+  # same record advancing again; the layouts set the same entries (inputs
+  # left by an earlier pass are not this test's subject)
+  .ev <- data.frame(time = 0, cmt = 0L, amt = 100, rate = 0)
+  .th <- .hsTheta(.hsPar(1L, 0L), 1L)
+  .f <- function(s) {
+    .ecLayout(
+      data.frame(r = c(0L, 1L), a = c(0L, 1L), g = s * c(0.3, 2)),
+      data.frame(r = 1L, a = 1L, b = 1L, g = s * 0.5),
+      data.frame(r = 0L, a = c(0L, 1L), g = s * c(0.2, -0.1)),
+      data.frame(r = 0L, a = 0L, b = 1L, g = s * 0.04)
+    )
+  }
+  .one <- .ecRun(.ev, .th, 1L, 0L, list(.f(-1.5)))
+  .r <- .ecRun(.ev, .th, 1L, 0L, list(.f(1), .f(1), .f(-1.5)))
+  expect_true(any(.one$passes[[1]]$C1 != 0))
+  expect_identical(.r$passes[[2]], .r$passes[[1]])
+  expect_identical(.r$passes[[3]], .one$passes[[1]])
+})
