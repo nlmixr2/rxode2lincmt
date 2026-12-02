@@ -275,6 +275,19 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
+  // one record of the solve loop, entered from the previous record's time xp
+  void solveRecord(int i, double xp, NumericVector &val) {
+    double *yp = solve.data() + (size_t)i*neq;
+    if (i > 0) std::copy(yp - neq, yp, yp);
+    ind.idx = i;
+    bool ssInf = setupSs(i, yp);
+    if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
+    if (!ssInf) applyDose(i, yp, false);
+    ind.doSS = 0;
+    ind.linSS = 0;
+    ind.solvedIdx = i;
+  }
+
   // rxode2's linear-only solve loop (ind_linSolve); iniSubject() starts the
   // first record at op->inits
   void solvePass(NumericVector &val) {
@@ -285,16 +298,8 @@ struct lcSim {
     ind._rxFlag = 1;
     ind.solvedIdx = 0;
     for (int i = 0; i < n; i++) {
-      double *yp = solve.data() + (size_t)i*neq;
-      if (i > 0) std::copy(yp - neq, yp, yp);
-      ind.idx = i;
-      bool ssInf = setupSs(i, yp);
-      if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
-      if (!ssInf) applyDose(i, yp, false);
-      ind.doSS = 0;
-      ind.linSS = 0;
+      solveRecord(i, xp, val);
       xp = t[i];
-      ind.solvedIdx = i;
     }
   }
 

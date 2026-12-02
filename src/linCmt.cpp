@@ -2687,6 +2687,21 @@ static inline int linCmtOriginSeedSs(rx_solving_options_ind *ind,
   return 1;
 }
 
+// Carry one decomposition row (m amounts) over the interval, seeing only rate
+// slot `ri` (none when ri < 0).
+static inline void linCmtOriginCarryRow(stan::math::linCmtStan &lc,
+                                        const Eigen::Matrix<double, Eigen::Dynamic, 2> &g,
+                                        double ka, double *row, int ri, const double *rate,
+                                        int oral0, int m) {
+  double rq[RX_LINCMT_ORIGIN_MAX];
+  for (int k = 0; k < 1 + oral0; ++k) rq[k] = 0.0;
+  if (ri >= 0 && rate != NULL) rq[ri] = rate[ri];
+  Eigen::Matrix<double, Eigen::Dynamic, 1> in(m), outv(m);
+  for (int j = 0; j < m; ++j) in(j, 0) = row[j];
+  lc.advanceWithRate(in, g, ka, rq, outv);
+  for (int j = 0; j < m; ++j) row[j] = outv(j, 0);
+}
+
 // Attribute whatever entered the compartments since the last advance, then
 // carry every row over this interval seeing only its own rate, and the
 // initial-condition row `ini` seeing none.  The first advance (`sIn` == 0)
@@ -2710,20 +2725,11 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
   double ka = oral0 ? th(2*ncmt, 0) : 0.0;
   Eigen::Matrix<double, Eigen::Dynamic, 2> g =
     stan::math::macros2micros(th, ncmt, trans);
-  double rq[RX_LINCMT_ORIGIN_MAX];
-  Eigen::Matrix<double, Eigen::Dynamic, 1> in(m), outv(m);
   for (int q = 0; q < m; ++q) {
-    for (int k = 0; k < 1 + oral0; ++k) rq[k] = 0.0;
-    int ri = linCmtOriginRateIdx(q, oral0);
-    if (ri >= 0 && rate != NULL) rq[ri] = rate[ri];
-    for (int j = 0; j < m; ++j) in(j, 0) = O[q*st + j];
-    lc.advanceWithRate(in, g, ka, rq, outv);
-    for (int j = 0; j < m; ++j) O[q*st + j] = outv(j, 0);
+    linCmtOriginCarryRow(lc, g, ka, O + q*st, linCmtOriginRateIdx(q, oral0), rate,
+                         oral0, m);
   }
-  for (int k = 0; k < 1 + oral0; ++k) rq[k] = 0.0;
-  for (int j = 0; j < m; ++j) in(j, 0) = ini[j];
-  lc.advanceWithRate(in, g, ka, rq, outv);
-  for (int j = 0; j < m; ++j) ini[j] = outv(j, 0);
+  linCmtOriginCarryRow(lc, g, ka, ini, -1, rate, oral0, m);
   return 1;
 }
 
