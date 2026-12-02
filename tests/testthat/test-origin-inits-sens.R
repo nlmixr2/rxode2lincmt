@@ -89,9 +89,9 @@ test_that("-2 plus -11 times d A0 / d v is the gradient of an initial concentrat
       .up[2] <- .up[2] + .h
       .dn <- .p
       .dn[2] <- .dn[2] - .h
-      .fd <- (.hsRun(.ev, .up, .ncmt, .oral0, inits = .iniOf(.up))$lhs -
-        .hsRun(.ev, .dn, .ncmt, .oral0, inits = .iniOf(.dn))$lhs) /
-        (2 * .h)
+      .fUp <- .hsRun(.ev, .up, .ncmt, .oral0, inits = .iniOf(.up))$lhs
+      .fDn <- .hsRun(.ev, .dn, .ncmt, .oral0, inits = .iniOf(.dn))$lhs
+      .fd <- (.fUp - .fDn) / (2 * .h)
       expect_lt(.isRel(.grad, .fd), 1e-6)
     }
   }
