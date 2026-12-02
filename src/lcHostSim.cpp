@@ -325,6 +325,15 @@ struct lcSim {
   }
 };
 
+// the model shape and the fixed-width inputs
+static bool lcSimShapeOk(int n, int m, int ncmt, int oral0, NumericMatrix theta,
+                         IntegerMatrix calls, NumericVector linH, NumericVector inits) {
+  bool shape = n >= 1 && ncmt >= 1 && ncmt <= 3 && (oral0 == 0 || oral0 == 1);
+  bool dims = theta.ncol() == 7 && calls.ncol() == 2 && linH.size() == 7 &&
+    (inits.size() == 0 || inits.size() == m);
+  return shape && dims;
+}
+
 static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
                        NumericVector doseAmt, NumericVector doseRate,
                        NumericMatrix theta, IntegerMatrix calls, NumericVector linH,
@@ -336,10 +345,9 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
   for (R_xlen_t len : lens) {
     if (len != n) Rcpp::stop("linCmtHostSim: inconsistent inputs");
   }
-  bool shape = n >= 1 && ncmt >= 1 && ncmt <= 3 && (oral0 == 0 || oral0 == 1);
-  bool dims = theta.ncol() == 7 && calls.ncol() == 2 && linH.size() == 7 &&
-    (inits.size() == 0 || inits.size() == m);
-  if (!shape || !dims) Rcpp::stop("linCmtHostSim: inconsistent inputs");
+  if (!lcSimShapeOk(n, m, ncmt, oral0, theta, calls, linH, inits)) {
+    Rcpp::stop("linCmtHostSim: inconsistent inputs");
+  }
   for (int i = 0; i < n; i++) {
     if (doseCmt[i] >= m || ss[i] < 0 || ss[i] > 3) {
       Rcpp::stop("linCmtHostSim: dose or steady state out of range at record %d", i + 1);
