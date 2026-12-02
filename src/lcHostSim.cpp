@@ -112,11 +112,13 @@ struct lcSim {
   lcIndIntP_t savedRow;
   lcIndSolveThread_t savedThread;
 
-  double call(int i, int which1, int which2) {
+  // p2In: the call's p2 (the eta-carry sentinels' value), NA for the record's
+  double call(int i, int which1, int which2, double p2In = NA_REAL) {
     rx_solve *prx = (rx_solve*)&rx;
     if (useB) {
+      double p2 = ISNAN(p2In) ? theta(i, 2) : p2In;
       return linCmtB(prx, 0, t[i], 0, ncmt, oral0, which1, which2, trans,
-                     theta(i, 0), theta(i, 1), theta(i, 2), theta(i, 3),
+                     theta(i, 0), theta(i, 1), p2, theta(i, 3),
                      theta(i, 4), theta(i, 5), theta(i, 6));
     }
     return linCmtA(prx, 0, t[i], 0, ncmt, oral0, which1, trans,
@@ -293,13 +295,16 @@ struct lcSim {
   }
 
   // rxode2's output pass: the model re-runs on every solved record
-  void outputPass(const IntegerMatrix &calls, NumericVector &lhs, NumericMatrix &callOut) {
+  void outputPass(const IntegerMatrix &calls, const NumericMatrix &callVal,
+                  NumericVector &lhs, NumericMatrix &callOut) {
     ind._rxFlag = 11;
+    bool hasVal = callVal.nrow() == n && callVal.ncol() == calls.nrow();
     for (int i = 0; i < n; i++) {
       ind.idx = i;
       lhs[i] = call(i, -1, useB ? -1 : 0);
       for (int k = 0; k < calls.nrow(); k++) {
-        callOut(i, k) = call(i, calls(k, 0), useB ? calls(k, 1) : 0);
+        callOut(i, k) = call(i, calls(k, 0), useB ? calls(k, 1) : 0,
+                             hasVal ? callVal(i, k) : NA_REAL);
       }
     }
   }
@@ -356,6 +361,8 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //' @param sensPhi `linCmtSensPhi` control (-1 unset, 0, 1, 2)
 //' @param calls integer matrix of extra `(which1, which2)` linCmtB() calls
 //'   made after each record's value call in the output pass
+//' @param callVal numeric matrix (records x calls) of the `p2` each call
+//'   passes (`NA` for the record's own); a 0 x 0 matrix for none
 //' @param linH finite-difference steps (length 7) for the FD methods
 //' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
 //'   repeated infusion, 3 repeated bolus) evaluated at that record
@@ -377,14 +384,17 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt,
                    NumericVector doseRate, NumericMatrix theta, int ncmt, int oral0,
                    int trans, bool useB, int sensType, int ndiff, int sensPhi,
-                   IntegerMatrix calls, NumericVector linH, IntegerVector ss,
-                   NumericVector ssTau, NumericVector ssVar, IntegerVector ssCmt,
-                   int lagMask, int originMask, int hPar, double hStep,
-                   int forwardMax) {
+                   IntegerMatrix calls, NumericMatrix callVal, NumericVector linH,
+                   IntegerVector ss, NumericVector ssTau, NumericVector ssVar,
+                   IntegerVector ssCmt, int lagMask, int originMask, int hPar,
+                   double hStep, int forwardMax) {
   int n = t.size();
   int m = ncmt + oral0;
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
              ss, ssTau, ssVar, ssCmt);
+  if (callVal.size() != 0 && (callVal.nrow() != n || callVal.ncol() != calls.nrow())) {
+    Rcpp::stop("linCmtHostSim: inconsistent inputs");
+  }
   lcSim sim;
   sim.t = t; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = doseRate;
   sim.theta = theta; sim.ss = ss; sim.ssTau = ssTau; sim.ssVar = ssVar; sim.ssCmt = ssCmt;
@@ -409,14 +419,14 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
     sim.freeInd();
   }
   sim.solvePass(val);
-  sim.outputPass(calls, lhs, callOut);
+  sim.outputPass(calls, callVal, lhs, callOut);
   sim.state(state);
   sim.unbind();
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
                       _["calls"] = callOut);
 }
 
-// linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's storage stride
+// linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's default stride (no -39)
 #define LCSIM_ETA_MAX 16
 
 // One pass's direction layout: G (7 x E), GG (7 x E x E), F (4 x E), FF

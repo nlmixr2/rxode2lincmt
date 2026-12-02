@@ -14,6 +14,11 @@
   then.  With an rxode2 that does not send them the carry stays in the fixed
   8-pair array, as before.
 
+- The eta-space carry (`linCmtB(which1 = -30` to `-38)`) takes more than 16
+  directions: `which1 = -39` sets the stride of its `which2` encoding (up to
+  1024, reported by `.linCmtEtaDirMax()`), and the carry is sized to it.  A
+  model that does not set it keeps the stride of 16, as before (#29).
+
 ## Bug fixes
 
 - The host table is back to the released 0.1.0 field list, so the released

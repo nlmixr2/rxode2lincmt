@@ -12,8 +12,8 @@ Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
 // linCmtHostSim
-List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt, NumericVector doseRate, NumericMatrix theta, int ncmt, int oral0, int trans, bool useB, int sensType, int ndiff, int sensPhi, IntegerMatrix calls, NumericVector linH, IntegerVector ss, NumericVector ssTau, NumericVector ssVar, IntegerVector ssCmt, int lagMask, int originMask, int hPar, double hStep, int forwardMax);
-RcppExport SEXP _rxode2lincmt_linCmtHostSim(SEXP tSEXP, SEXP doseCmtSEXP, SEXP doseAmtSEXP, SEXP doseRateSEXP, SEXP thetaSEXP, SEXP ncmtSEXP, SEXP oral0SEXP, SEXP transSEXP, SEXP useBSEXP, SEXP sensTypeSEXP, SEXP ndiffSEXP, SEXP sensPhiSEXP, SEXP callsSEXP, SEXP linHSEXP, SEXP ssSEXP, SEXP ssTauSEXP, SEXP ssVarSEXP, SEXP ssCmtSEXP, SEXP lagMaskSEXP, SEXP originMaskSEXP, SEXP hParSEXP, SEXP hStepSEXP, SEXP forwardMaxSEXP) {
+List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt, NumericVector doseRate, NumericMatrix theta, int ncmt, int oral0, int trans, bool useB, int sensType, int ndiff, int sensPhi, IntegerMatrix calls, NumericMatrix callVal, NumericVector linH, IntegerVector ss, NumericVector ssTau, NumericVector ssVar, IntegerVector ssCmt, int lagMask, int originMask, int hPar, double hStep, int forwardMax);
+RcppExport SEXP _rxode2lincmt_linCmtHostSim(SEXP tSEXP, SEXP doseCmtSEXP, SEXP doseAmtSEXP, SEXP doseRateSEXP, SEXP thetaSEXP, SEXP ncmtSEXP, SEXP oral0SEXP, SEXP transSEXP, SEXP useBSEXP, SEXP sensTypeSEXP, SEXP ndiffSEXP, SEXP sensPhiSEXP, SEXP callsSEXP, SEXP callValSEXP, SEXP linHSEXP, SEXP ssSEXP, SEXP ssTauSEXP, SEXP ssVarSEXP, SEXP ssCmtSEXP, SEXP lagMaskSEXP, SEXP originMaskSEXP, SEXP hParSEXP, SEXP hStepSEXP, SEXP forwardMaxSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -30,6 +30,7 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type ndiff(ndiffSEXP);
     Rcpp::traits::input_parameter< int >::type sensPhi(sensPhiSEXP);
     Rcpp::traits::input_parameter< IntegerMatrix >::type calls(callsSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type callVal(callValSEXP);
     Rcpp::traits::input_parameter< NumericVector >::type linH(linHSEXP);
     Rcpp::traits::input_parameter< IntegerVector >::type ss(ssSEXP);
     Rcpp::traits::input_parameter< NumericVector >::type ssTau(ssTauSEXP);
@@ -40,7 +41,7 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type hPar(hParSEXP);
     Rcpp::traits::input_parameter< double >::type hStep(hStepSEXP);
     Rcpp::traits::input_parameter< int >::type forwardMax(forwardMaxSEXP);
-    rcpp_result_gen = Rcpp::wrap(linCmtHostSim(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax));
+    rcpp_result_gen = Rcpp::wrap(linCmtHostSim(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -183,6 +184,16 @@ BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
     rcpp_result_gen = Rcpp::wrap(linCmtCarrySentinelMax());
+    return rcpp_result_gen;
+END_RCPP
+}
+// linCmtEtaDirMax
+IntegerVector linCmtEtaDirMax();
+RcppExport SEXP _rxode2lincmt_linCmtEtaDirMax() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(linCmtEtaDirMax());
     return rcpp_result_gen;
 END_RCPP
 }
