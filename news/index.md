@@ -18,13 +18,34 @@
   reports `.Machine$integer.max` then. With an rxode2 that does not send
   them the carry stays in the fixed 8-pair array, as before.
 
+- The eta-space carry (`linCmtB(which1 = -30` to `-38)`) takes more than
+  16 directions: `which1 = -39` sets the stride of its `which2` encoding
+  (up to 1024, reported by
+  [`.linCmtEtaDirMax()`](https://nlmixr2.github.io/rxode2lincmt/reference/dot-linCmtEtaDirMax.md)),
+  and the carry is sized to it. A model that does not set it keeps the
+  stride of 16, as before
+  ([\#29](https://github.com/nlmixr2/rxode2lincmt/issues/29)).
+
 ### Bug fixes
+
+- The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new
+  pass only when the record index or time went back, so a one-record
+  subject carried its eta sensitivities from one solve into the next. An
+  advance at a record not after the last one advanced now starts a new
+  pass ([\#36](https://github.com/nlmixr2/rxode2lincmt/issues/36)).
 
 - The host table is back to the released 0.1.0 field list, so the
   released rxode2 compiles against these headers again; the carry fields
   are read through rxode2 pointer-table accessors instead of new
   host-table rows
   ([\#37](https://github.com/nlmixr2/rxode2lincmt/issues/37)).
+
+- The eta-space carry (`linCmtB()` `which1 = -30` to `-38`) cleared its
+  per-row inputs only when overwritten and kept its direction count for
+  the subject’s lifetime, so a pass could pick up derivatives left by an
+  earlier model with another direction layout. Inputs are now cleared
+  after each row’s advance and the direction count restarts with each
+  pass ([\#28](https://github.com/nlmixr2/rxode2lincmt/issues/28)).
 
 - At a confluence the one to three compartment solutions divided by a
   vanishing difference of rates: an absorption rate at a disposition

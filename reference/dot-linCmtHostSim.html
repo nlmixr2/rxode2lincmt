@@ -65,6 +65,7 @@ every record as rxode2's output pass does.</p>
 <span>  <span class="va">ndiff</span>,</span>
 <span>  <span class="va">sensPhi</span>,</span>
 <span>  <span class="va">calls</span>,</span>
+<span>  <span class="va">callVal</span>,</span>
 <span>  <span class="va">linH</span>,</span>
 <span>  <span class="va">ss</span>,</span>
 <span>  <span class="va">ssTau</span>,</span>
@@ -135,6 +136,11 @@ record</p></dd>
 <dt id="arg-calls">calls<a class="anchor" aria-label="anchor" href="#arg-calls"></a></dt>
 <dd><p>integer matrix of extra <code>(which1, which2)</code> linCmtB() calls
 made after each record's value call in the output pass</p></dd>
+
+
+<dt id="arg-callval">callVal<a class="anchor" aria-label="anchor" href="#arg-callval"></a></dt>
+<dd><p>numeric matrix (records x calls) of the <code>p2</code> each call
+passes (<code>NA</code> for the record's own); a 0 x 0 matrix for none</p></dd>
 
 
 <dt id="arg-linh">linH<a class="anchor" aria-label="anchor" href="#arg-linh"></a></dt>
