@@ -39,15 +39,21 @@
 #'   `hPar` by `hStep` (rxode2's step-size probe)
 #' @param forwardMax `linCmtForwardMax`: the most points the forward
 #'   difference methods use (rxode2's default is 2)
-#' @param inits initial amounts of the linCmt states (`op->inits`), length
-#'   `ncmt + oral0`, or length 0 for none
+#' @param inits the subject's initial amounts of the linCmt states (what
+#'   rxode2's `u_inis()` leaves in `ind->solve` and copies to
+#'   `ind->linCmtIni`), length `ncmt + oral0`, or length 0 for none
+#' @param opInits the model's `op->inits` for the linCmt states, length
+#'   `ncmt + oral0`, or length 0 for `inits`
+#' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
+#'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
+#'   send it
 #' @return list with `val` (solve pass value per record), `lhs` (output pass
 #'   value), `state` (solve buffer, one row per record) and `calls` (output
 #'   pass results of `calls`, one row per record)
 #' @keywords internal
 #' @export
-.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits) {
-    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits)
+.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni) {
+    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni)
 }
 
 #' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)

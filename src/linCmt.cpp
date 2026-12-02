@@ -434,8 +434,9 @@ typedef struct linCmtBind_s {
   int etaHavePrev = 0;
   // The per-origin decomposition's propagator of the initial amounts: row k
   // is the amounts a unit initial amount in compartment k has become, laid
-  // out as ind->linCmtOrigin.  Times op->inits it is the initial-condition
-  // row, the part of the amounts never read as a dose; alone it is
+  // out as ind->linCmtOrigin.  Times the initial amounts
+  // (linCmtOriginIni0()) it is the initial-condition row, the part of the
+  // amounts never read as a dose; alone it is
   // d amounts / d A0 (which1 = -11).  Row entry and output state, rolled
   // forward with ind->linCmtOrigin / linCmtOriginOut.
   double originP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
@@ -2591,8 +2592,15 @@ static inline double linCmtBdoseTime(stan::math::linCmtStan &lc,
   return NA_REAL;
 }
 
-// The initial amount of linCmt block compartment j.
-static inline double linCmtOriginIni0(rx_solving_options *op, int j) {
+// The initial amount of linCmt block compartment j: the subject's evaluated
+// one (ind->linCmtIni through rxode2's accessor, which an initial
+// concentration such as central(0) <- c0*v needs), or op->inits from an
+// rxode2 that does not send it.
+static inline double linCmtOriginIni0(rx_solving_options_ind *ind,
+                                      rx_solving_options *op, int j) {
+  if (_lcIndLinCmtIni != NULL) {
+    return (j >= 0 && j < RX_LINCMT_ORIGIN_MAX) ? _lcIndLinCmtIni(ind)[j] : 0.0;
+  }
   return OPT(op, inits) != NULL ? OPT(op, inits)[OPT(op, linOffset) + j] : 0.0;
 }
 
@@ -2605,10 +2613,11 @@ static inline void linCmtOriginPident(double *P) {
 
 // The initial-condition row's amount in compartment j: what the initial
 // amounts have become under the propagator P.
-static inline double linCmtOriginIniAmt(rx_solving_options *op, const double *P,
+static inline double linCmtOriginIniAmt(rx_solving_options_ind *ind,
+                                        rx_solving_options *op, const double *P,
                                         int m, int j) {
   double v = 0.0;
-  for (int k = 0; k < m; ++k) v += P[k*RX_LINCMT_ORIGIN_MAX + j]*linCmtOriginIni0(op, k);
+  for (int k = 0; k < m; ++k) v += P[k*RX_LINCMT_ORIGIN_MAX + j]*linCmtOriginIni0(ind, op, k);
   return v;
 }
 
@@ -2649,7 +2658,8 @@ static inline void linCmtOriginCacheRow(rx_solving_options_ind *ind, int idx, in
 //
 // The initial amounts are not a dose: their part of the amounts is the
 // propagator linCmtBind::originP (the identity at the first advance, carried
-// like the rows) times op->inits, so the difference never books them.
+// like the rows) times the initial amounts, so the difference never books
+// them.
 // A steady-state record replaces the state outright rather than adding
 // to it, so its whole result belongs to the compartment the SS dose was given
 // to.  If that compartment cannot be identified the state is poisoned
@@ -2728,6 +2738,7 @@ static inline void linCmtOriginCarryRow(stan::math::linCmtStan &lc,
 // what is left of them later is booked as a dose.  Returns the seeded state
 // to record.
 static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
+                                   rx_solving_options_ind *ind,
                                    rx_solving_options *op, double *O, double *P,
                                    const double *aPrev, const double *rate,
                                    const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
@@ -2735,7 +2746,7 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
   const int st = RX_LINCMT_ORIGIN_MAX;
   if (sIn == 0) linCmtOriginPident(P);
   for (int j = 0; j < m; ++j) {
-    double sum = linCmtOriginIniAmt(op, P, m, j);
+    double sum = linCmtOriginIniAmt(ind, op, P, m, j);
     for (int q = 0; q < m; ++q) sum += O[q*st + j];
     O[j*st + j] += aPrev[j] - sum;
   }
@@ -2778,7 +2789,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
     // there is nothing to attribute the amounts to any more.
     sOut = 2;
   } else {
-    sOut = linCmtOriginStep(lc, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn);
+    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn);
   }
   IND(ind, linCmtOriginOutSeeded) = sOut;
   linCmtOriginCacheRow(ind, idx, m, O, P, sOut);
@@ -3687,7 +3698,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   }
   const double *A = getAdvan(idx);
   for (int j = 0; j < m; ++j) {
-    double sum = linCmtOriginIniAmt(op, P, m, j);
+    double sum = linCmtOriginIniAmt(ind, op, P, m, j);
     for (int q = 0; q < m; ++q) sum += O[q*st + j];
     O[j*st + j] += A[j] - sum;
   }

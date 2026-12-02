@@ -29,7 +29,9 @@
   hPar,
   hStep,
   forwardMax,
-  inits
+  inits,
+  opInits,
+  hostIni
 )
 }
 \arguments{
@@ -84,8 +86,16 @@ amount per record}
 \item{forwardMax}{\code{linCmtForwardMax}: the most points the forward
 difference methods use (rxode2's default is 2)}
 
-\item{inits}{initial amounts of the linCmt states (\code{op->inits}), length
-\code{ncmt + oral0}, or length 0 for none}
+\item{inits}{the subject's initial amounts of the linCmt states (what
+rxode2's \code{u_inis()} leaves in \code{ind->solve} and copies to
+\code{ind->linCmtIni}), length \code{ncmt + oral0}, or length 0 for none}
+
+\item{opInits}{the model's \code{op->inits} for the linCmt states, length
+\code{ncmt + oral0}, or length 0 for \code{inits}}
+
+\item{hostIni}{\code{FALSE} to leave rxode2's \code{ind->linCmtIni} accessor
+(\code{.rxode2ptrs()} slot 121) unbound, as with an rxode2 that does not
+send it}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass

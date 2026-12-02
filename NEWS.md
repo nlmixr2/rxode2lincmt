@@ -9,6 +9,14 @@
   whose initial amounts depend on the parameters, such as an initial
   concentration `central(0) <- c0*v` (#26).
 
+- The per-origin decomposition takes the initial amounts from the subject's
+  `ind->linCmtIni` (read through rxode2's accessor in `.rxode2ptrs()` slot
+  121): the evaluated initial amounts of the `linCmt()` block, which rxode2
+  copies from `ind->solve` right after `u_inis()`, before any dose, since
+  `op->inits` holds only the model's default when `cmt(0)` depends on the
+  parameters.  With an rxode2 that does not send it, `op->inits` is used as
+  before (#26).
+
 - `linCmt()` takes its per-thread workspace from the slot rxode2 recorded when
   it set the subject up, read through rxode2's accessor (`.rxode2ptrs()` slot
   117), so a call no longer reads thread-local storage.  With an rxode2 that

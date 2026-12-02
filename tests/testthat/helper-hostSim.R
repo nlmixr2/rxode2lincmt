@@ -30,7 +30,9 @@
   hPar = -1L,
   hStep = 0,
   forwardMax = 2L,
-  inits = numeric(0)
+  inits = numeric(0),
+  opInits = numeric(0),
+  hostIni = TRUE
 ) {
   .n <- nrow(ev)
   if (is.null(ss)) {
@@ -61,7 +63,9 @@
     as.integer(hPar),
     as.double(hStep),
     as.integer(forwardMax),
-    as.double(inits)
+    as.double(inits),
+    as.double(opInits),
+    hostIni
   )
 }
 
