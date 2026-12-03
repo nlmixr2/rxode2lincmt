@@ -2930,12 +2930,11 @@ namespace stan {
       void evalHessStepYp(const Eigen::Matrix<T, Eigen::Dynamic, 1>& th,
                           const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp,
                           Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        int m = ncmt_ + oral0_;
         Eigen::Matrix<T, Eigen::Dynamic, 2> g =
           stan::math::macros2micros(th, ncmt_, trans_);
         T ka = 0.0;
         if (oral0_) ka = th[ncmt_*2];
-        ret.resize(m);
+        ret.resize(ncmt_ + oral0_);
         if (type_ == linCmtSsInf8) {
           if (ncmt_ == 1) linCmtStan1ssInf8(g, ka, ret);
           else if (ncmt_ == 2) linCmtStan2ssInf8(g, ka, ret);
@@ -2952,7 +2951,6 @@ namespace stan {
           else linCmtStan3ssBolus(g, ka, ret);
           return;
         }
-        (void)m;
         if (ncmt_ == 1) linCmtStan1<T>(g, yp, ka, ret);
         else if (ncmt_ == 2) linCmtStan2<T>(g, yp, ka, ret);
         else linCmtStan3<T>(g, yp, ka, ret);
