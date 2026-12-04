@@ -423,6 +423,11 @@ typedef struct linCmtBind_s {
   // this row's dF_c/deta and d2F_c/deta2 per linear compartment c (-37/-38):
   // a bolus into c on this row enters as F(eta)*amt
   std::vector<double> etaF1, etaF2;
+  // the (a, b) direction pairs whose second order is carried (-40):
+  // etaPairRow as this row selected (row-local), etaPairAct fixed for the
+  // pass at its start; the On flags are 0 for every pair
+  std::vector<unsigned char> etaPairRow, etaPairAct;
+  int etaPairRowOn = 0, etaPairActOn = 0;
   // the parameters the solve advanced each record with (7 per record), and
   // the previous row's local parameter model (p, dp/deta, d2p/deta2): which
   // row's parameters govern an interval depends on the covariate
@@ -500,6 +505,8 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       memcpy(keep.etaPprev, b->etaPprev, sizeof(keep.etaPprev));
       keep.etaGprev.swap(b->etaGprev); keep.etaGGprev.swap(b->etaGGprev);
       keep.etaHavePrev = b->etaHavePrev;
+      keep.etaPairRow.swap(b->etaPairRow); keep.etaPairAct.swap(b->etaPairAct);
+      keep.etaPairRowOn = b->etaPairRowOn; keep.etaPairActOn = b->etaPairActOn;
       memcpy(keep.originP, b->originP, sizeof(keep.originP));
       memcpy(keep.originPOut, b->originPOut, sizeof(keep.originPOut));
       keep.originPSet = b->originPSet;
@@ -2095,6 +2102,18 @@ IntegerVector linCmtCarrySentinelMax() {
 // [[Rcpp::export(.linCmtEtaDirMax)]]
 IntegerVector linCmtEtaDirMax() {
   return IntegerVector::create(RX_LINCMT_ETA_STRIDE_MAX);
+}
+
+//' Whether the eta-space carry takes a direction pair selection
+//'
+//' Callers send the `which1 = -40` pair selection only when this exists and
+//' returns at least 1; an older rxode2lincmt does not know -40.
+//' @return integer, 1
+//' @keywords internal
+//' @export
+// [[Rcpp::export(.linCmtEtaPairMask)]]
+IntegerVector linCmtEtaPairMask() {
+  return IntegerVector::create(1L);
 }
 
 static inline bool lcCarryInSolve(void);
@@ -4365,7 +4384,7 @@ extern "C" double linCmtB(rx_solve *rx, int id,
   if (which1 == -20 || which1 == -21) {
     return linCmtBhessRead(wsp, ncmt, oral0, which1, which2);
   }
-  if (which1 <= -30 && which1 >= -39) {
+  if (which1 <= -30 && which1 >= -40) {
     return linCmtBetaSentinel(rx, ind, wsp, _t, ncmt, oral0, which1, which2, trans,
                               p1, v1, p2, p3, p4, p5, ka);
   }
@@ -4440,6 +4459,7 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 //   which1 = -37, which2 = c*16 + a          set dF_c/deta_a        (value: p2)
 //   which1 = -38, which2 = (c*16 + a)*16 + b set d2F_c/deta_a deta_b (value: p2)
 //   which1 = -39, which2 = E                 use stride E in place of 16
+//   which1 = -40, which2 = a*16 + b          select pair (a, b)
 //
 // 16 is the default stride, so at most 16 directions.  A model with more
 // emits -39 with its direction count E (1 .. RX_LINCMT_ETA_STRIDE_MAX) on
@@ -4447,6 +4467,13 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 // 16.  A change of stride drops the carry, and an invalid one reads NA;
 // either reads NA for the rest of the pass, until the next pass starts over
 // with a valid stride.
+//
+// Without -40 every pair's second order is carried, one nested pass per
+// pair.  A pass whose first advance's row selects pairs carries only those
+// (the first order still covers every direction); -34/-36 read NA for the
+// other pairs until the next pass starts (its first advance or a reset
+// record, where the carry restarts from zero).  Like the inputs, the
+// selection is row-local, so the generated model sends it on every row.
 //
 // A bolus into linear compartment c on a row enters as F_c(eta)*amt: after
 // the advance to that row its eta derivatives, amt*dF_c and amt*d2F_c, are
@@ -4481,6 +4508,24 @@ static inline void linCmtBetaAlloc(linCmtBind &wsp) {
   wsp.etaC2.assign((size_t)E*E, 0.0);
   wsp.etaF1.assign((size_t)4*E, 0.0);
   wsp.etaF2.assign((size_t)4*E*E, 0.0);
+  wsp.etaPairRow.assign((size_t)E*E, 0);
+  wsp.etaPairAct.assign((size_t)E*E, 0);
+}
+
+// -40: select pair (a, b) for this row, which2 = a*E + b; ignored under a
+// refused stride (which1 = -39).
+static inline void linCmtBetaPair(linCmtBind &wsp, int which2) {
+  const int E = wsp.etaE;
+  if (which2 < 0 || which2 >= E*E || wsp.etaEbad) return;
+  int a = which2 / E, b = which2 % E;
+  wsp.etaPairRow[a*E + b] = 1;
+  wsp.etaPairRow[b*E + a] = 1;
+  wsp.etaPairRowOn = 1;
+}
+
+// Whether the pass carries the second order of pair (a, b).
+static inline bool linCmtBetaPairAct(const linCmtBind &wsp, int a, int b) {
+  return !wsp.etaPairActOn || wsp.etaPairAct[a*wsp.etaE + b];
 }
 
 // A first-order input (which1 = -30 per slot, -37 per compartment):
@@ -4513,9 +4558,15 @@ static inline double linCmtBetaRead(const linCmtBind &wsp, int m, int which1, in
   if (!wsp.etaValid || which2 < 0) return NA_REAL;
   switch (which1) {
   case -33: return which2 < E ? wsp.etaC1[which2] : NA_REAL;
-  case -34: return which2 < E*E ? wsp.etaC2[which2] : NA_REAL;
+  case -34:
+    if (which2 >= E*E || !linCmtBetaPairAct(wsp, which2 / E, which2 % E)) return NA_REAL;
+    return wsp.etaC2[which2];
   case -35: return which2 / E < m ? wsp.etaS1[which2] : NA_REAL;
-  default:  return which2 / (E*E) < m ? wsp.etaS2[which2] : NA_REAL;
+  default:
+    if (which2 / (E*E) >= m || !linCmtBetaPairAct(wsp, (which2 / E) % E, which2 % E)) {
+      return NA_REAL;
+    }
+    return wsp.etaS2[which2];
   }
 }
 
@@ -4533,6 +4584,8 @@ static inline bool linCmtBetaRestart(linCmtBind &wsp, rx_solving_options_ind *in
   std::fill(wsp.etaS2.begin(), wsp.etaS2.end(), 0.0);
   wsp.etaTlast = NAN;
   wsp.etaHavePrev = 0;
+  wsp.etaPairAct.swap(wsp.etaPairRow);
+  wsp.etaPairActOn = wsp.etaPairRowOn;
   // a new pass re-detects, in order, every record the carry cannot follow;
   // only what the subject-level scan refused stays refused
   wsp.etaValid = (wsp.etaScan || wsp.etaEbad) ? 0 : 1;
@@ -4686,7 +4739,8 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
     double val = 0.0;
     lc.linCmtEtaStep(th, A, nE, E, Guse, GGuse,
                      wsp.etaS1.data(), wsp.etaS2.data(), S1n.data(), S2n.data(),
-                     wsp.etaC1.data(), wsp.etaC2.data(), &val);
+                     wsp.etaC1.data(), wsp.etaC2.data(), &val,
+                     wsp.etaPairActOn ? wsp.etaPairAct.data() : NULL);
     wsp.etaS1.swap(S1n);
     wsp.etaS2.swap(S2n);
   }
@@ -4701,6 +4755,8 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   wsp.etaGG.assign((size_t)7*E*E, 0.0);
   std::fill(wsp.etaF1.begin(), wsp.etaF1.end(), 0.0);
   std::fill(wsp.etaF2.begin(), wsp.etaF2.end(), 0.0);
+  std::fill(wsp.etaPairRow.begin(), wsp.etaPairRow.end(), 0);
+  wsp.etaPairRowOn = 0;
 }
 
 // which1 = -39: the direction stride.  A new stride drops the carry and its
@@ -4721,6 +4777,9 @@ static inline double linCmtBetaStride(linCmtBind &wsp, int which2) {
                                  &wsp.etaC1, &wsp.etaC2, &wsp.etaF1, &wsp.etaF2,
                                  &wsp.etaGprev, &wsp.etaGGprev};
   for (std::vector<double> *v : bufs) std::vector<double>().swap(*v);
+  // the pair selection is encoded with the old stride too (reallocated below)
+  wsp.etaPairRowOn = 0;
+  wsp.etaPairActOn = 0;
   linCmtBetaAlloc(wsp);
   wsp.etaN = 0;
   wsp.etaNrow = 0;
@@ -4742,6 +4801,7 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
   case -31: linCmtBetaSet2(wsp, wsp.etaGG, 7, which2, p2); return 0.0;
   case -37: linCmtBetaSet1(wsp, wsp.etaF1, 4, which2, p2); return 0.0;
   case -38: linCmtBetaSet2(wsp, wsp.etaF2, 4, which2, p2); return 0.0;
+  case -40: linCmtBetaPair(wsp, which2); return 0.0;
   case -33: case -34: case -35: case -36:
     return linCmtBetaRead(wsp, ncmt + oral0, which1, which2);
   case -32:

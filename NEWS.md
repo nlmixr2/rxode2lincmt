@@ -38,6 +38,13 @@
   so it has no cap; `.linCmtCarryMaxPairs()` reports `.Machine$integer.max`
   then.  With an rxode2 that does not send them the carry stays in the fixed
   8-pair array, as before.
+- The eta-space carry takes the direction pairs the caller reads
+  (`which1 = -40`, `which2 = a*E + b` for the stride E, 16 unless `-39`
+  sets it, sent on every row like its other inputs): a pass that selects pairs runs a nested AD pass only for those,
+  the first order still covers every direction, and the other pairs'
+  second-order reads (`-34`, `-36`) are `NA`.  Selected pairs are bitwise
+  what the full carry gives; without `-40` nothing changes.
+  `.linCmtEtaPairMask()` reports the support (#27).
 
 - The eta-space carry (`linCmtB(which1 = -30` to `-38)`) takes more than 16
   directions: `which1 = -39` sets the stride of its `which2` encoding (up to

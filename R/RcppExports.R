@@ -71,9 +71,12 @@
 #'   d2p_k/deta_a deta_b; only `a <= b` is read) and optionally `F` (4 * 16)
 #'   and `FF` (4 * 16 * 16), the same for each compartment's bioavailability.
 #'   Each may instead hold one such block per record, record-major.
+#'   Optionally `pairs`, an integer matrix of rows `(a, b, from)`: records
+#'   `from` (0-based) onwards select pair `(a, b)` with which1 = -40.
 #' @return list with `val` (solve pass value per record) and `passes`, per
-#'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
-#'   column `a*16 + b` is d2C/deta_a deta_b)
+#'   pass a list of `C1` (records x 16, dC/deta_a), `C2` (records x 256,
+#'   column `a*16 + b` is d2C/deta_a deta_b) and `S2` (records x m*256,
+#'   column `(r*16 + a)*16 + b` is d2(amount r)/deta_a deta_b)
 #' @keywords internal
 #' @export
 .linCmtEtaCarrySim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes) {
@@ -234,6 +237,17 @@ linCmtModelHess <- function(dt, p1, v1, p2, p3, p4, p5, ka, alastNV, alastH, rat
 #' @export
 .linCmtEtaDirMax <- function() {
     .Call(`_rxode2lincmt_linCmtEtaDirMax`)
+}
+
+#' Whether the eta-space carry takes a direction pair selection
+#'
+#' Callers send the `which1 = -40` pair selection only when this exists and
+#' returns at least 1; an older rxode2lincmt does not know -40.
+#' @return integer, 1
+#' @keywords internal
+#' @export
+.linCmtEtaPairMask <- function() {
+    .Call(`_rxode2lincmt_linCmtEtaPairMask`)
 }
 
 #' Carry pairs a linCmt() model can carry at once

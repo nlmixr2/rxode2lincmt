@@ -40,12 +40,15 @@ element \code{k*16 + a} is dp_k/deta_a for slot k of (p1, v1, p2, p3, p4,
 p5, ka at 2*ncmt)), \code{GG} (7 * 16 * 16, element \code{(k*16 + a)*16 + b} is
 d2p_k/deta_a deta_b; only \code{a <= b} is read) and optionally \code{F} (4 * 16)
 and \code{FF} (4 * 16 * 16), the same for each compartment's bioavailability.
-Each may instead hold one such block per record, record-major.}
+Each may instead hold one such block per record, record-major.
+Optionally \code{pairs}, an integer matrix of rows \verb{(a, b, from)}: records
+\code{from} (0-based) onwards select pair \verb{(a, b)} with which1 = -40.}
 }
 \value{
 list with \code{val} (solve pass value per record) and \code{passes}, per
-pass a list of \code{C1} (records x 16, dC/deta_a) and \code{C2} (records x 256,
-column \code{a*16 + b} is d2C/deta_a deta_b)
+pass a list of \code{C1} (records x 16, dC/deta_a), \code{C2} (records x 256,
+column \code{a*16 + b} is d2C/deta_a deta_b) and \code{S2} (records x m*256,
+column \code{(r*16 + a)*16 + b} is d2(amount r)/deta_a deta_b)
 }
 \description{
 Solves the subject as \code{.linCmtHostSim()} does (linCmtB(), AD Jacobian),

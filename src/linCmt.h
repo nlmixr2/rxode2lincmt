@@ -3034,12 +3034,23 @@ namespace stan {
       // stride; G is 7 x eMax (slot-major), GG 7 x eMax x eMax, S1 m x eMax,
       // S2 m x eMax x eMax.  Outputs the new S1/S2 and the concentration's
       // gradient C1 (eMax) and Hessian C2 (eMax x eMax).
+      //
+      // pairs (eMax x eMax, symmetric; NULL = all) selects the (a, b) pairs
+      // whose second order is computed, one nested pass each; the others'
+      // S2out/C2 entries are left unwritten.  A pair's S2 depends only on its
+      // own S2/GG and on first order, so a pair kept on every step of a pass
+      // is bitwise what the full carry gives.  The first order is computed for
+      // every direction from the (a, a) nested pass, run even when that pair
+      // is not selected (its second order then unwritten): a separate
+      // first-order pass is another instantiation, whose rounding the
+      // compiler need not keep the same.
       void linCmtEtaStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                          const double *A, int nE, int eMax,
                          const double *G, const double *GG,
                          const double *S1, const double *S2,
                          double *S1out, double *S2out,
-                         double *C1, double *C2, double *val) const {
+                         double *C1, double *C2, double *val,
+                         const unsigned char *pairs = NULL) const {
         typedef stan::math::fvar<double> fv;
         typedef stan::math::fvar<fv> fvv;
         int m = ncmt_ + oral0_;
@@ -3047,6 +3058,8 @@ namespace stan {
         Eigen::Matrix<fvv, Eigen::Dynamic, 1> th(n), yp(m), ret(m);
         for (int a = 0; a < nE; a++) {
           for (int b = a; b < nE; b++) {
+            bool keep = pairs == NULL || pairs[a*eMax + b];
+            if (!keep && b != a) continue;
             // d_c = eps1 [c == a] + eps2 [c == b], so each local quadratic
             // x = x0 + G.d + 1/2 d'GG d is x0 + eps1 G_a + eps2 G_b +
             // eps1 eps2 (GG_ab + GG_ba) / 2: no dense products
@@ -3071,13 +3084,15 @@ namespace stan {
             fvv cp = ret(oral0_) / getVcT<fvv>(th);
             for (int i = 0; i < m; i++) {
               if (a == b) S1out[i*eMax + a] = ret(i).val_.d_;
+              if (!keep) continue;
               S2out[(i*eMax + a)*eMax + b] = ret(i).d_.d_;
               S2out[(i*eMax + b)*eMax + a] = ret(i).d_.d_;
             }
             if (a == b) C1[a] = cp.val_.d_;
+            if (a == 0 && b == 0) *val = cp.val_.val_;
+            if (!keep) continue;
             C2[a*eMax + b] = cp.d_.d_;
             C2[b*eMax + a] = cp.d_.d_;
-            if (a == 0 && b == 0) *val = cp.val_.val_;
           }
         }
       }
