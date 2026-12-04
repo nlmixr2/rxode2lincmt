@@ -12,6 +12,15 @@
 
 ## New features
 
+- The eta-space second-order carry (`which1 = -30 .. -38`) follows
+  steady-state records (a bolus, an infusion with an interval, a constant
+  infusion): it replays the closed form and advances that solved the record
+  with the row's parameters as functions of eta, including a modeled
+  bioavailability on a steady-state bolus.  A steady-state bolus used to be
+  stepped over from the previous record, which gave wrong derivatives, and a
+  steady-state infusion read `NA`.  An added steady state (`ss = 2`) and a
+  modeled bioavailability on a steady-state infusion still read `NA` (#19).
+
 - `linCmtB()` `which1 = -11` reads the sensitivity to the initial amounts,
   d (output) / d A0_j (`which2 = j*8 + out`, as `-9`/`-10`), from a
   propagator carried with the per-origin decomposition.  The kernel's

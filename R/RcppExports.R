@@ -71,13 +71,16 @@
 #'   d2p_k/deta_a deta_b; only `a <= b` is read) and optionally `F` (4 * 16)
 #'   and `FF` (4 * 16 * 16), the same for each compartment's bioavailability.
 #'   Each may instead hold one such block per record, record-major.
+#' @param ssIn,ssTauIn,ssVarIn per-record steady-state type, interval and
+#'   infusion duration or bolus amount as for `.linCmtHostSim()` (`NULL`:
+#'   none), into the record's dose compartment
 #' @return list with `val` (solve pass value per record) and `passes`, per
 #'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
 #'   column `a*16 + b` is d2C/deta_a deta_b)
 #' @keywords internal
 #' @export
-.linCmtEtaCarrySim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes) {
-    .Call(`_rxode2lincmt_linCmtEtaCarrySim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes)
+.linCmtEtaCarrySim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes, ssIn = NULL, ssTauIn = NULL, ssVarIn = NULL) {
+    .Call(`_rxode2lincmt_linCmtEtaCarrySim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes, ssIn, ssTauIn, ssVarIn)
 }
 
 #' Force the delta-keyed exponential memo on or off (tests/benchmarks)

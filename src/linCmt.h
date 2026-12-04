@@ -2925,6 +2925,30 @@ namespace stan {
         }
       }
 
+      // The steady-state closed form of type_ (ret sized m); false for a
+      // normal step.
+      template <typename T>
+      bool evalSsT(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, const T& ka,
+                   Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
+        if (type_ == linCmtSsInf8) {
+          if (ncmt_ == 1) linCmtStan1ssInf8(g, ka, ret);
+          else if (ncmt_ == 2) linCmtStan2ssInf8(g, ka, ret);
+          else linCmtStan3ssInf8(g, ka, ret);
+          return true;
+        } else if (type_ == linCmtSsInf) {
+          if (ncmt_ == 1) linCmtStan1ssInf(g, ka, ret);
+          else if (ncmt_ == 2) linCmtStan2ssInf(g, ka, ret);
+          else linCmtStan3ssInf(g, ka, ret);
+          return true;
+        } else if (type_ == linCmtSsBolus) {
+          if (ncmt_ == 1) linCmtStan1ssBolus(g, ka, ret);
+          else if (ncmt_ == 2) linCmtStan2ssBolus(g, ka, ret);
+          else linCmtStan3ssBolus(g, ka, ret);
+          return true;
+        }
+        return false;
+      }
+
       // The step proper: the kernel on the carried amounts yp (a function of theta).
       template <typename T>
       void evalHessStepYp(const Eigen::Matrix<T, Eigen::Dynamic, 1>& th,
@@ -2935,22 +2959,7 @@ namespace stan {
         T ka = 0.0;
         if (oral0_) ka = th[ncmt_*2];
         ret.resize(ncmt_ + oral0_);
-        if (type_ == linCmtSsInf8) {
-          if (ncmt_ == 1) linCmtStan1ssInf8(g, ka, ret);
-          else if (ncmt_ == 2) linCmtStan2ssInf8(g, ka, ret);
-          else linCmtStan3ssInf8(g, ka, ret);
-          return;
-        } else if (type_ == linCmtSsInf) {
-          if (ncmt_ == 1) linCmtStan1ssInf(g, ka, ret);
-          else if (ncmt_ == 2) linCmtStan2ssInf(g, ka, ret);
-          else linCmtStan3ssInf(g, ka, ret);
-          return;
-        } else if (type_ == linCmtSsBolus) {
-          if (ncmt_ == 1) linCmtStan1ssBolus(g, ka, ret);
-          else if (ncmt_ == 2) linCmtStan2ssBolus(g, ka, ret);
-          else linCmtStan3ssBolus(g, ka, ret);
-          return;
-        }
+        if (evalSsT<T>(g, ka, ret)) return;
         if (ncmt_ == 1) linCmtStan1<T>(g, yp, ka, ret);
         else if (ncmt_ == 2) linCmtStan2<T>(g, yp, ka, ret);
         else linCmtStan3<T>(g, yp, ka, ret);
@@ -3040,34 +3049,122 @@ namespace stan {
                          const double *S1, const double *S2,
                          double *S1out, double *S2out,
                          double *C1, double *C2, double *val) const {
+        typedef stan::math::fvar<stan::math::fvar<double> > fvv;
+        int m = ncmt_ + oral0_;
+        linCmtEtaNested(p0, nE, eMax, G, GG, S1out, S2out, C1, C2, val,
+                        [&](const Eigen::Matrix<fvv, Eigen::Dynamic, 2>& g, const fvv& ka,
+                            int a, int b,
+                            Eigen::Matrix<fvv, Eigen::Dynamic, 1>& ret) {
+                          Eigen::Matrix<fvv, Eigen::Dynamic, 1> yp(m);
+                          for (int i = 0; i < m; i++) {
+                            yp(i) = etaQuadAB(A[i], S1 + (size_t)i*eMax,
+                                              S2 + (size_t)i*eMax*eMax, eMax, a, b);
+                          }
+                          linCmtStanN<fvv>(g, yp, ka, ret);
+                        });
+      }
+
+      // One stage of a steady-state record as linCmtB() solved it: the
+      // closed form (type linCmtSsInf8/SsInf/SsBolus, with var = infusion
+      // duration or bolus amount, tau and the bolus compartment), or a
+      // following advance over dt (type linCmtNormal).  rate: the 1 + oral0
+      // infusion rates in force.
+      struct etaSsStage {
+        int type, cmt;
+        double var, tau, dt;
+        double rate[2];
+      };
+
+      // The eta-space step of a steady-state record: replays its stages on
+      // nested forward AD with this row's p(eta) (linCmtEtaStep's G, GG).
+      // A steady state discards the prior amounts, so no carry enters.  A
+      // bolus closed form is linear in its amount: R1/R2 (NULL for none) are
+      // the eta gradient and Hessian of the amount relative to the solved
+      // one (a modeled bioavailability).  Leaves type_, dt_ and rate_ set.
+      void linCmtEtaSsStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                           int nE, int eMax, const double *G, const double *GG,
+                           const etaSsStage *st, int nst,
+                           const double *R1, const double *R2,
+                           double *S1out, double *S2out,
+                           double *C1, double *C2, double *val) {
+        typedef stan::math::fvar<stan::math::fvar<double> > fvv;
+        int m = ncmt_ + oral0_;
+        std::vector<double> rate((size_t)nst*2, 0.0);
+        linCmtEtaNested(p0, nE, eMax, G, GG, S1out, S2out, C1, C2, val,
+                        [&](const Eigen::Matrix<fvv, Eigen::Dynamic, 2>& g, const fvv& ka,
+                            int a, int b,
+                            Eigen::Matrix<fvv, Eigen::Dynamic, 1>& ret) {
+                          Eigen::Matrix<fvv, Eigen::Dynamic, 1> yp(m);
+                          for (int s = 0; s < nst; s++) {
+                            rate[(size_t)s*2] = st[s].rate[0];
+                            rate[(size_t)s*2 + 1] = st[s].rate[1];
+                            rate_ = &rate[(size_t)s*2];
+                            dt_ = st[s].dt;
+                            type_ = st[s].type;
+                            tinf_ = st[s].var;
+                            bolusAmt_ = st[s].var;
+                            tau_ = st[s].tau;
+                            bolusCmt_ = st[s].cmt;
+                            if (evalSsT<fvv>(g, ka, ret)) {
+                              if (R1 != NULL && type_ == linCmtSsBolus) {
+                                fvv r = etaQuadAB(1.0, R1, R2, eMax, a, b);
+                                for (int i = 0; i < m; i++) ret(i) *= r;
+                              }
+                            } else {
+                              linCmtStanN<fvv>(g, yp, ka, ret);
+                            }
+                            yp = ret;
+                          }
+                        });
+        type_ = linCmtNormal;
+      }
+
+      template <typename T>
+      void linCmtStanN(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+                       Eigen::Matrix<T, Eigen::Dynamic, 1>& yp, const T& ka,
+                       Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
+        ret.resize(ncmt_ + oral0_);
+        if (ncmt_ == 1) linCmtStan1<T>(g, yp, ka, ret);
+        else if (ncmt_ == 2) linCmtStan2<T>(g, yp, ka, ret);
+        else linCmtStan3<T>(g, yp, ka, ret);
+      }
+
+      // The quadratic x0 + v1.d + 1/2 d'v2 d along d_c = eps1 [c == a] +
+      // eps2 [c == b] (one nested pass of linCmtEtaNested).
+      static stan::math::fvar<stan::math::fvar<double> >
+      etaQuadAB(double x0, const double *v1, const double *v2, int eMax, int a, int b) {
+        typedef stan::math::fvar<double> fv;
+        typedef stan::math::fvar<fv> fvv;
+        return fvv(fv(x0, v1[a]), fv(v1[b], 0.5*(v2[a*eMax + b] + v2[b*eMax + a])));
+      }
+
+      // The nested forward-AD driver of the eta-space steps: one pass per
+      // direction pair (a <= b) with this row's p(eta), the step's amounts
+      // from body(g, ka, a, b, ret), and their eta derivatives written out.
+      template <typename Body>
+      void linCmtEtaNested(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                           int nE, int eMax, const double *G, const double *GG,
+                           double *S1out, double *S2out,
+                           double *C1, double *C2, double *val, Body body) const {
         typedef stan::math::fvar<double> fv;
         typedef stan::math::fvar<fv> fvv;
         int m = ncmt_ + oral0_;
         int n = ncmt_*2 + oral0_;
-        Eigen::Matrix<fvv, Eigen::Dynamic, 1> th(n), yp(m), ret(m);
+        Eigen::Matrix<fvv, Eigen::Dynamic, 1> th(n), ret(m);
         for (int a = 0; a < nE; a++) {
           for (int b = a; b < nE; b++) {
-            // d_c = eps1 [c == a] + eps2 [c == b], so each local quadratic
-            // x = x0 + G.d + 1/2 d'GG d is x0 + eps1 G_a + eps2 G_b +
-            // eps1 eps2 (GG_ab + GG_ba) / 2: no dense products
+            // d_c = eps1 [c == a] + eps2 [c == b]: each local quadratic is
+            // closed form, no dense products
             for (int k = 0; k < n; k++) {
-              th(k) = fvv(fv(p0(k), G[k*eMax + a]),
-                          fv(G[k*eMax + b],
-                             0.5*(GG[(k*eMax + a)*eMax + b] + GG[(k*eMax + b)*eMax + a])));
-            }
-            for (int i = 0; i < m; i++) {
-              yp(i) = fvv(fv(A[i], S1[i*eMax + a]),
-                          fv(S1[i*eMax + b],
-                             0.5*(S2[(i*eMax + a)*eMax + b] + S2[(i*eMax + b)*eMax + a])));
+              th(k) = etaQuadAB(p0(k), G + (size_t)k*eMax, GG + (size_t)k*eMax*eMax,
+                                eMax, a, b);
             }
             Eigen::Matrix<fvv, Eigen::Dynamic, 2> g =
               stan::math::macros2micros(th, ncmt_, trans_);
             fvv ka = 0.0;
             if (oral0_) ka = th(ncmt_*2);
             ret.resize(m);
-            if (ncmt_ == 1) linCmtStan1<fvv>(g, yp, ka, ret);
-            else if (ncmt_ == 2) linCmtStan2<fvv>(g, yp, ka, ret);
-            else linCmtStan3<fvv>(g, yp, ka, ret);
+            body(g, ka, a, b, ret);
             fvv cp = ret(oral0_) / getVcT<fvv>(th);
             for (int i = 0; i < m; i++) {
               if (a == b) S1out[i*eMax + a] = ret(i).val_.d_;
