@@ -1,5 +1,15 @@
 # rxode2lincmt (development version)
 
+## Performance
+
+- The second-order (Hessian) and eta-space nested passes build the carried
+  amounts in closed form.  Each pass differentiates along one inner and one
+  outer direction, so the carry `A + J d + 1/2 d' H d` reduces to
+  `A + eps1 J_l + eps2 J_k + eps1 eps2 (H_kl + H_lk) / 2`; the dense
+  `n + n^2` nested products per amount are gone.  The Hessian pass of a
+  three-compartment oral model is about 40 % cheaper, an eta-carry step
+  (time-varying parameters) about 50 %.  Results agree to round-off.
+
 ## New features
 
 - `linCmtB()` `which1 = -11` reads the sensitivity to the initial amounts,
