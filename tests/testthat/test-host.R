@@ -134,3 +134,27 @@ test_that("rxode2's carry accessors are bound only when its pointer table has al
   expect_false(.has())
   expect_identical(.linCmtCarryMaxPairs(), 8L)
 })
+
+test_that("rxode2's initial-amounts accessor is bound only when its pointer table has slot 121 (#26)", {
+  .set <- function(p) .Call(`_rxode2lincmt_iniRxode2Ptrs`, p)
+  .has <- function() .Call(`_rxode2lincmt_hasLinCmtIni`)
+  .before <- if ("rxode2" %in% loadedNamespaces()) {
+    get(".rxode2ptrs", envir = asNamespace("rxode2"))()
+  } else {
+    NULL
+  }
+  on.exit(.set(.before))
+  .ptr <- .rxode2lincmtPtr()[[1]]
+  .set(NULL)
+  expect_false(.has())
+  .set(rep(list(.ptr), 121L))
+  expect_false(.has())
+  .p <- rep(list(.ptr), 122L)
+  .p[122L] <- list(NULL)
+  .set(.p)
+  expect_false(.has())
+  .set(rep(list(.ptr), 122L))
+  expect_true(.has())
+  .set(NULL)
+  expect_false(.has())
+})

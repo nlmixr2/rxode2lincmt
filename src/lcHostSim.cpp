@@ -47,6 +47,7 @@ struct lcSimOp {
 struct lcSimInd {
   RXLC_HOST_FIELDS(LCSIM_FLD_)
   int n_all_times, linCmtCarryRow; // read through the carry accessors
+  double linCmtIni[RXLC_ORIGIN_MAX]; // read through the initial-amounts accessor
 };
 #undef LCSIM_rx
 #undef LCSIM_op
@@ -69,6 +70,9 @@ static int lcSimNumLinCarry(rx_solving_options *op) {
 }
 static int *lcSimCarryRow(rx_solving_options_ind *ind) {
   return &((lcSimInd*)ind)->linCmtCarryRow;
+}
+static double *lcSimLinCmtIni(rx_solving_options_ind *ind) {
+  return ((lcSimInd*)ind)->linCmtIni;
 }
 
 static rx_solve *lcSimGetRxSolve(void) {
@@ -99,7 +103,8 @@ struct lcSim {
   lcSimRx rx;
   lcSimOp op;
   lcSimInd ind;
-  std::vector<double> solve, inits, save, infRate, dose, h;
+  std::vector<double> solve, inits, ini0, opInits, opIni0, save, infRate, dose, h;
+  bool hostIni = true;
   std::vector<int> ix, evid, idose;
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
   int extraEvid = 0;
@@ -111,6 +116,7 @@ struct lcSim {
   lcOpInt_t savedNCarry;
   lcIndIntP_t savedRow;
   lcIndSolveThread_t savedThread;
+  lcIndDblP_t savedIni;
 
   // p2In: the call's p2 (the eta-carry sentinels' value), NA for the record's
   double call(int i, int which1, int which2, double p2In = NA_REAL) {
@@ -156,7 +162,14 @@ struct lcSim {
     memset(&op, 0, sizeof(op));
     memset(&ind, 0, sizeof(ind));
     solve.assign((size_t)n*neq, 0.0);
+    // the subject's evaluated initial amounts (ini0) start the solve and go
+    // to ind->linCmtIni; op->inits is the model's (opIni0, default ini0);
+    // the amounts' sensitivities start at 0
     inits.assign(neq, 0.0);
+    std::copy(ini0.begin(), ini0.end(), inits.begin());
+    opInits.assign(neq, 0.0);
+    const std::vector<double> &opSrc = opIni0.empty() ? ini0 : opIni0;
+    std::copy(opSrc.begin(), opSrc.end(), opInits.begin());
     save.assign(neq, 0.0);
     infRate.assign(neq, 0.0);
     rx.subjects = (rx_solving_options_ind*)&ind;
@@ -168,7 +181,8 @@ struct lcSim {
     rx.linCmtSuspect = 1e-6;
     rx.linCmtForwardMax = forwardMax;
     op.neq = neq;
-    op.inits = inits.data();
+    op.inits = opInits.data();
+    std::copy(ini0.begin(), ini0.end(), ind.linCmtIni);
     op.numLin = m;
     op.linCmtLagMask = lagMask;
     op.linCmtOriginMask = originMask;
@@ -204,6 +218,7 @@ struct lcSim {
     savedNCarry = _lcOpNumLinCarry;
     savedRow = _lcIndLinCmtCarryRow;
     savedThread = _lcIndSolveThread;
+    savedIni = _lcIndLinCmtIni;
     bound = true;
     _lcOff[lcOffIndSize] = sizeof(lcSimInd);
     _lcOff[lcOffCarryMax] = RXLC_CARRY_MAXPAIRS;
@@ -215,6 +230,8 @@ struct lcSim {
     _lcIndNAllTimes = &lcSimNAll;
     _lcOpNumLinCarry = &lcSimNumLinCarry;
     _lcIndLinCmtCarryRow = &lcSimCarryRow;
+    // NULL: an rxode2 that does not send the subject's initial amounts
+    _lcIndLinCmtIni = hostIni ? &lcSimLinCmtIni : NULL;
     // rxode2's thread-slot accessor would read past the stand-in subject
     _lcIndSolveThread = NULL;
     ensureLinCmtA(1);
@@ -241,6 +258,7 @@ struct lcSim {
     _lcOpNumLinCarry = savedNCarry;
     _lcIndLinCmtCarryRow = savedRow;
     _lcIndSolveThread = savedThread;
+    _lcIndLinCmtIni = savedIni;
     lcSimRxCur = NULL;
   }
 
@@ -273,24 +291,31 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
-  // rxode2's linear-only solve loop (ind_linSolve)
+  // one record of the solve loop, entered from the previous record's time xp
+  void solveRecord(int i, double xp, NumericVector &val) {
+    double *yp = solve.data() + (size_t)i*neq;
+    if (i > 0) std::copy(yp - neq, yp, yp);
+    ind.idx = i;
+    bool ssInf = setupSs(i, yp);
+    if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
+    if (!ssInf) applyDose(i, yp, false);
+    ind.doSS = 0;
+    ind.linSS = 0;
+    ind.solvedIdx = i;
+  }
+
+  // rxode2's linear-only solve loop (ind_linSolve); iniSubject() starts the
+  // first record at op->inits
   void solvePass(NumericVector &val) {
     std::fill(solve.begin(), solve.end(), 0.0);
+    std::copy(inits.begin(), inits.end(), solve.begin());
     std::fill(infRate.begin(), infRate.end(), 0.0);
     double xp = t[0];
     ind._rxFlag = 1;
     ind.solvedIdx = 0;
     for (int i = 0; i < n; i++) {
-      double *yp = solve.data() + (size_t)i*neq;
-      if (i > 0) std::copy(yp - neq, yp, yp);
-      ind.idx = i;
-      bool ssInf = setupSs(i, yp);
-      if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
-      if (!ssInf) applyDose(i, yp, false);
-      ind.doSS = 0;
-      ind.linSS = 0;
+      solveRecord(i, xp, val);
       xp = t[i];
-      ind.solvedIdx = i;
     }
   }
 
@@ -316,20 +341,29 @@ struct lcSim {
   }
 };
 
+// the model shape and the fixed-width inputs
+static bool lcSimShapeOk(int n, int m, int ncmt, int oral0, NumericMatrix theta,
+                         IntegerMatrix calls, NumericVector linH, NumericVector inits) {
+  bool shape = n >= 1 && ncmt >= 1 && ncmt <= 3 && (oral0 == 0 || oral0 == 1);
+  bool dims = theta.ncol() == 7 && calls.ncol() == 2 && linH.size() == 7 &&
+    (inits.size() == 0 || inits.size() == m);
+  return shape && dims;
+}
+
 static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
                        NumericVector doseAmt, NumericVector doseRate,
                        NumericMatrix theta, IntegerMatrix calls, NumericVector linH,
                        IntegerVector ss, NumericVector ssTau, NumericVector ssVar,
-                       IntegerVector ssCmt) {
+                       IntegerVector ssCmt, NumericVector inits) {
   // every per-record input has one entry per record
   const R_xlen_t lens[] = {doseCmt.size(), doseAmt.size(), doseRate.size(), ss.size(),
                            ssTau.size(), ssVar.size(), ssCmt.size(), theta.nrow()};
   for (R_xlen_t len : lens) {
     if (len != n) Rcpp::stop("linCmtHostSim: inconsistent inputs");
   }
-  bool shape = n >= 1 && ncmt >= 1 && ncmt <= 3 && (oral0 == 0 || oral0 == 1);
-  bool dims = theta.ncol() == 7 && calls.ncol() == 2 && linH.size() == 7;
-  if (!shape || !dims) Rcpp::stop("linCmtHostSim: inconsistent inputs");
+  if (!lcSimShapeOk(n, m, ncmt, oral0, theta, calls, linH, inits)) {
+    Rcpp::stop("linCmtHostSim: inconsistent inputs");
+  }
   for (int i = 0; i < n; i++) {
     if (doseCmt[i] >= m || ss[i] < 0 || ss[i] > 3) {
       Rcpp::stop("linCmtHostSim: dose or steady state out of range at record %d", i + 1);
@@ -375,6 +409,14 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //'   `hPar` by `hStep` (rxode2's step-size probe)
 //' @param forwardMax `linCmtForwardMax`: the most points the forward
 //'   difference methods use (rxode2's default is 2)
+//' @param inits the subject's initial amounts of the linCmt states (what
+//'   rxode2's `u_inis()` leaves in `ind->solve` and copies to
+//'   `ind->linCmtIni`), length `ncmt + oral0`, or length 0 for none
+//' @param opInits the model's `op->inits` for the linCmt states, length
+//'   `ncmt + oral0`, or length 0 for `inits`
+//' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
+//'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
+//'   send it
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
 //'   value), `state` (solve buffer, one row per record) and `calls` (output
 //'   pass results of `calls`, one row per record)
@@ -387,12 +429,14 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                    IntegerMatrix calls, NumericMatrix callVal, NumericVector linH,
                    IntegerVector ss, NumericVector ssTau, NumericVector ssVar,
                    IntegerVector ssCmt, int lagMask, int originMask, int hPar,
-                   double hStep, int forwardMax) {
+                   double hStep, int forwardMax, NumericVector inits,
+                   NumericVector opInits, bool hostIni) {
   int n = t.size();
   int m = ncmt + oral0;
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
-             ss, ssTau, ssVar, ssCmt);
-  if (callVal.size() != 0 && (callVal.nrow() != n || callVal.ncol() != calls.nrow())) {
+             ss, ssTau, ssVar, ssCmt, inits);
+  if ((callVal.size() != 0 && (callVal.nrow() != n || callVal.ncol() != calls.nrow())) ||
+      (opInits.size() != 0 && opInits.size() != m)) {
     Rcpp::stop("linCmtHostSim: inconsistent inputs");
   }
   lcSim sim;
@@ -404,6 +448,9 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   // the state width: amounts, then (linCmtB) their sensitivities
   sim.neq = useB ? (m + ncmt*(2*ncmt + oral0) + oral0) : m;
   sim.h.assign(linH.begin(), linH.end());
+  sim.ini0.assign(inits.begin(), inits.end());
+  sim.opIni0.assign(opInits.begin(), opInits.end());
+  sim.hostIni = hostIni;
   sim.fillRecords();
   sim.setupStructs(sensType, ndiff, sensPhi, lagMask, originMask);
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
@@ -552,7 +599,7 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   NumericVector ssTau(n), ssVar(n), linH(7);
   IntegerMatrix calls(0, 2);
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
-             ss, ssTau, ssVar, ssCmt);
+             ss, ssTau, ssVar, ssCmt, NumericVector(0));
   std::vector<lcSimEtaPass> layouts;
   for (R_xlen_t p = 0; p < passes.size(); p++) {
     layouts.push_back(lcSimEtaPass(as<List>(passes[p]), n));

@@ -69,6 +69,10 @@ typedef int *(*lcIndIntP_t)(rx_solving_options_ind *);
 extern lcIndInt_t _lcIndNAllTimes;
 extern lcOpInt_t _lcOpNumLinCarry;
 extern lcIndIntP_t _lcIndLinCmtCarryRow;
+/* ind->linCmtIni: the subject's evaluated initial amounts of the linCmt()
+   block (RXLC_ORIGIN_MAX of them), copied from ind->solve after u_inis(): */
+typedef double *(*lcIndDblP_t)(rx_solving_options_ind *);
+extern lcIndDblP_t _lcIndLinCmtIni;
 
 /* The subject's thread slot for a pool of mx: the one rxode2 recorded at its
    setup, so no thread-local read per call; else rx_get_thread() */

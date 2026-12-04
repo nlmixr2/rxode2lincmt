@@ -61,15 +61,17 @@ SEXP _rxode2lincmt_iniHost(SEXP p) {
 // Accessors rxode2 appended to its own append-only pointer table
 // (.rxode2ptrs()) after the host table was fixed; each is NULL with an rxode2
 // that predates it, and linCmt then uses its fallback (rx_get_thread(), the
-// carry in the fixed per-subject array).
+// carry in the fixed per-subject array, op->inits).
 #define LC_RXODE2_PTR_IND_SOLVE_THREAD 117
 #define LC_RXODE2_PTR_IND_N_ALL_TIMES 118
 #define LC_RXODE2_PTR_OP_NUM_LIN_CARRY 119
 #define LC_RXODE2_PTR_IND_LIN_CMT_CARRY_ROW 120
+#define LC_RXODE2_PTR_IND_LIN_CMT_INI 121
 lcIndSolveThread_t _lcIndSolveThread = NULL;
 lcIndInt_t _lcIndNAllTimes = NULL;
 lcOpInt_t _lcOpNumLinCarry = NULL;
 lcIndIntP_t _lcIndLinCmtCarryRow = NULL;
+lcIndDblP_t _lcIndLinCmtIni = NULL;
 
 static DL_FUNC lcRxode2Ptr(SEXP p, int i) {
   if (TYPEOF(p) != VECSXP || Rf_length(p) <= i) return NULL;
@@ -87,6 +89,7 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
   _lcIndNAllTimes = all ? nAll : NULL;
   _lcOpNumLinCarry = all ? nCarry : NULL;
   _lcIndLinCmtCarryRow = all ? row : NULL;
+  _lcIndLinCmtIni = (lcIndDblP_t) lcRxode2Ptr(p, LC_RXODE2_PTR_IND_LIN_CMT_INI);
   return R_NilValue;
 }
 
@@ -99,6 +102,11 @@ SEXP _rxode2lincmt_hasIndSolveThread(void) {
 SEXP _rxode2lincmt_hasCarryAccessors(void) {
   return Rf_ScalarLogical(_lcIndNAllTimes != NULL && _lcOpNumLinCarry != NULL &&
                           _lcIndLinCmtCarryRow != NULL);
+}
+
+// Test hook: whether rxode2's initial-amounts accessor is bound
+SEXP _rxode2lincmt_hasLinCmtIni(void) {
+  return Rf_ScalarLogical(_lcIndLinCmtIni != NULL);
 }
 
 // Test hook: the offsets currently held and which host functions are bound

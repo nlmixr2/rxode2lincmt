@@ -1,6 +1,31 @@
 # rxode2lincmt (development version)
 
+## Performance
+
+- The second-order (Hessian) and eta-space nested passes build the carried
+  amounts in closed form.  Each pass differentiates along one inner and one
+  outer direction, so the carry `A + J d + 1/2 d' H d` reduces to
+  `A + eps1 J_l + eps2 J_k + eps1 eps2 (H_kl + H_lk) / 2`; the dense
+  `n + n^2` nested products per amount are gone.  The Hessian pass of a
+  three-compartment oral model is about 40 % cheaper, an eta-carry step
+  (time-varying parameters) about 50 %.  Results agree to round-off.
+
 ## New features
+
+- `linCmtB()` `which1 = -11` reads the sensitivity to the initial amounts,
+  d (output) / d A0_j (`which2 = j*8 + out`, as `-9`/`-10`), from a
+  propagator carried with the per-origin decomposition.  The kernel's
+  gradient plus this read times d A0 / d theta is the gradient of a model
+  whose initial amounts depend on the parameters, such as an initial
+  concentration `central(0) <- c0*v` (#26).
+
+- The per-origin decomposition takes the initial amounts from the subject's
+  `ind->linCmtIni` (read through rxode2's accessor in `.rxode2ptrs()` slot
+  121): the evaluated initial amounts of the `linCmt()` block, which rxode2
+  copies from `ind->solve` right after `u_inis()`, before any dose, since
+  `op->inits` holds only the model's default when `cmt(0)` depends on the
+  parameters.  With an rxode2 that does not send it, `op->inits` is used as
+  before (#26).
 
 - `linCmt()` takes its per-thread workspace from the slot rxode2 recorded when
   it set the subject up, read through rxode2's accessor (`.rxode2ptrs()` slot
@@ -41,6 +66,12 @@
   subject's lifetime, so a pass could pick up derivatives left by an earlier
   model with another direction layout.  Inputs are now cleared after each
   row's advance and the direction count restarts with each pass (#28).
+- The per-origin reads (`linCmtB()` `which1 = -9` dose time, `-10`
+  bioavailability) booked the remains of the initial amounts (`op->inits`)
+  as a dose into their own compartment from the second solved record on.
+  The initial amounts now get a row of their own in the decomposition,
+  carried like the others and never read as a dose (#26).
+- `.linCmtHostSim()` takes the initial amounts (`inits`).
 
 - At a confluence the one to three compartment solutions divided by a
   vanishing difference of rates: an absorption rate at a disposition rate,
