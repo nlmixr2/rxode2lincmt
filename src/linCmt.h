@@ -2949,6 +2949,51 @@ namespace stan {
         return false;
       }
 
+      // The step proper: the kernel on the carried amounts yp (a function of theta).
+      template <typename T>
+      void evalHessStepYp(const Eigen::Matrix<T, Eigen::Dynamic, 1>& th,
+                          const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp,
+                          Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
+        Eigen::Matrix<T, Eigen::Dynamic, 2> g =
+          stan::math::macros2micros(th, ncmt_, trans_);
+        T ka = 0.0;
+        if (oral0_) ka = th[ncmt_*2];
+        ret.resize(ncmt_ + oral0_);
+        if (evalSsT<T>(g, ka, ret)) return;
+        if (ncmt_ == 1) linCmtStan1<T>(g, yp, ka, ret);
+        else if (ncmt_ == 2) linCmtStan2<T>(g, yp, ka, ret);
+        else linCmtStan3<T>(g, yp, ka, ret);
+      }
+
+      // Carried amounts of one nested pass of linCmtFwdHess: theta carries the
+      // inner tangent along l and the outer along k (k, l < 0: none), so
+      // d = theta - theta0 has d_i = eps1 [i == l] + eps2 [i == k] and the
+      // quadratic carry A + J d + 1/2 d' H d collapses to
+      //   A_i + eps1 J_il + eps2 J_ik + eps1 eps2 (H_i[k,l] + H_i[l,k]) / 2
+      // -- the dense n + n^2 nested products of the general expansion cost
+      // more than the kernel itself.
+      void hessCarryYp(const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& J,
+                       const double *Hlast, bool quadCarry, int k, int l,
+                       Eigen::Matrix<stan::math::fvar<stan::math::fvar<double> >, Eigen::Dynamic, 1>& yp) const {
+        typedef stan::math::fvar<double> fv;
+        typedef stan::math::fvar<fv> fvv;
+        int m = ncmt_ + oral0_;
+        int n = ncmt_*2 + oral0_;
+        yp.resize(m);
+        for (int i = 0; i < m; i++) {
+          double jl = l >= 0 ? J(i, l) : 0.0;
+          double jk = k >= 0 ? J(i, k) : 0.0;
+          double c = 0.0;
+          if (quadCarry && Hlast != NULL && k >= 0 && l >= 0) {
+            const double *Hi = Hlast + (size_t)i*n*n;
+            c = 0.5*(Hi[k + l*n] + Hi[l + k*n]);
+          }
+          yp(i) = fvv(fv(A_[i], jl), fv(jk, c));
+        }
+      }
+
+      // Generic evaluation of the step at any theta (tests): the carried amounts
+      // are rebuilt from A, J and Hlast with ordinary nested arithmetic.
       template <typename T>
       void evalHessStep(const Eigen::Matrix<T, Eigen::Dynamic, 1>& th,
                         const Eigen::Matrix<double, Eigen::Dynamic, 1>& th0,
@@ -2957,12 +3002,6 @@ namespace stan {
                         Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
         int m = ncmt_ + oral0_;
         int n = ncmt_*2 + oral0_;
-        Eigen::Matrix<T, Eigen::Dynamic, 2> g =
-          stan::math::macros2micros(th, ncmt_, trans_);
-        T ka = 0.0;
-        if (oral0_) ka = th[ncmt_*2];
-        ret.resize(m);
-        if (evalSsT<T>(g, ka, ret)) return;
         Eigen::Matrix<T, Eigen::Dynamic, 1> d(n);
         for (int k = 0; k < n; k++) d(k) = th(k) - th0(k);
         Eigen::Matrix<T, Eigen::Dynamic, 1> yp(m);
@@ -2984,9 +3023,7 @@ namespace stan {
           }
           yp(i) = a;
         }
-        if (ncmt_ == 1) linCmtStan1<T>(g, yp, ka, ret);
-        else if (ncmt_ == 2) linCmtStan2<T>(g, yp, ka, ret);
-        else linCmtStan3<T>(g, yp, ka, ret);
+        evalHessStepYp<T>(th, yp, ret);
       }
 
       // ---- eta-space second-order step (time-varying parameters) ----------
@@ -3016,20 +3053,12 @@ namespace stan {
         int m = ncmt_ + oral0_;
         linCmtEtaNested(p0, nE, eMax, G, GG, S1out, S2out, C1, C2, val,
                         [&](const Eigen::Matrix<fvv, Eigen::Dynamic, 2>& g, const fvv& ka,
-                            const std::vector<fvv>& d,
+                            int a, int b,
                             Eigen::Matrix<fvv, Eigen::Dynamic, 1>& ret) {
                           Eigen::Matrix<fvv, Eigen::Dynamic, 1> yp(m);
                           for (int i = 0; i < m; i++) {
-                            fvv y = A[i];
-                            for (int c = 0; c < nE; c++) {
-                              double s1 = S1[i*eMax + c];
-                              if (s1 != 0.0) y += s1*d[c];
-                              for (int e = 0; e < nE; e++) {
-                                double s2 = S2[(i*eMax + c)*eMax + e];
-                                if (s2 != 0.0) y += 0.5*s2*d[c]*d[e];
-                              }
-                            }
-                            yp(i) = y;
+                            yp(i) = etaQuadAB(A[i], S1 + (size_t)i*eMax,
+                                              S2 + (size_t)i*eMax*eMax, eMax, a, b);
                           }
                           linCmtStanN<fvv>(g, yp, ka, ret);
                         });
@@ -3063,7 +3092,7 @@ namespace stan {
         std::vector<double> rate((size_t)nst*2, 0.0);
         linCmtEtaNested(p0, nE, eMax, G, GG, S1out, S2out, C1, C2, val,
                         [&](const Eigen::Matrix<fvv, Eigen::Dynamic, 2>& g, const fvv& ka,
-                            const std::vector<fvv>& d,
+                            int a, int b,
                             Eigen::Matrix<fvv, Eigen::Dynamic, 1>& ret) {
                           Eigen::Matrix<fvv, Eigen::Dynamic, 1> yp(m);
                           for (int s = 0; s < nst; s++) {
@@ -3078,14 +3107,7 @@ namespace stan {
                             bolusCmt_ = st[s].cmt;
                             if (evalSsT<fvv>(g, ka, ret)) {
                               if (R1 != NULL && type_ == linCmtSsBolus) {
-                                fvv r = 1.0;
-                                for (int c = 0; c < nE; c++) {
-                                  if (R1[c] != 0.0) r += R1[c]*d[c];
-                                  for (int e = 0; e < nE; e++) {
-                                    double r2 = R2[c*eMax + e];
-                                    if (r2 != 0.0) r += 0.5*r2*d[c]*d[e];
-                                  }
-                                }
+                                fvv r = etaQuadAB(1.0, R1, R2, eMax, a, b);
                                 for (int i = 0; i < m; i++) ret(i) *= r;
                               }
                             } else {
@@ -3107,9 +3129,18 @@ namespace stan {
         else linCmtStan3<T>(g, yp, ka, ret);
       }
 
+      // The quadratic x0 + v1.d + 1/2 d'v2 d along d_c = eps1 [c == a] +
+      // eps2 [c == b] (one nested pass of linCmtEtaNested).
+      static stan::math::fvar<stan::math::fvar<double> >
+      etaQuadAB(double x0, const double *v1, const double *v2, int eMax, int a, int b) {
+        typedef stan::math::fvar<double> fv;
+        typedef stan::math::fvar<fv> fvv;
+        return fvv(fv(x0, v1[a]), fv(v1[b], 0.5*(v2[a*eMax + b] + v2[b*eMax + a])));
+      }
+
       // The nested forward-AD driver of the eta-space steps: one pass per
       // direction pair (a <= b) with this row's p(eta), the step's amounts
-      // from body(g, ka, d, ret), and their eta derivatives written out.
+      // from body(g, ka, a, b, ret), and their eta derivatives written out.
       template <typename Body>
       void linCmtEtaNested(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                            int nE, int eMax, const double *G, const double *GG,
@@ -3120,30 +3151,20 @@ namespace stan {
         int m = ncmt_ + oral0_;
         int n = ncmt_*2 + oral0_;
         Eigen::Matrix<fvv, Eigen::Dynamic, 1> th(n), ret(m);
-        std::vector<fvv> d(nE);
         for (int a = 0; a < nE; a++) {
           for (int b = a; b < nE; b++) {
-            for (int c = 0; c < nE; c++) {
-              d[c] = fvv(fv(0.0, c == a ? 1.0 : 0.0), fv(c == b ? 1.0 : 0.0, 0.0));
-            }
+            // d_c = eps1 [c == a] + eps2 [c == b]: each local quadratic is
+            // closed form, no dense products
             for (int k = 0; k < n; k++) {
-              fvv x = p0(k);
-              for (int c = 0; c < nE; c++) {
-                double g = G[k*eMax + c];
-                if (g != 0.0) x += g*d[c];
-                for (int e = 0; e < nE; e++) {
-                  double gg = GG[(k*eMax + c)*eMax + e];
-                  if (gg != 0.0) x += 0.5*gg*d[c]*d[e];
-                }
-              }
-              th(k) = x;
+              th(k) = etaQuadAB(p0(k), G + (size_t)k*eMax, GG + (size_t)k*eMax*eMax,
+                                eMax, a, b);
             }
             Eigen::Matrix<fvv, Eigen::Dynamic, 2> g =
               stan::math::macros2micros(th, ncmt_, trans_);
             fvv ka = 0.0;
             if (oral0_) ka = th(ncmt_*2);
             ret.resize(m);
-            body(g, ka, d, ret);
+            body(g, ka, a, b, ret);
             fvv cp = ret(oral0_) / getVcT<fvv>(th);
             for (int i = 0; i < m; i++) {
               if (a == b) S1out[i*eMax + a] = ret(i).val_.d_;
@@ -3190,14 +3211,15 @@ namespace stan {
         int q = hessIndices(idx);
         Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J;
         restoreJacTo(&A_[0], J);
-        Eigen::Matrix<fvv, Eigen::Dynamic, 1> th(n), ret(m);
+        Eigen::Matrix<fvv, Eigen::Dynamic, 1> th(n), ret(m), ypf(m);
         fx.resize(m);
         Jout = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>::Zero(m, n);
         std::fill(Hout, Hout + (size_t)m*n*n, 0.0);
         if (HcOut != NULL) std::fill(HcOut, HcOut + (size_t)n*n, 0.0);
         if (q == 0) {
           for (int i = 0; i < n; i++) th(i) = fvv(fv(theta0(i), 0.0), fv(0.0, 0.0));
-          evalHessStep<fvv>(th, theta0, J, Hlast, quadCarry, ret);
+          hessCarryYp(J, Hlast, quadCarry, -1, -1, ypf);
+          evalHessStepYp<fvv>(th, ypf, ret);
           for (int c = 0; c < m; c++) fx(c) = ret(c).val_.val_;
           return;
         }
@@ -3210,7 +3232,8 @@ namespace stan {
               th(i) = fvv(fv(theta0(i), i == l ? 1.0 : 0.0),
                           fv(i == k ? 1.0 : 0.0, 0.0));
             }
-            evalHessStep<fvv>(th, theta0, J, Hlast, quadCarry, ret);
+            hessCarryYp(J, Hlast, quadCarry, k, l, ypf);
+            evalHessStepYp<fvv>(th, ypf, ret);
             for (int c = 0; c < m; c++) {
               double h = ret(c).d_.d_;
               Hout[(size_t)c*n*n + k + l*n] = h;
