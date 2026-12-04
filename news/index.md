@@ -4,6 +4,23 @@
 
 ### New features
 
+- `linCmtB()` `which1 = -11` reads the sensitivity to the initial
+  amounts, d (output) / d A0_j (`which2 = j*8 + out`, as `-9`/`-10`),
+  from a propagator carried with the per-origin decomposition. The
+  kernel’s gradient plus this read times d A0 / d theta is the gradient
+  of a model whose initial amounts depend on the parameters, such as an
+  initial concentration `central(0) <- c0*v`
+  ([\#26](https://github.com/nlmixr2/rxode2lincmt/issues/26)).
+
+- The per-origin decomposition takes the initial amounts from the
+  subject’s `ind->linCmtIni` (read through rxode2’s accessor in
+  `.rxode2ptrs()` slot 121): the evaluated initial amounts of the
+  `linCmt()` block, which rxode2 copies from `ind->solve` right after
+  `u_inis()`, before any dose, since `op->inits` holds only the model’s
+  default when `cmt(0)` depends on the parameters. With an rxode2 that
+  does not send it, `op->inits` is used as before
+  ([\#26](https://github.com/nlmixr2/rxode2lincmt/issues/26)).
+
 - `linCmt()` takes its per-thread workspace from the slot rxode2
   recorded when it set the subject up, read through rxode2’s accessor
   (`.rxode2ptrs()` slot 117), so a call no longer reads thread-local
@@ -46,6 +63,16 @@
   earlier model with another direction layout. Inputs are now cleared
   after each row’s advance and the direction count restarts with each
   pass ([\#28](https://github.com/nlmixr2/rxode2lincmt/issues/28)).
+
+- The per-origin reads (`linCmtB()` `which1 = -9` dose time, `-10`
+  bioavailability) booked the remains of the initial amounts
+  (`op->inits`) as a dose into their own compartment from the second
+  solved record on. The initial amounts now get a row of their own in
+  the decomposition, carried like the others and never read as a dose
+  ([\#26](https://github.com/nlmixr2/rxode2lincmt/issues/26)).
+
+- [`.linCmtHostSim()`](https://nlmixr2.github.io/rxode2lincmt/reference/dot-linCmtHostSim.md)
+  takes the initial amounts (`inits`).
 
 - At a confluence the one to three compartment solutions divided by a
   vanishing difference of rates: an absorption rate at a disposition

@@ -75,7 +75,10 @@ every record as rxode2's output pass does.</p>
 <span>  <span class="va">originMask</span>,</span>
 <span>  <span class="va">hPar</span>,</span>
 <span>  <span class="va">hStep</span>,</span>
-<span>  <span class="va">forwardMax</span></span>
+<span>  <span class="va">forwardMax</span>,</span>
+<span>  <span class="va">inits</span>,</span>
+<span>  <span class="va">opInits</span>,</span>
+<span>  <span class="va">hostIni</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -174,6 +177,23 @@ amount per record</p></dd>
 <dt id="arg-forwardmax">forwardMax<a class="anchor" aria-label="anchor" href="#arg-forwardmax"></a></dt>
 <dd><p><code>linCmtForwardMax</code>: the most points the forward
 difference methods use (rxode2's default is 2)</p></dd>
+
+
+<dt id="arg-inits">inits<a class="anchor" aria-label="anchor" href="#arg-inits"></a></dt>
+<dd><p>the subject's initial amounts of the linCmt states (what
+rxode2's <code>u_inis()</code> leaves in <code>ind-&gt;solve</code> and copies to
+<code>ind-&gt;linCmtIni</code>), length <code>ncmt + oral0</code>, or length 0 for none</p></dd>
+
+
+<dt id="arg-opinits">opInits<a class="anchor" aria-label="anchor" href="#arg-opinits"></a></dt>
+<dd><p>the model's <code>op-&gt;inits</code> for the linCmt states, length
+<code>ncmt + oral0</code>, or length 0 for <code>inits</code></p></dd>
+
+
+<dt id="arg-hostini">hostIni<a class="anchor" aria-label="anchor" href="#arg-hostini"></a></dt>
+<dd><p><code>FALSE</code> to leave rxode2's <code>ind-&gt;linCmtIni</code> accessor
+(<code>.rxode2ptrs()</code> slot 121) unbound, as with an rxode2 that does not
+send it</p></dd>
 
 </dl></div>
     <div class="section level2">

@@ -33,7 +33,10 @@ re-queries every record as rxode2's output pass does.
   originMask,
   hPar,
   hStep,
-  forwardMax
+  forwardMax,
+  inits,
+  opInits,
+  hostIni
 )
 ```
 
@@ -128,6 +131,22 @@ re-queries every record as rxode2's output pass does.
 
   `linCmtForwardMax`: the most points the forward difference methods use
   (rxode2's default is 2)
+
+- inits:
+
+  the subject's initial amounts of the linCmt states (what rxode2's
+  `u_inis()` leaves in `ind->solve` and copies to `ind->linCmtIni`),
+  length `ncmt + oral0`, or length 0 for none
+
+- opInits:
+
+  the model's `op->inits` for the linCmt states, length `ncmt + oral0`,
+  or length 0 for `inits`
+
+- hostIni:
+
+  `FALSE` to leave rxode2's `ind->linCmtIni` accessor (`.rxode2ptrs()`
+  slot 121) unbound, as with an rxode2 that does not send it
 
 ## Value
 
