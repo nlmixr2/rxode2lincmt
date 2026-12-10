@@ -53,6 +53,11 @@
   on the main thread after the loop; without it the main thread still raises
   and a worker throws `std::bad_alloc` (#48).
 
+- A C++ exception inside `linCmtA()` or `linCmtB()` (such as
+  `std::bad_alloc` from a per-subject or Eigen allocation) no longer leaves
+  through rxode2's C model code and OpenMP region, which ended the process.
+  It is reported the same way and the call returns NA (#48).
+
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at
