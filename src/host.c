@@ -73,13 +73,22 @@ lcOpInt_t _lcOpNumLinCarry = NULL;
 lcIndIntP_t _lcIndLinCmtCarryRow = NULL;
 lcIndDblP_t _lcIndLinCmtIni = NULL;
 
+// The slots the last _rxode2lincmt_iniRxode2Ptrs() asked for, whether or not
+// the table had them, so a test can hold every reader to a capability level
+#define LC_RXODE2_PTR_ASKED_MAX 64
+static int lcPtrAsked[LC_RXODE2_PTR_ASKED_MAX];
+static int lcPtrAskedN = 0;
+
 static DL_FUNC lcRxode2Ptr(SEXP p, int i) {
+  if (lcPtrAskedN < LC_RXODE2_PTR_ASKED_MAX) lcPtrAsked[lcPtrAskedN] = i;
+  lcPtrAskedN++;
   if (TYPEOF(p) != VECSXP || Rf_length(p) <= i) return NULL;
   SEXP e = VECTOR_ELT(p, i);
   return TYPEOF(e) == EXTPTRSXP ? R_ExternalPtrAddrFn(e) : NULL;
 }
 
 SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
+  lcPtrAskedN = 0;
   _lcIndSolveThread = (lcIndSolveThread_t) lcRxode2Ptr(p, LC_RXODE2_PTR_IND_SOLVE_THREAD);
   // the carry moves to ind->solve only with all three
   lcIndInt_t nAll = (lcIndInt_t) lcRxode2Ptr(p, LC_RXODE2_PTR_IND_N_ALL_TIMES);
@@ -91,6 +100,17 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
   _lcIndLinCmtCarryRow = all ? row : NULL;
   _lcIndLinCmtIni = (lcIndDblP_t) lcRxode2Ptr(p, LC_RXODE2_PTR_IND_LIN_CMT_INI);
   return R_NilValue;
+}
+
+// Test hook: the slots the last _rxode2lincmt_iniRxode2Ptrs() asked for
+SEXP _rxode2lincmt_rxode2PtrSlotsAsked(void) {
+  if (lcPtrAskedN > LC_RXODE2_PTR_ASKED_MAX) {
+    Rf_error("rxode2's pointer table is read at %d slots; raise LC_RXODE2_PTR_ASKED_MAX", lcPtrAskedN);
+  }
+  SEXP ret = PROTECT(Rf_allocVector(INTSXP, lcPtrAskedN));
+  for (int k = 0; k < lcPtrAskedN; ++k) INTEGER(ret)[k] = lcPtrAsked[k];
+  UNPROTECT(1);
+  return ret;
 }
 
 // Test hook: whether rxode2's thread-slot accessor is bound

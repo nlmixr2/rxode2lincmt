@@ -158,3 +158,24 @@ test_that("rxode2's initial-amounts accessor is bound only when its pointer tabl
   .set(NULL)
   expect_false(.has())
 })
+
+test_that("every slot of rxode2's pointer table that is read has the capability level that introduced it", {
+  .set <- function(p) .Call(`_rxode2lincmt_iniRxode2Ptrs`, p)
+  .before <- if ("rxode2" %in% loadedNamespaces()) {
+    get(".rxode2ptrs", envir = asNamespace("rxode2"))()
+  } else {
+    NULL
+  }
+  on.exit(.set(.before))
+  .set(NULL)
+  .asked <- .Call(`_rxode2lincmt_rxode2PtrSlotsAsked`)
+  # slot -> the capability level of the first build that reads it (0: a build
+  # before the level existed).  A reader on a new slot fails here until it has a
+  # row.  An rxode2 that sends the slot and relies on what it enables needs a
+  # build at that level, so a reader that older builds lack gets the next level
+  # and .rxode2lincmtCapability() (RXLC_CAPABILITY in rxode2lincmtPtrs.h, with
+  # its row in the table there) moves with it.
+  .level <- c("117" = 0L, "118" = 0L, "119" = 0L, "120" = 0L, "121" = 2L)
+  expect_identical(sort(.asked), sort(as.integer(names(.level))))
+  expect_lte(max(.level), .rxode2lincmtCapability())
+})
