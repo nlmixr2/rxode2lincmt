@@ -20,6 +20,10 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP);
 SEXP _rxode2lincmt_hasIndSolveThread(void);
 SEXP _rxode2lincmt_hasCarryAccessors(void);
 SEXP _rxode2lincmt_hasLinCmtIni(void);
+SEXP _rxode2lincmt_hasSolveErr(void);
+SEXP _rxode2lincmt_solveErrHook(SEXP);
+SEXP _rxode2lincmt_solveErrRun(SEXP, SEXP);
+SEXP _rxode2lincmt_allocFailTest(SEXP);
 SEXP _rxode2lincmt_hostFieldNames(void);
 // src/solComp.cpp, src/macros2micros.cpp, src/rxDerived.cpp
 SEXP _rxode2lincmt_solComp2(SEXP, SEXP, SEXP);
@@ -62,6 +66,10 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_hasIndSolveThread", (DL_FUNC) &_rxode2lincmt_hasIndSolveThread, 0},
   {"_rxode2lincmt_hasCarryAccessors", (DL_FUNC) &_rxode2lincmt_hasCarryAccessors, 0},
   {"_rxode2lincmt_hasLinCmtIni", (DL_FUNC) &_rxode2lincmt_hasLinCmtIni, 0},
+  {"_rxode2lincmt_hasSolveErr", (DL_FUNC) &_rxode2lincmt_hasSolveErr, 0},
+  {"_rxode2lincmt_solveErrHook", (DL_FUNC) &_rxode2lincmt_solveErrHook, 1},
+  {"_rxode2lincmt_solveErrRun", (DL_FUNC) &_rxode2lincmt_solveErrRun, 2},
+  {"_rxode2lincmt_allocFailTest", (DL_FUNC) &_rxode2lincmt_allocFailTest, 1},
   {"_rxode2lincmt_hostFieldNames", (DL_FUNC) &_rxode2lincmt_hostFieldNames, 0},
   {"_rxode2lincmt_solComp2", (DL_FUNC) &_rxode2lincmt_solComp2, 3},
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},
@@ -87,8 +95,10 @@ static const R_CallMethodDef callMethods[] = {
 };
 
 extern void linCmtSetHessThread(int on);
+extern void lcMainThreadInit(void);
 
 void R_init_rxode2lincmt(DllInfo *info) {
+  lcMainThreadInit();
   R_registerRoutines(info, NULL, callMethods, NULL, NULL);
   R_RegisterCCallable("rxode2lincmt", "linCmtSetHessThread", (DL_FUNC) &linCmtSetHessThread);
   R_useDynamicSymbols(info, FALSE);

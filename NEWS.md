@@ -46,6 +46,13 @@
 
 ## Bug fixes
 
+- A failed allocation of the linCmt rate or per-origin history no longer
+  calls `Rf_error()` from inside the solve, which on an OpenMP worker thread
+  (`cores > 1`) could crash R.  The message goes to rxode2's solve-error
+  recorder (`.rxode2ptrs()` element `rxode2LinCmtSolveErr`), which raises it
+  on the main thread after the loop; without it the main thread still raises
+  and a worker throws `std::bad_alloc` (#48).
+
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at
