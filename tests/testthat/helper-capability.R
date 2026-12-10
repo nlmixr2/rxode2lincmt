@@ -4,7 +4,7 @@
 # the "level  what a consumer may rely on" heading, to the end of the comment
 .capabilityHeader <- function() {
   .hdr <- system.file("include", "rxode2lincmtPtrs.h", package = "rxode2lincmt")
-  expect_true(nzchar(.hdr))
+  testthat::expect_true(nzchar(.hdr))
   .txt <- readLines(.hdr, warn = FALSE)
   .def <- sub(
     "^#define RXLC_CAPABILITY[[:space:]]+([0-9]+).*$",
@@ -12,10 +12,10 @@
     grep("^#define RXLC_CAPABILITY ", .txt, value = TRUE)
   )
   .head <- grep("^[[:space:]]+level[[:space:]]+what a consumer may rely on", .txt)
-  expect_length(.head, 1L)
+  testthat::expect_length(.head, 1L)
   .after <- .txt[-seq_len(.head)]
   .end <- grep("*/", .after, fixed = TRUE)
-  expect_gte(length(.end), 1L)
+  testthat::expect_gte(length(.end), 1L)
   .table <- .after[seq_len(.end[1L] - 1L)]
   .rows <- sub(
     "^[[:space:]]+([0-9]+)[[:space:]]{2,}.*$",
@@ -42,7 +42,7 @@
 # The text of the C function `name` in `code`, braces matched from its first `{`
 .cFunctionBody <- function(code, name) {
   .start <- regexpr(paste0("\\b", name, "\\([^)]*\\)[[:space:]]*\\{"), code)
-  expect_gt(.start, 0L)
+  testthat::expect_gt(.start, 0L)
   .chars <- strsplit(substring(code, .start), "")[[1L]]
   .depth <- 0L
   for (.i in seq_along(.chars)) {
@@ -55,6 +55,6 @@
       }
     }
   }
-  fail(paste("no closing brace for", name))
+  testthat::fail(paste("no closing brace for", name))
   ""
 }
