@@ -74,13 +74,13 @@ lcIndIntP_t _lcIndLinCmtCarryRow = NULL;
 lcIndDblP_t _lcIndLinCmtIni = NULL;
 
 // The slots the last _rxode2lincmt_iniRxode2Ptrs() asked for, whether or not
-// the table had them, so a test can hold every reader to a capability level
-#define LC_RXODE2_PTR_ASKED_MAX 64
-static int lcPtrAsked[LC_RXODE2_PTR_ASKED_MAX];
+// the table had them.  Exists for the capability-table test (test-host.R).
+#define LC_PTR_ASKED_MAX 64
+static int lcPtrAsked[LC_PTR_ASKED_MAX];
 static int lcPtrAskedN = 0;
 
 static DL_FUNC lcRxode2Ptr(SEXP p, int i) {
-  if (lcPtrAskedN < LC_RXODE2_PTR_ASKED_MAX) lcPtrAsked[lcPtrAskedN] = i;
+  if (lcPtrAskedN < LC_PTR_ASKED_MAX) lcPtrAsked[lcPtrAskedN] = i;
   lcPtrAskedN++;
   if (TYPEOF(p) != VECSXP || Rf_length(p) <= i) return NULL;
   SEXP e = VECTOR_ELT(p, i);
@@ -102,10 +102,10 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
   return R_NilValue;
 }
 
-// Test hook: the slots the last _rxode2lincmt_iniRxode2Ptrs() asked for
+// Test hook (test-host.R): the slots the last _rxode2lincmt_iniRxode2Ptrs() asked for
 SEXP _rxode2lincmt_rxode2PtrSlotsAsked(void) {
-  if (lcPtrAskedN > LC_RXODE2_PTR_ASKED_MAX) {
-    Rf_error("rxode2's pointer table is read at %d slots; raise LC_RXODE2_PTR_ASKED_MAX", lcPtrAskedN);
+  if (lcPtrAskedN > LC_PTR_ASKED_MAX) {
+    Rf_error("rxode2's pointer table is read at %d slots; raise LC_PTR_ASKED_MAX", lcPtrAskedN);
   }
   SEXP ret = PROTECT(Rf_allocVector(INTSXP, lcPtrAskedN));
   for (int k = 0; k < lcPtrAskedN; ++k) INTEGER(ret)[k] = lcPtrAsked[k];
