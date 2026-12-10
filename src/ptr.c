@@ -9,6 +9,7 @@
 #include <R.h>
 #include <Rinternals.h>
 #include "lcHost.h"
+#include "../inst/include/rxode2lincmtPtrs.h"
 
 double linCmtA(rx_solve *rx, int id, double _t, int linCmt, int ncmt,
                int oral0, int which, int trans, double p1, double v1,
@@ -47,6 +48,12 @@ SEXP _rxode2lincmt_ptr(void) {
   Rf_setAttrib(ret, R_NamesSymbol, nm);
   UNPROTECT(2);
   return ret;
+}
+
+// What rxode2 may rely on from this build (RXLC_CAPABILITY in
+// rxode2lincmtPtrs.h); a build before the number existed has no such entry
+SEXP _rxode2lincmt_capability(void) {
+  return Rf_ScalarInteger(RXLC_CAPABILITY);
 }
 
 // Test hook: every exported address is non-NULL

@@ -25,7 +25,26 @@
   The list is APPEND-ONLY and its order is fixed, so a consumer built against
   an older rxode2lincmt keeps working with a newer one.  The reader only
   assigns slots the list provides; nothing is validated at load.
+
+  Capability level.  The pointer table cannot say what the kernels behind it
+  do, so a consumer that relies on a behavior an older build lacks reads
+  `rxode2lincmt::.rxode2lincmtCapability()` (RXLC_CAPABILITY below) and
+  refuses a lower number than it needs.  Do the refusing where the behavior is
+  used (rxode2 does it when a linCmt() model is solved), never on a load path.
+  A build that predates the number has no such function, and a consumer
+  treats that as level 0.  Raise it, never lower it, in the commit that adds
+  something a consumer starts to rely on, and add a row here:
+
+    level  what a consumer may rely on from this level
+      1    per-origin initial amounts: linCmtB(which1 = -11) and the
+           initial amounts read from the subject (rxode2's .rxode2ptrs()
+           slot 121)
+
+  RXLC_CAPABILITY is the level of the build a consumer compiled against, not
+  the one it loads: compare the loaded level, from the function, never this
+  define.
 */
+#define RXLC_CAPABILITY 1
 #include <Rinternals.h>
 
 #if defined(__cplusplus)
