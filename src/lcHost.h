@@ -73,6 +73,17 @@ extern lcIndIntP_t _lcIndLinCmtCarryRow;
    block (RXLC_ORIGIN_MAX of them), copied from ind->solve after u_inis(): */
 typedef double *(*lcIndDblP_t)(rx_solving_options_ind *);
 extern lcIndDblP_t _lcIndLinCmtIni;
+/* rxode2's solve-error recorder (.rxode2ptrs() element named
+   "rxode2LinCmtSolveErr"): records the first message for the main thread to
+   raise after the solve loop and marks the solve bad; any thread may call it.
+   NULL with an rxode2 that predates it. */
+typedef void (*lcSolveErr_t)(const char *msg);
+extern lcSolveErr_t _lcSolveErr;
+/* Report a failure inside a solve without raising on a worker thread: to
+   rxode2's recorder when bound (and return), else (Rf_error) on the main
+   thread, else throw std::bad_alloc (src/lcSolveErr.cpp). */
+void lcSolveErr(const char *msg);
+void lcMainThreadInit(void);
 
 /* The subject's thread slot for a pool of mx: the one rxode2 recorded at its
    setup, so no thread-local read per call; else rx_get_thread() */

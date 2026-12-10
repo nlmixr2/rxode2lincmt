@@ -130,6 +130,15 @@ static inline void linCmtDoseScan(rx_solving_options_ind *ind,
   if (unsplit != NULL) *unsplit = rm;
 }
 
+// Test hook switch: the history caches below act as if realloc() failed.
+static int linCmtAllocFail = 0;
+extern "C" SEXP _rxode2lincmt_allocFailTest(SEXP onS) {
+  linCmtAllocFail = Rf_asLogical(onS) == 1;
+  return R_NilValue;
+}
+
+// A failed growth is reported with lcSolveErr() (never raised on a worker
+// thread) and returns NULL, which every caller already treats as "no slot".
 // Per-idx cache of the infusion rate feeding a linCmt() model, keyed the same
 // way as the amounts cached via getAdvan()/Alast: written once, while the
 // index is genuinely being solved (ind->InfusionRate live and correct), and
@@ -153,8 +162,12 @@ static inline double *linCmtBRateSlot(rx_solving_options_ind *ind, int idx, int 
     if (!grow) return NULL;
     int newCap = IND(ind, linCmtRateHistCap) > 0 ? IND(ind, linCmtRateHistCap) : 64;
     while (idx >= newCap) newCap *= 2;
-    double *np = (double*) realloc(IND(ind, linCmtRateHist), (size_t)newCap * width * sizeof(double));
-    if (np == NULL) (Rf_error)("cannot allocate linCmt rate history");
+    double *np = linCmtAllocFail ? NULL :
+      (double*) realloc(IND(ind, linCmtRateHist), (size_t)newCap * width * sizeof(double));
+    if (np == NULL) {
+      lcSolveErr("cannot allocate linCmt rate history");
+      return NULL;
+    }
     memset(np + (size_t)IND(ind, linCmtRateHistCap) * width, 0,
            (size_t)(newCap - IND(ind, linCmtRateHistCap)) * width * sizeof(double));
     IND(ind, linCmtRateHist) = np;
@@ -187,8 +200,12 @@ static inline double *linCmtOriginSlot(rx_solving_options_ind *ind, int idx, int
     if (!grow) return NULL;
     int newCap = IND(ind, linCmtOriginHistCap) > 0 ? IND(ind, linCmtOriginHistCap) : 64;
     while (idx >= newCap) newCap *= 2;
-    double *np = (double*) realloc(IND(ind, linCmtOriginHist), (size_t)newCap * width * sizeof(double));
-    if (np == NULL) (Rf_error)("cannot allocate linCmt origin history");
+    double *np = linCmtAllocFail ? NULL :
+      (double*) realloc(IND(ind, linCmtOriginHist), (size_t)newCap * width * sizeof(double));
+    if (np == NULL) {
+      lcSolveErr("cannot allocate linCmt origin history");
+      return NULL;
+    }
     memset(np + (size_t)IND(ind, linCmtOriginHistCap) * width, 0,
            (size_t)(newCap - IND(ind, linCmtOriginHistCap)) * width * sizeof(double));
     IND(ind, linCmtOriginHist) = np;
