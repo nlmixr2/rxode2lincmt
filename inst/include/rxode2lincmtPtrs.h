@@ -39,6 +39,10 @@
       1    per-origin initial amounts: linCmtB(which1 = -11) and the
            initial amounts read from the subject (rxode2's .rxode2ptrs()
            slot 121)
+
+  RXLC_CAPABILITY is the level of the build a consumer compiled against, not
+  the one it loads: compare the loaded level, from the function, never this
+  define.
 */
 #define RXLC_CAPABILITY 1
 #include <Rinternals.h>

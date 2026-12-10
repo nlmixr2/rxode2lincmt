@@ -105,7 +105,7 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
 // Test hook (test-host.R): the slots the last _rxode2lincmt_iniRxode2Ptrs() asked for
 SEXP _rxode2lincmt_rxode2PtrSlotsAsked(void) {
   if (lcPtrAskedN > LC_PTR_ASKED_MAX) {
-    Rf_error("rxode2's pointer table is read at %d slots; raise LC_PTR_ASKED_MAX", lcPtrAskedN);
+    (Rf_error)("rxode2's pointer table is read at %d slots; raise LC_PTR_ASKED_MAX", lcPtrAskedN);
   }
   SEXP ret = PROTECT(Rf_allocVector(INTSXP, lcPtrAskedN));
   for (int k = 0; k < lcPtrAskedN; ++k) INTEGER(ret)[k] = lcPtrAsked[k];

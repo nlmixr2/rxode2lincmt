@@ -169,6 +169,8 @@ test_that("every slot of rxode2's pointer table that is read has the capability 
   # its row in the table there) moves with it.
   .level <- c("117" = 0L, "118" = 0L, "119" = 0L, "120" = 0L, "121" = 1L)
   expect_setequal(.asked, as.integer(names(.level)))
+  # the table is append-only, so a later slot never needs a lower level
+  expect_false(is.unsorted(.level[order(as.integer(names(.level)))]))
   # a level is 0 or one the header table defines, and none is above the exported one
   expect_true(all(.level %in% c(0L, .capabilityHeader()$levels)))
   expect_true(all(.level >= 0L & .level <= .rxode2lincmtCapability()))

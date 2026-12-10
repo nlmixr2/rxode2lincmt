@@ -17,11 +17,12 @@
   .end <- grep("*/", .after, fixed = TRUE)
   testthat::expect_gte(length(.end), 1L)
   .table <- .after[seq_len(.end[1L] - 1L)]
-  .rows <- sub(
-    "^[[:space:]]+([0-9]+)[[:space:]]{2,}.*$",
-    "\\1",
-    grep("^[[:space:]]+[0-9]+[[:space:]]{2,}[^ ]", .table, value = TRUE)
-  )
+  # a row's number ends within the "level" column; a wrapped description line
+  # that starts with a number is indented past it
+  .levelEnd <- regexpr("level", .txt[.head], fixed = TRUE) + 4L
+  .rows <- grep("^[[:space:]]+[0-9]+[[:space:]]{2,}[^ ]", .table, value = TRUE)
+  .num <- regmatches(.rows, regexpr("^[[:space:]]+[0-9]+", .rows))
+  .rows <- sub("^[[:space:]]+", "", .num[nchar(.num) <= .levelEnd])
   list(define = .def, levels = as.integer(.rows))
 }
 
@@ -39,8 +40,11 @@
   .Call(`_rxode2lincmt_rxode2PtrSlotsAsked`)
 }
 
-# The text of the C function `name` in `code`, braces matched from its first `{`
+# The text of the C function `name` in `code`, comments removed, braces matched
+# from its first `{`
 .cFunctionBody <- function(code, name) {
+  code <- gsub("(?s)/\\*.*?\\*/", "", code, perl = TRUE)
+  code <- gsub("//[^\n]*", "", code, perl = TRUE)
   .start <- regexpr(paste0("\\b", name, "\\([^)]*\\)[[:space:]]*\\{"), code)
   testthat::expect_gt(.start, 0L)
   .chars <- strsplit(substring(code, .start), "")[[1L]]
