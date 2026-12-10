@@ -9,6 +9,7 @@
 #define USE_FC_LEN_T
 #include <R.h>
 #include <Rinternals.h>
+#include <string.h>
 #include "lcHost.h"
 
 #define LC_MINUS1_(s, f, t, d) -1,
@@ -67,6 +68,7 @@ SEXP _rxode2lincmt_iniHost(SEXP p) {
 #define LC_RXODE2_PTR_OP_NUM_LIN_CARRY 119
 #define LC_RXODE2_PTR_IND_LIN_CMT_CARRY_ROW 120
 #define LC_RXODE2_PTR_IND_LIN_CMT_INI 121
+#define LC_RXODE2_PTR_SOLVE_ERR "rxode2LinCmtSolveErr"
 lcIndSolveThread_t _lcIndSolveThread = NULL;
 lcIndInt_t _lcIndNAllTimes = NULL;
 lcOpInt_t _lcOpNumLinCarry = NULL;
@@ -77,6 +79,18 @@ static DL_FUNC lcRxode2Ptr(SEXP p, int i) {
   if (TYPEOF(p) != VECSXP || Rf_length(p) <= i) return NULL;
   SEXP e = VECTOR_ELT(p, i);
   return TYPEOF(e) == EXTPTRSXP ? R_ExternalPtrAddrFn(e) : NULL;
+}
+
+// By name, not slot: the element rxode2 appended last; NULL when absent
+static DL_FUNC lcRxode2PtrNamed(SEXP p, const char *name) {
+  if (TYPEOF(p) != VECSXP) return NULL;
+  SEXP nm = Rf_getAttrib(p, R_NamesSymbol);
+  if (TYPEOF(nm) != STRSXP) return NULL;
+  int n = (int)Rf_length(p);
+  for (int i = n - 1; i >= 0; --i) {
+    if (!strcmp(CHAR(STRING_ELT(nm, i)), name)) return lcRxode2Ptr(p, i);
+  }
+  return NULL;
 }
 
 SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
@@ -90,6 +104,7 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
   _lcOpNumLinCarry = all ? nCarry : NULL;
   _lcIndLinCmtCarryRow = all ? row : NULL;
   _lcIndLinCmtIni = (lcIndDblP_t) lcRxode2Ptr(p, LC_RXODE2_PTR_IND_LIN_CMT_INI);
+  _lcSolveErr = (lcSolveErr_t) lcRxode2PtrNamed(p, LC_RXODE2_PTR_SOLVE_ERR);
   return R_NilValue;
 }
 

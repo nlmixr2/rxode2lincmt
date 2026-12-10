@@ -103,9 +103,12 @@ This package never includes rxode2's struct headers.  `rx_solve`,
   thread-slot function.  Do not call `omp_get_thread_num()` for slot
   selection: this DLL's OpenMP runtime can number threads created by rxode2
   differently.
-- `(Rf_error)` inside `linCmtB` and `Rcpp::stop` in
-  `linCmtStan::setModelType` can fire inside rxode2's OpenMP solve; this is
-  pre-existing behavior inherited from rxode2, not something to extend.
+- Never call `(Rf_error)` from code that can run inside rxode2's OpenMP
+  solve: report with `lcSolveErr()` (`src/lcSolveErr.cpp`), which hands the
+  message to rxode2's recorder (`.rxode2ptrs()` element
+  `rxode2LinCmtSolveErr`) to be raised on the main thread after the loop.
+  `Rcpp::stop` in `linCmtStan::setModelType` is pre-existing behavior
+  inherited from rxode2, not something to extend.
 
 ### Stale pointers after reloading (development)
 
