@@ -9,6 +9,9 @@
 #include <climits>
 #include <algorithm>
 #include <vector>
+#include <new>
+#include <exception>
+#include <cstdio>
 #include "lcOmp.h"
 #include "lcHost.h"
 #include "linCmt.h"
@@ -130,10 +133,12 @@ static inline void linCmtDoseScan(rx_solving_options_ind *ind,
   if (unsplit != NULL) *unsplit = rm;
 }
 
-// Test hook switch: the history caches below act as if realloc() failed.
-static int linCmtAllocFail = 0;
-extern "C" SEXP _rxode2lincmt_allocFailTest(SEXP onS) {
-  linCmtAllocFail = Rf_asLogical(onS) == 1;
+// Test hook switch: 1, the history caches below act as if realloc() failed;
+// 2, the per-subject linCmtBind allocation throws std::bad_alloc.
+static int linCmtAllocFailMode = 0;
+#define linCmtAllocFail (linCmtAllocFailMode == 1)
+extern "C" SEXP _rxode2lincmt_allocFailTest(SEXP modeS) {
+  linCmtAllocFailMode = Rf_asInteger(modeS);
   return R_NilValue;
 }
 
@@ -480,6 +485,7 @@ static inline bool linCmtSameBits(double a, double b) {
 
 static inline linCmtBind &linCmtBindGet(rx_solving_options_ind *ind) {
   if (IND(ind, linCmtBind) == NULL) {
+    if (linCmtAllocFailMode == 2) throw std::bad_alloc();
     IND(ind, linCmtBind) = (void*) new linCmtBind();
   }
   return *((linCmtBind*)(IND(ind, linCmtBind)));
@@ -2474,16 +2480,16 @@ static LINCMT_NOINLINE double linCmtAbody(linA_t &lca, rx_solve *rx,
 #undef yp
 }
 
-extern "C" double linCmtA(rx_solve *rx, int id,
-                          double _t,
-                          int linCmt, int ncmt,
-                          int oral0, int which,
-                          int trans,
-                          double p1, double v1,
-                          double p2, double p3,
-                          double p4, double p5,
-                          // Oral parameters
-                          double ka) {
+static inline double linCmtA0(rx_solve *rx, int id,
+                              double _t,
+                              int linCmt, int ncmt,
+                              int oral0, int which,
+                              int trans,
+                              double p1, double v1,
+                              double p2, double p3,
+                              double p4, double p5,
+                              // Oral parameters
+                              double ka) {
   (void)linCmt;
   rx_solving_options_ind *ind = RX_IND(rx, id);
   rx_solving_options *op = RXS(rx, op);
@@ -4351,16 +4357,16 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
                                  double p1, double v1, double p2, double p3,
                                  double p4, double p5, double ka);
 
-extern "C" double linCmtB(rx_solve *rx, int id,
-                          double _t, int linCmt,
-                          int ncmt, int oral0,
-                          int which1, int which2,
-                          int trans,
-                          double p1, double v1,
-                          double p2, double p3,
-                          double p4, double p5,
-                          // Oral parameters
-                          double ka) {
+static inline double linCmtB0(rx_solve *rx, int id,
+                              double _t, int linCmt,
+                              int ncmt, int oral0,
+                              int which1, int which2,
+                              int trans,
+                              double p1, double v1,
+                              double p2, double p3,
+                              double p4, double p5,
+                              // Oral parameters
+                              double ka) {
   (void)linCmt;
   // Per-thread linCmtB state (matching linCmtA pattern for thread safety)
   rx_solving_options_ind *ind = RX_IND(rx, id);
@@ -4414,6 +4420,65 @@ extern "C" double linCmtB(rx_solve *rx, int id,
   }
   return linCmtBbody(lcb, wsp, rx, ind, id, idx, _t, ncmt, oral0, which1, which2,
                      trans, p1, v1, p2, p3, p4, p5, ka);
+}
+
+// The entry points rxode2's C model code calls.  Nothing thrown inside
+// (std::bad_alloc from new, a std::vector or an Eigen allocation, or
+// Rcpp::stop) may leave through that C code or rxode2's OpenMP region: it is
+// reported with lcSolveErr() and the call returns NA.
+static void linCmtCatchMsg(char *buf, size_t n) {
+  try {
+    throw;
+  } catch (const std::bad_alloc &) {
+    snprintf(buf, n, "%s", "not enough memory in linCmt()");
+  } catch (const std::exception &e) {
+    snprintf(buf, n, "%s", e.what());
+  } catch (...) {
+    snprintf(buf, n, "%s", "linCmt() stopped with an unknown C++ exception");
+  }
+}
+
+extern "C" double linCmtB(rx_solve *rx, int id,
+                          double _t, int linCmt,
+                          int ncmt, int oral0,
+                          int which1, int which2,
+                          int trans,
+                          double p1, double v1,
+                          double p2, double p3,
+                          double p4, double p5,
+                          // Oral parameters
+                          double ka) {
+  char msg[256];
+  try {
+    return linCmtB0(rx, id, _t, linCmt, ncmt, oral0, which1, which2, trans,
+                    p1, v1, p2, p3, p4, p5, ka);
+  } catch (...) {
+    linCmtCatchMsg(msg, sizeof(msg));
+  }
+  // outside the handler: without rxode2's recorder this raises or throws
+  lcSolveErr(msg);
+  return NA_REAL;
+}
+
+extern "C" double linCmtA(rx_solve *rx, int id,
+                          double _t,
+                          int linCmt, int ncmt,
+                          int oral0, int which,
+                          int trans,
+                          double p1, double v1,
+                          double p2, double p3,
+                          double p4, double p5,
+                          // Oral parameters
+                          double ka) {
+  char msg[256];
+  try {
+    return linCmtA0(rx, id, _t, linCmt, ncmt, oral0, which, trans,
+                    p1, v1, p2, p3, p4, p5, ka);
+  } catch (...) {
+    linCmtCatchMsg(msg, sizeof(msg));
+  }
+  lcSolveErr(msg);
+  return NA_REAL;
 }
 
 // Second-order reads (see linCmtBhessStep).

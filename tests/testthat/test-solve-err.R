@@ -85,3 +85,28 @@ test_that("a failed linCmt history allocation is recorded, not raised (#48)", {
   # the solve pass itself does not read the cache
   expect_equal(.bad$val, .ok$val)
 })
+
+test_that("a C++ exception inside linCmtB() is recorded and the call returns NA (#48)", {
+  .seHook <- function(on) .Call(`_rxode2lincmt_solveErrHook`, on)
+  .seAllocFail <- function(mode) .Call(`_rxode2lincmt_allocFailTest`, mode)
+  on.exit({
+    .seAllocFail(0L)
+    .seHook(FALSE)
+  })
+  .ev <- data.frame(
+    time = c(0, 1, 2, 4, 8),
+    cmt = c(0L, -1L, -1L, -1L, -1L),
+    amt = c(100, 0, 0, 0, 0),
+    rate = 0
+  )
+  .p <- .hsPar(1L, 0L)
+  .ok <- .hsRun(.ev, .p, 1L, 0L, useB = TRUE)
+  .seHook(TRUE)
+  .seAllocFail(2L)
+  .bad <- .hsRun(.ev, .p, 1L, 0L, useB = TRUE)
+  .seAllocFail(0L)
+  expect_identical(.seHook(FALSE), "not enough memory in linCmt()")
+  expect_true(all(is.na(.bad$val)))
+  # the next solve is unaffected
+  expect_equal(.hsRun(.ev, .p, 1L, 0L, useB = TRUE)$val, .ok$val)
+})

@@ -107,8 +107,10 @@ This package never includes rxode2's struct headers.  `rx_solve`,
   solve: report with `lcSolveErr()` (`src/lcSolveErr.cpp`), which hands the
   message to rxode2's recorder (`.rxode2ptrs()` element
   `rxode2LinCmtSolveErr`) to be raised on the main thread after the loop.
-  `Rcpp::stop` in `linCmtStan::setModelType` is pre-existing behavior
-  inherited from rxode2, not something to extend.
+  `linCmtA()`/`linCmtB()` catch every C++ exception (`std::bad_alloc`,
+  `Rcpp::stop` in `linCmtStan::setModelType`) and report it the same way,
+  returning NA; keep new entry points rxode2 calls inside the loop wrapped
+  likewise.
 
 ### Stale pointers after reloading (development)
 
