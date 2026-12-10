@@ -12,9 +12,9 @@
 
 ## New features
 
-- `.rxode2lincmtCapability()` returns a capability level (2), the number
+- `.rxode2lincmtCapability()` returns a capability level (1), the number
   `RXLC_CAPABILITY` in `rxode2lincmtPtrs.h`, that rises whenever rxode2 starts to
-  rely on something an older build lacks.  Level 2 is the per-origin initial
+  rely on something an older build lacks.  Level 1 is the per-origin initial
   amounts below.  rxode2 records it when it links to this package and stops a
   `linCmt()` solve on a lower level, naming the version to install; before, an
   older build was linked without a word and returned wrong values, because R

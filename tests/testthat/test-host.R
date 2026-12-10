@@ -175,7 +175,7 @@ test_that("every slot of rxode2's pointer table that is read has the capability 
   # build at that level, so a reader that older builds lack gets the next level
   # and .rxode2lincmtCapability() (RXLC_CAPABILITY in rxode2lincmtPtrs.h, with
   # its row in the table there) moves with it.
-  .level <- c("117" = 0L, "118" = 0L, "119" = 0L, "120" = 0L, "121" = 2L)
+  .level <- c("117" = 0L, "118" = 0L, "119" = 0L, "120" = 0L, "121" = 1L)
   expect_identical(sort(.asked), sort(as.integer(names(.level))))
   expect_lte(max(.level), .rxode2lincmtCapability())
 })

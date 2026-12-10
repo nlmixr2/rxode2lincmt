@@ -36,11 +36,11 @@
   something a consumer starts to rely on, and add a row here:
 
     level  what a consumer may rely on from this level
-      2    per-origin initial amounts: linCmtB(which1 = -11) and the
+      1    per-origin initial amounts: linCmtB(which1 = -11) and the
            initial amounts read from the subject (rxode2's .rxode2ptrs()
            slot 121)
 */
-#define RXLC_CAPABILITY 2
+#define RXLC_CAPABILITY 1
 #include <Rinternals.h>
 
 #if defined(__cplusplus)
