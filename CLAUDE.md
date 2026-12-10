@@ -72,6 +72,17 @@ rxode2 calls both from `.linkAll()` in its `.onLoad()`, host table first.
 > load path: rxode2 (and every package that imports it) loads through them,
 > and one failing check takes all of them down at CRAN.  Assert invariants in
 > tests instead.
+>
+> **Capability level.**  What a table slot does cannot be read from the table,
+> so `.rxode2lincmtCapability()` (`RXLC_CAPABILITY` in
+> `inst/include/rxode2lincmtPtrs.h`) says what this build offers rxode2.  It
+> is a number to read, not a check: rxode2 records it when it links and stops a
+> `linCmt()` solve (never the load) on a level below what it needs, because an
+> older build gives wrong values rather than an error.  Raise it, never lower
+> it, in the commit that adds something rxode2 starts to rely on, add the
+> level's row to the table in the header (`tests/testthat/test-ptr.R` fails
+> without it), and bump the package version so rxode2's DESCRIPTION bound can
+> name it.  A build that predates the function reads as level 0.
 
 ### Struct access through the offset table
 

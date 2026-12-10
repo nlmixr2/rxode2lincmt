@@ -13,6 +13,25 @@
   .Call(`_rxode2lincmt_ptr`)
 }
 
+#' What this build offers rxode2
+#'
+#' An integer that rises whenever rxode2 starts to rely on something an older
+#' rxode2lincmt lacks (the per-origin initial amounts, for instance); see
+#' `inst/include/rxode2lincmtPtrs.h` for what each level adds.  rxode2 records
+#' it when it links to this package and refuses to solve a `linCmt()` model
+#' with a lower level than it needs, naming the rxode2lincmt version to install.
+#' A build that predates the number has no such function, which rxode2 reads as
+#' level 0.
+#'
+#' @return a single integer
+#' @export
+#' @keywords internal
+#' @examples
+#' .rxode2lincmtCapability()
+.rxode2lincmtCapability <- function() {
+  .Call(`_rxode2lincmt_capability`)
+}
+
 #' Register the host table from rxode2
 #'
 #' rxode2 calls this from its `.onLoad()` with the struct offsets and host

@@ -13,6 +13,7 @@
 // src/ptr.c
 SEXP _rxode2lincmt_ptr(void);
 SEXP _rxode2lincmt_ptrNonNull(void);
+SEXP _rxode2lincmt_capability(void);
 // src/host.c
 SEXP _rxode2lincmt_iniHost(SEXP);
 SEXP _rxode2lincmt_hostInfo(void);
@@ -56,6 +57,7 @@ SEXP _rxode2lincmt_linCmtEtaCarrySim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, S
 static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_ptr", (DL_FUNC) &_rxode2lincmt_ptr, 0},
   {"_rxode2lincmt_ptrNonNull", (DL_FUNC) &_rxode2lincmt_ptrNonNull, 0},
+  {"_rxode2lincmt_capability", (DL_FUNC) &_rxode2lincmt_capability, 0},
   {"_rxode2lincmt_iniHost", (DL_FUNC) &_rxode2lincmt_iniHost, 1},
   {"_rxode2lincmt_hostInfo", (DL_FUNC) &_rxode2lincmt_hostInfo, 0},
   {"_rxode2lincmt_iniRxode2Ptrs", (DL_FUNC) &_rxode2lincmt_iniRxode2Ptrs, 1},
