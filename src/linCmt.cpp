@@ -3804,10 +3804,15 @@ static inline void linCmtBsetupSs(stan::math::linCmtStan &lc, rx_solving_options
 
 // idx is genuinely being solved right now (not a re-query of an already
 // solved index, e.g. the output pass) -- ind->InfusionRate is live, so cache
-// it for linCmtBdoseTime() (which1 = -3) to read back on a later re-query.
+// it for linCmtBdoseTime() (which1 = -3) and the eta-space carry to read back
+// on a later re-query.  The model's calc_lhs pass at a row (_rxFlag 11) runs
+// after the row's event was applied, with solvedIdx still the previous row's:
+// its rate is the one after an infusion's stop, not the interval's, so it
+// does not overwrite the solve's.
 static inline void linCmtBcacheRate(rx_solving_options_ind *ind, rx_solving_options *op,
                                     int idx, const double *r) {
-  if (OPT(op, numLin) > 0 && (IND(ind, doSS) || IND(ind, solvedIdx) < idx)) {
+  if (OPT(op, numLin) > 0 && (IND(ind, doSS) ||
+                              (IND(ind, solvedIdx) < idx && IND(ind, _rxFlag) != 11))) {
     double *rslot = linCmtBRateSlot(ind, idx, OPT(op, numLin), 1);
     if (rslot != NULL) std::copy(r, r + OPT(op, numLin), rslot);
   }
