@@ -1471,6 +1471,9 @@ static inline bool linCmtBlagWhich2Ok(int which1, int which2, int m, int n) {
   return which2 == -3 || (which2 >= 0 && which2 < m);
 }
 
+// the dose-time read and its second-order companions
+static inline bool linCmtBisLagRead(int which1) { return which1 == -3 || (which1 <= -12 && which1 >= -14); }
+
 typedef stan::math::dualN<RX_LINCMT_DUAL_MAX> linCmtLagJet;
 
 // d(dA/dt)/d(theta) of the carried state at once: the amounts carry the Jacobian J as their
@@ -2750,7 +2753,7 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // pure reads (above) do not.  Drop the last-row value memo either way --
   // correctness over a lost short-circuit.
   wsp.memoIdx = -1;
-  if (which1 == -3 || which1 == -12 || which1 == -13 || which1 == -14) {
+  if (linCmtBisLagRead(which1)) {
     // idx already solved -> a re-query (e.g. the output pass) where
     // ind->InfusionRate has since been cleared/moved on; use the cached rate.
     const double *rate = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) ?
