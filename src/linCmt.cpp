@@ -2819,13 +2819,17 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 // linCmt() doses use origin redistribution (modeled F/lag/rate/dur) or
 // replace/multiply records.
 
-// Doses whose input the second-order carries do not follow: a modeled lag,
-// rate or duration (they move or reshape the input in time), replace and
-// multiply records, and (ss != NULL) steady state.  A modeled bioavailability
-// is not among them: it scales a dose amount, which carries no dependence on
-// the PK parameters (the eta-space carry adds its own eta dependence as a
-// jump).  rxode2 sets linCmtOriginMask for any modeled input, F included, so
-// that mask is not the test.
+// Doses whose input the second-order carries do not follow: replace and
+// multiply records and (ss != NULL) steady state.  A modeled lag, rate or
+// duration is not among them: the carries differentiate over the linCmt()
+// parameters (p1 .. ka), the dose's own time, rate and duration are the
+// values rxode2 solved with (the shifted dose time, the infusion's rate and
+// stop), so the carry follows exactly those doses.  The derivative with
+// respect to the lag, rate or duration itself is not a carried column (the
+// dose-time reads -3/-9 give the first order).  A modeled bioavailability is
+// not among them either: it scales a dose amount, which carries no dependence
+// on the PK parameters (the eta-space carry adds its own eta dependence as a
+// jump).
 static inline int linCmtSecondOrderUnsupported(rx_solving_options_ind *ind,
                                                rx_solving_options *op,
                                                int ssCounts) {
@@ -2835,11 +2839,14 @@ static inline int linCmtSecondOrderUnsupported(rx_solving_options_ind *ind,
   // itself (linCmtBetaSentinel); an added steady state (ss = 2) it does not.
   if (rm && !ssCounts) return 1;
   if (ssCounts && ssInf) return 1;
+  if (!ssCounts) return 0;
+  // The eta-space carry moves the dose with the eta (its lag and rate jump
+  // channels are the estimator's), so it still refuses a modeled input timing.
   if (OPT(op, linCmtLagMask) != 0) return 1;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     int wh, cmt, wh100, whI, wh0;
     getWh(getEvid(ind, IND(ind, idose)[i]), &wh, &cmt, &wh100, &whI, &wh0);
-    if (ssCounts && (wh0 == EVID0_SS2 || wh0 == EVID0_SS20)) return 1;
+    if (wh0 == EVID0_SS2 || wh0 == EVID0_SS20) return 1;
     if (whI == EVIDF_MODEL_DUR_ON || whI == EVIDF_MODEL_DUR_OFF ||
         whI == EVIDF_MODEL_RATE_ON || whI == EVIDF_MODEL_RATE_OFF) {
       return 1;
