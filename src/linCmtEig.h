@@ -196,7 +196,7 @@ namespace lck {
     eigStep<NC>(s, t, rd + rc, cur);
     cur[0] += sh;
   }
-  template <class T> inline void eigDose(const EigSys<T>& s, double amt, int cmt, T *cur) {
+  template <class T> LCK_FORCE_INLINE void eigDose(const EigSys<T>& s, double amt, int cmt, T *cur) {
     if (amt == 0.0) return;
     if (s.oral && cmt == 0) cur[0] += amt;
     else for (int j = 0; j < s.nc; ++j) cur[1 + j] += s.r[j] * amt;
@@ -293,7 +293,7 @@ namespace lck {
   }
 
   template <class T, class C> struct EigRecBar { C dose, lag, start, stop, rc, rd, ssStop; };
-  template <int NC, class T, class C> inline void eigDot(C& r, const C *u, const T *coef) {
+  template <int NC, class T, class C> LCK_FORCE_INLINE void eigDot(C& r, const C *u, const T *coef) {
     for (int j = 0; j < NC; ++j) { if (j == 0) cmul(r, u[0], coef[0]); else cmadd(r, u[j], coef[j]); }
   }
 
