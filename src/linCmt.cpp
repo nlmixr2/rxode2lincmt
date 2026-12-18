@@ -12,6 +12,7 @@
 #include "lcOmp.h"
 #include "lcHost.h"
 #include "linCmt.h"
+#include "linCmtTape.h"
 #include "linCmtSensType.h"
 
 #ifdef RXODE2_NO_STAN_TBB_OBSERVER
@@ -328,6 +329,9 @@ typedef struct linCmtBind_s {
   int hessUnsupported = -1;
   int hessLast = -1; // record of the last second-order step taken
   int rateIdx = -1; // record whose interval's rate linCmtBcacheRate() cached last
+  // adjoint tape (linCmtAdjTape): off by default, so a normal solve pays one branch per row
+  int tapeOn = 0;
+  std::vector<lck::TapeRow> tape;
   // Set by linCmtFreeInd(): the subject is being released, not reset.
   int finalFree = 0;
   // The parameters of the last second-order step: the quadratic carry
@@ -2956,6 +2960,28 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   return true;
 }
 
+// One tape row of the solve: the amounts on entry, the interval, the rates and the steady-state kind.
+static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
+                                  double _t, const double *a, const double *r, int n, int oral0) {
+  lck::TapeRow w;
+  const bool oral = oral0 != 0;
+  (void)op;
+  w.idx = idx;
+  w.rec.dt = IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior));
+  w.rec.rd = oral ? r[0] : 0.0;
+  w.rec.rc = oral ? r[1] : r[0];
+  w.rec.ss = 0; w.rec.tau = 0.0; w.rec.tinf = 0.0; w.rec.amt = 0.0; w.rec.cmt = 0;
+  if (IND(ind, linSS) == linCmtSsInf8) {
+    w.rec.ss = 3;
+  } else if (IND(ind, linSS) == linCmtSsInf) {
+    w.rec.ss = 2; w.rec.tau = IND(ind, linSStau); w.rec.tinf = IND(ind, linSSvar);
+  } else if (IND(ind, linSS) == linCmtSsBolus) {
+    w.rec.ss = 1; w.rec.tau = IND(ind, linSStau); w.rec.amt = IND(ind, linSSvar); w.rec.cmt = IND(ind, linSSbolusCmt);
+  }
+  for (int i = 0; i < lck::TAPE_N; ++i) w.before[i] = i < n ? a[i] : 0.0;
+  if (!wsp.tape.empty() && wsp.tape.back().idx == idx) wsp.tape.back() = w; else wsp.tape.push_back(w);
+}
+
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
 // the Jacobian.  ind->tprior is the prior solved time, ind->tout the time
@@ -2975,6 +3001,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     return;
   }
   lcBump(linCmtValCompN);
+  if (wsp.tapeOn) linCmtTapePush(wsp, ind, op, idx, _t, a, r, ncmt + oral0, oral0);
   lcb.lc.setDt(IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior)));
   if (IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
     // the parameters this record is advanced with (the eta-space carry
@@ -3659,4 +3686,17 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
   default:
     return NA_REAL;
   }
+}
+
+// The subject's adjoint tape: on = 1 starts a fresh one, 0 frees it.  linCmtAdjTapeRows gives the rows.
+extern "C" void linCmtAdjTape(rx_solving_options_ind *ind, int on) {
+  linCmtBind &wsp = linCmtBindGet(ind);
+  wsp.tape.clear();
+  if (!on) std::vector<lck::TapeRow>().swap(wsp.tape);
+  wsp.tapeOn = on;
+}
+extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n) {
+  linCmtBind &wsp = linCmtBindGet(ind);
+  *n = (int)wsp.tape.size();
+  return wsp.tape.data();
 }

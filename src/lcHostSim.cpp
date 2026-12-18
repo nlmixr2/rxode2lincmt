@@ -10,6 +10,9 @@
 #include <cstring>
 #include "lcHost.h"
 #include "linCmtSensType.h"
+#include "linCmtTape.h"
+extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, int trans, const double *th, int nth,
+                                 double *rep);
 
 using namespace Rcpp;
 
@@ -24,6 +27,8 @@ extern "C" void ensureLinCmtA(int nCores);
 extern "C" void ensureLinCmtB(int nCores);
 extern "C" void linCmtFreeInd(rx_solving_options_ind *ind);
 extern "C" void linCmtBindFree(rx_solving_options_ind *ind);
+extern "C" void linCmtAdjTape(rx_solving_options_ind *ind, int on);
+extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n);
 
 // One struct per host prefix, with exactly the listed fields
 #define LCSIM_FLD_(s, f, t, d) LCSIM_##s(f, t, d)
@@ -348,6 +353,32 @@ struct lcSim {
     }
   }
 
+  // the tape rows (idx, dt, rd, rc, ss, tau, tinf, amt, cmt, amounts before) and the replay of each row through
+  // the kernel's own step (dose of the ss kind, then the interval): to compare with the solve's amounts
+  List replayTape() {
+    int nt = 0;
+    const lck::TapeRow *tr = (const lck::TapeRow*)linCmtAdjTapeRows((rx_solving_options_ind*)&ind, &nt);
+    NumericMatrix rows(nt, 9), bef(nt, m), rep(nt, m), aft(nt, m);
+    std::vector<double> th(7 * (size_t)n), rp((size_t)nt * m);
+    for (int i = 0; i < n; i++) {
+      for (int l = 0; l < 2 * ncmt; l++) th[7 * (size_t)i + l] = theta(i, l);
+      th[7 * (size_t)i + 2 * ncmt] = theta(i, 6);
+    }
+    linCmtTapeReplay(tr, nt, ncmt, oral0, trans, th.data(), n, rp.data());
+    for (int k = 0; k < nt; k++) {
+      const lck::Rec &r = tr[k].rec;
+      const int i = tr[k].idx;
+      const double v[9] = {(double)i, r.dt, r.rd, r.rc, (double)r.ss, r.tau, r.tinf, r.amt, (double)r.cmt};
+      for (int j = 0; j < 9; j++) rows(k, j) = v[j];
+      for (int j = 0; j < m; j++) {
+        bef(k, j) = tr[k].before[j];
+        rep(k, j) = rp[(size_t)k * m + j];
+        aft(k, j) = solve[(size_t)i * neq + j];
+      }
+    }
+    return List::create(_["rows"] = rows, _["before"] = bef, _["replay"] = rep, _["after"] = aft);
+  }
+
   void state(NumericMatrix &out) const {
     for (int i = 0; i < n; i++) {
       for (int j = 0; j < neq; j++) out(i, j) = solve[(size_t)i*neq + j];
@@ -444,7 +475,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                    IntegerVector ss, NumericVector ssTau, NumericVector ssVar,
                    IntegerVector ssCmt, int lagMask, int originMask, int hPar,
                    double hStep, int forwardMax, NumericVector inits,
-                   NumericVector opInits, bool hostIni) {
+                   NumericVector opInits, bool hostIni, bool tape = false) {
   int n = t.size();
   int m = ncmt + oral0;
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
@@ -480,12 +511,15 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
     sim.h = hKeep;
     sim.freeInd();
   }
+  if (tape) linCmtAdjTape((rx_solving_options_ind*)&sim.ind, 1);
   sim.solvePass(val);
   sim.outputPass(calls, callVal, lhs, callOut);
   sim.state(state);
+  List tp = tape ? sim.replayTape() : List();
+  if (tape) linCmtAdjTape((rx_solving_options_ind*)&sim.ind, 0);
   sim.unbind();
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
-                      _["calls"] = callOut);
+                      _["calls"] = callOut, _["tape"] = tp);
 }
 
 // linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's default stride (no -39)
