@@ -7,12 +7,13 @@ namespace lck {
   // ss: 0 none, 1 bolus at steady state (amt into cmt every tau), 2 infusion at steady state (tinf, tau), 3 infinite
   struct Rec { double dt, rd, rc; int ss; double tau, tinf, amt; int cmt; };
   constexpr int TAPE_N = 4;  // most amounts: depot, central, two peripherals
-  // `before` are the amounts the row was advanced from (the dose that rxode2 added is in them), idx the record
-  // (observation) index.  A steady-state row that is solved again keeps its latest entry.
+  // `before` are the amounts the row was advanced from (the dose that rxode2 added is in them), `after` the amounts
+  // the interval ended with (before the next dose), idx the record (observation) index.
+  // A steady-state row that is solved again keeps its latest entry.
   struct TapeRow {
     Rec rec;
     int idx;
-    double before[TAPE_N];
+    double before[TAPE_N], after[TAPE_N];
   };
 }
 #endif

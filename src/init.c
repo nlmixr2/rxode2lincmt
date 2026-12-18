@@ -50,7 +50,7 @@ SEXP _rxode2lincmt_linCmtBThreadsSeen(SEXP);
 SEXP _rxode2lincmt_linCmtValueCacheCheck(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_linCmtHostSim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
                                   SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
-                                  SEXP, SEXP, SEXP, SEXP, SEXP);
+                                  SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_linCmtEtaCarrySim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 
 static const R_CallMethodDef callMethods[] = {
@@ -81,15 +81,21 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_linCmtBSensTypesSeen", (DL_FUNC) &_rxode2lincmt_linCmtBSensTypesSeen, 1},
   {"_rxode2lincmt_linCmtBThreadsSeen", (DL_FUNC) &_rxode2lincmt_linCmtBThreadsSeen, 1},
   {"_rxode2lincmt_linCmtValueCacheCheck", (DL_FUNC) &_rxode2lincmt_linCmtValueCacheCheck, 7},
-  {"_rxode2lincmt_linCmtHostSim", (DL_FUNC) &_rxode2lincmt_linCmtHostSim, 28},
+  {"_rxode2lincmt_linCmtHostSim", (DL_FUNC) &_rxode2lincmt_linCmtHostSim, 29},
   {"_rxode2lincmt_linCmtEtaCarrySim", (DL_FUNC) &_rxode2lincmt_linCmtEtaCarrySim, 9},
   {NULL, NULL, 0}
 };
 
 extern void linCmtSetHessThread(int on);
+extern void linCmtAdjTape(void *ind, int on);
+extern const void *linCmtAdjTapeRows(void *ind, int *n);
+extern int linCmtAdjSweep(void *ind, void *args);
 
 void R_init_rxode2lincmt(DllInfo *info) {
   R_registerRoutines(info, NULL, callMethods, NULL, NULL);
   R_RegisterCCallable("rxode2lincmt", "linCmtSetHessThread", (DL_FUNC) &linCmtSetHessThread);
+  R_RegisterCCallable("rxode2lincmt", "linCmtAdjTape", (DL_FUNC) &linCmtAdjTape);
+  R_RegisterCCallable("rxode2lincmt", "linCmtAdjTapeRows", (DL_FUNC) &linCmtAdjTapeRows);
+  R_RegisterCCallable("rxode2lincmt", "linCmtAdjSweep", (DL_FUNC) &linCmtAdjSweep);
   R_useDynamicSymbols(info, FALSE);
 }
