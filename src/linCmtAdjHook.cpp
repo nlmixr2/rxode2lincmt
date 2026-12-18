@@ -2,7 +2,6 @@
 #ifndef NDEBUG
 #define NDEBUG // just in case
 #endif
-#pragma GCC optimize("tree-vectorize")
 #define USE_FC_LEN_T
 #define STRICT_R_HEADERS
 #define _(String) (String)

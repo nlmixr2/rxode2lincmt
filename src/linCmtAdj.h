@@ -147,7 +147,7 @@ namespace lck {
   }
 
   // Q lanes (a width, the unused lanes stay zero): tangent micro constants as jet<Q, 1>, costate Co<Q> (Q = 0: plain
-  // doubles, the first-order sweep; adjSweep uses Q = 2 and 4 only)
+  // doubles, the first-order sweep; adjSweep uses Q = 0, 2 and 4)
   template <int Q> void adjSweepQ(const AdjIn& in, const Micro<AdjJet2>& m2, AdjOut& out) {
     using J = typename std::conditional<(Q > 0), stan::math::jet<(Q > 0 ? Q : 1), 1>, double>::type;
     using C = typename std::conditional<(Q > 0), Co<(Q > 0 ? Q : 1)>, double>::type;
@@ -178,7 +178,8 @@ namespace lck {
         }
         sub.seed = sd.data();
       }
-      if (sub.nLane <= 2) adjSweepQ<2>(sub, m2, out);  // one lane kernel for 0-2 lanes, one for 3-4
+      if (sub.nLane == 0) adjSweepQ<0>(sub, m2, out);  // plain doubles: the first-order sweep
+      else if (sub.nLane <= 2) adjSweepQ<2>(sub, m2, out);  // one lane kernel for 1-2 lanes, one for 3-4
       else adjSweepQ<ADJ_CHUNK>(sub, m2, out);
     }
   }
