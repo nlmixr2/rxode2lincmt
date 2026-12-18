@@ -1533,8 +1533,7 @@ static bool linCmtSeqTailJac(linB_t &lcb, linCmtBind &wsp, int phiCtl,
     for (int k = 0; k < npars; k++) v += J(c, k)*thetaD[k];
     ypv[c] = v;
   }
-  int nd = lc.numDiff_;
-  if (nd == 0) nd = 127;
+  int nd = lc.effDiff();
   int si = 0;
   bool first = true;
   const int ablate = linCmtAblateMode();
