@@ -54,16 +54,16 @@ namespace lck {
   };
   template <int Q> struct AdjMap<Co<Q> > {
     template <class J> static void add(const Co<Q>& bar, const J& m, const AdjIn& in, int n, double *p) {
-      const double w0 = in.again ? 0.0 : bar.v[0];
+      const double w0 = in.again ? 0.0 : bar.v0;
       for (int l = 0; l < n; ++l) {
         p[l] += w0 * m.g_[l];
-        for (int e = 0; e < in.nLane; ++e) p[l] += bar.t[e] * m.g_[l] + bar.v[e + 1] * m.h_[J::at(l, in.lane[e])];
+        for (int e = 0; e < in.nLane; ++e) p[l] += bar.t[e] * m.g_[l] + bar.v[e] * m.h_[J::at(l, in.lane[e])];
       }
     }
   };
   inline double adjCombine(double b, bool) { return b; }
   template <int Q> inline double adjCombine(const Co<Q>& b, bool again) {
-    double r = again ? 0.0 : b.v[0];
+    double r = again ? 0.0 : b.v0;
     for (int e = 0; e < Q; ++e) r += b.t[e];
     return r;
   }
@@ -112,8 +112,8 @@ namespace lck {
   }
 
   template <class C> void adjSetSeed(C& c, const double *x, int q) {
-    c.v[0] = x[0];
-    for (int e = 0; e < q; ++e) { c.v[e + 1] = x[1 + e]; c.t[e] = 0.0; }
+    c.v0 = x[0];
+    for (int e = 0; e < q; ++e) { c.v[e] = x[1 + e]; c.t[e] = 0.0; }
   }
   inline void adjSetSeed(double& c, const double *x, int) { c = x[0]; }
 
@@ -147,7 +147,7 @@ namespace lck {
   }
 
   // Q lanes (a width, the unused lanes stay zero): tangent micro constants as jet<Q, 1>, costate Co<Q> (Q = 0: plain
-  // doubles, the first-order sweep)
+  // doubles, the first-order sweep; adjSweep uses Q = 2 and 4 only)
   template <int Q> void adjSweepQ(const AdjIn& in, const Micro<AdjJet2>& m2, AdjOut& out) {
     using J = typename std::conditional<(Q > 0), stan::math::jet<(Q > 0 ? Q : 1), 1>, double>::type;
     using C = typename std::conditional<(Q > 0), Co<(Q > 0 ? Q : 1)>, double>::type;
@@ -158,18 +158,17 @@ namespace lck {
     eigForward(es, ch, *in.rec, w);
     for (int s = 0; s < in.nSet; ++s) adjOneSet<J, C>(in, m2, es, ch, w, s, in.nLane, out);
   }
-  inline void adjSweep(const AdjIn& in, AdjOut& out) {
+  __attribute__((noinline)) void adjSweep(const AdjIn& in, AdjOut& out) {
     const int N = 2 * in.ncmt + in.oral;
     out.pbar.assign((size_t)in.nSet * N, 0.0);
     out.rbar.assign((size_t)in.nSet * in.rec->size() * 7, 0.0);
     const Micro<AdjJet2> m2 = adjSlotMicro(in);
-    if (in.nLane == 0) return adjSweepQ<0>(in, m2, out);
-    // lanes are independent: sweeps of ADJ_CHUNK lanes, each with the seeds of its own lanes
+    // lanes are independent: sweeps of ADJ_CHUNK lanes, each with the seeds of its own lanes (no lanes: one sweep)
     const size_t ne = in.nSet * in.rec->size() * (in.ncmt + in.oral), W = 1 + in.nLane;
     std::vector<double> sd(ne * (1 + ADJ_CHUNK));
-    for (int c0 = 0; c0 < in.nLane; c0 += ADJ_CHUNK) {
+    for (int c0 = 0; c0 < in.nLane || c0 == 0; c0 += ADJ_CHUNK) {
       AdjIn sub = in;
-      sub.nLane = std::min(ADJ_CHUNK, in.nLane - c0);
+      sub.nLane = std::min(ADJ_CHUNK, in.nLane - c0);  // 0 for a model without lanes
       sub.again = c0 > 0;
       for (int e = 0; e < sub.nLane; ++e) sub.lane[e] = in.lane[c0 + e];
       if (in.nLane > ADJ_CHUNK) {
@@ -179,7 +178,8 @@ namespace lck {
         }
         sub.seed = sd.data();
       }
-      adjSweepQ<ADJ_CHUNK>(sub, m2, out);
+      if (sub.nLane <= 2) adjSweepQ<2>(sub, m2, out);  // one lane kernel for 0-2 lanes, one for 3-4
+      else adjSweepQ<ADJ_CHUNK>(sub, m2, out);
     }
   }
 
