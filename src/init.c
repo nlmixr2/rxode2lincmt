@@ -27,7 +27,6 @@ SEXP _rxode2lincmt_solComp3(SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_macros2micros(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_calcDerived(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 // src/RcppExports.cpp (linCmt.cpp)
-SEXP _rxode2lincmt_linCmtDeltaMemo(SEXP);
 SEXP _rxode2lincmt_linCmtSeqStats(SEXP);
 SEXP _rxode2lincmt_linCmtModelDouble(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
                                      SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
@@ -67,7 +66,6 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},
   {"_rxode2lincmt_macros2micros", (DL_FUNC) &_rxode2lincmt_macros2micros, 8},
   {"_rxode2lincmt_calcDerived", (DL_FUNC) &_rxode2lincmt_calcDerived, 6},
-  {"_rxode2lincmt_linCmtDeltaMemo", (DL_FUNC) &_rxode2lincmt_linCmtDeltaMemo, 1},
   {"_rxode2lincmt_linCmtSeqStats", (DL_FUNC) &_rxode2lincmt_linCmtSeqStats, 1},
   {"_rxode2lincmt_linCmtModelDouble", (DL_FUNC) &_rxode2lincmt_linCmtModelDouble, 22},
   {"_rxode2lincmt_linCmtModelHess", (DL_FUNC) &_rxode2lincmt_linCmtModelHess, 21},

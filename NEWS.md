@@ -2,6 +2,16 @@
 
 ## Performance
 
+- One templated modal-form kernel with divided differences now solves every
+  `linCmt()` model (1, 2 and 3 compartments, oral and IV, infusions, steady
+  states, time-varying parameters).  It replaces the closed-form families, the
+  steady-state routes, the generic matrix-exponential routes and the window,
+  tail, phi and delta-memo machinery.  The gradient pass of a two-compartment
+  model is about 3.7 times cheaper than before and the value pass about 1.4
+  times; values agree with an 80-digit reference to 5.6e-16.  The pointer list
+  carries `RXLC_LAYOUT_VERSION` (1); rxode2 stops with an error at load when it
+  was built for a different layout, so install matching rxode2 and rxode2lincmt.
+
 - The second-order (Hessian) and eta-space nested passes build the carried
   amounts in closed form.  Each pass differentiates along one inner and one
   outer direction, so the carry `A + J d + 1/2 d' H d` reduces to
