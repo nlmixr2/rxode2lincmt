@@ -5,8 +5,13 @@
 #define USE_FC_LEN_T
 #define STRICT_R_HEADERS
 #define _(String) (String)
+#include <R.h>
+#include <Rinternals.h>
 #include "linCmtAdj.h"
 #include "linCmtTape.h"
+#include "linCmtExt.h"
+
+LCK_SHARED_J72(extern template);
 
 namespace {
   struct HookIn {
@@ -95,7 +100,7 @@ extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, i
   (void)nth;
   for (int k = 0; k < nt; ++k) {
     lck::Disp<double> dp;
-    lck::makeDisp(dp, lck::adjMicro<double>(ncmt, oral, trans, th + 7 * (size_t)tr[k].idx));
+    lck::makeDisp(dp, lck::adjMicroD(ncmt, oral, trans, th + 7 * (size_t)tr[k].idx));
     double y[lck::MS], z[lck::MS];
     for (int j = 0; j < m; ++j) y[j] = tr[k].before[j];
     lck::recStart(dp, tr[k].rec, y);
