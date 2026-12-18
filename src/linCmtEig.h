@@ -441,20 +441,24 @@ namespace lck {
       for (int c = 0; c < NC; ++c) cmadd(sw.u[j], sy[1 + c], s.V[c][j]);
     cadd(sw.ud, sy[0]);
   }
-  template <int NC, class T, class C> void eigReverseN(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R,
-                                                       const std::vector<T>& w, const std::vector<C>& sy,
-                                                       EigBars<C>& b, std::vector<EigRecBar<T, C> > *rb) {
+  // seedFn(k, sy): fills the S seeds of record k; barFn(k, bar, lagOn, startOn): takes the bars of record k as soon as
+  // it is done (bar.lag only holds a value when lagOn, bar.start when startOn; every other bar is zero-based)
+  template <int NC, class T, class C, class SeedFn, class BarFn>
+  void eigReverseN(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R, const std::vector<T>& w,
+                   SeedFn&& seedFn, EigBars<C>& b, BarFn&& barFn) {
     constexpr int S = NC + 1;
     EigSweep<NC, T, C> sw(s, ch);
-    C Ab[3][3];
-    if (rb) rb->assign(R.size(), EigRecBar<T, C>{});  // value-initialised: all zero
+    C Ab[3][3], sy[S];
+    EigRecBar<T, C> bar;
     for (size_t k = R.size(); k-- > 0;) {
       const Rec& rc = R[k];
-      eigSeed<NC>(s, &sy[k * S], sw);
-      EigRecBar<T, C> *bk = rb ? &(*rb)[k] : nullptr;
-      sw.interval(rc.dt, rc.rd, rc.rc, &w[k * S], bk);
-      if (bk) eigStartBars<NC>(s, rc, &w[k * S], sw.u, sw.ud, *bk);
-      if (rc.ss != 0) eigSsAdj<NC>(rc, &w[k * S], sw, bk);
+      seedFn(k, sy);
+      eigSeed<NC>(s, sy, sw);
+      czero(bar.rc); czero(bar.rd); czero(bar.stop); czero(bar.ssStop);
+      sw.interval(rc.dt, rc.rd, rc.rc, &w[k * S], &bar);
+      eigStartBars<NC>(s, rc, &w[k * S], sw.u, sw.ud, bar);
+      if (rc.ss != 0) eigSsAdj<NC>(rc, &w[k * S], sw, &bar);
+      barFn(k, bar, rc.ss != 0 || rc.amt != 0.0, rc.rd != 0.0 || rc.rc != 0.0);
     }
     eigMapBars<NC>(s, sw.M, Ab);
     b.ka = sw.bka;
@@ -463,12 +467,12 @@ namespace lck {
     if (NC > 1) { csub(b.k12, Ab[1][0], Ab[0][0]); csub(b.k21, Ab[0][1], Ab[1][1]); }
     if (NC > 2) { csub(b.k13, Ab[2][0], Ab[0][0]); csub(b.k31, Ab[0][2], Ab[2][2]); }
   }
-  template <class T, class C> void eigReverse(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R,
-                                              const std::vector<T>& w, const std::vector<C>& sy, EigBars<C>& b,
-                                              std::vector<EigRecBar<T, C> > *rb = nullptr) {
-    if (s.nc == 1) eigReverseN<1>(s, ch, R, w, sy, b, rb);
-    else if (s.nc == 2) eigReverseN<2>(s, ch, R, w, sy, b, rb);
-    else eigReverseN<3>(s, ch, R, w, sy, b, rb);
+  template <class T, class C, class SeedFn, class BarFn>
+  void eigReverse(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R, const std::vector<T>& w,
+                  SeedFn&& seedFn, EigBars<C>& b, BarFn&& barFn) {
+    if (s.nc == 1) eigReverseN<1>(s, ch, R, w, seedFn, b, barFn);
+    else if (s.nc == 2) eigReverseN<2>(s, ch, R, w, seedFn, b, barFn);
+    else eigReverseN<3>(s, ch, R, w, seedFn, b, barFn);
   }
 
 }  // namespace lck
