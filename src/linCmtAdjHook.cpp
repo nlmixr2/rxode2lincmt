@@ -7,9 +7,13 @@
 #define _(String) (String)
 #include <R.h>
 #include <Rinternals.h>
+#include <algorithm>
+#include <cmath>
 #include "linCmtAdj.h"
 #include "linCmtTape.h"
 #include "linCmtExt.h"
+#include "linCmtAdjApi.h"
+#include "linCmtRec.h"
 
 LCK_SHARED_J72(extern template);
 
@@ -107,4 +111,91 @@ extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, i
     lck::propagate(dp, y, tr[k].rec.rd, tr[k].rec.rc, tr[k].rec.dt, z);
     for (int j = 0; j < m; ++j) rep[(size_t)k * m + j] = z[j];
   }
+}
+
+namespace {
+  // the dose that enters each interval: the amounts on entry minus the amounts the previous row ended with (a row
+  // with a steady-state start keeps the dose of its own record); false for a dose into more than one compartment
+  bool tapeRecs(const lck::TapeRow *tr, int nt, int m, std::vector<lck::Rec>& rec) {
+    for (int k = 0; k < nt; ++k) {
+      rec[k] = tr[k].rec;
+      if (rec[k].ss != 0) continue;
+      int nz = 0;
+      for (int j = 0; j < m; ++j) {
+        const double p = k > 0 ? tr[k - 1].after[j] : 0.0, d = tr[k].before[j] - p;
+        if (d == 0.0 || std::fabs(d) <= 1e-9 * std::max(std::fabs(tr[k].before[j]), std::fabs(p))) continue;
+        rec[k].amt = d;
+        rec[k].cmt = j;
+        ++nz;
+      }
+      if (nz > 1) return false;
+    }
+    return true;
+  }
+  bool modelOk(const linCmtAdjArgs *a) {
+    return a->ncmt >= 1 && a->ncmt <= 3 && (a->oral == 0 || a->oral == 1) && a->th && a->pbar;
+  }
+  bool lanesOk(const linCmtAdjArgs *a) {
+    return a->nLane >= 0 && a->nLane <= lck::ADJ_MAXQ && (a->nLane == 0 || a->lane);
+  }
+  bool seedsOk(const linCmtAdjArgs *a) { return a->nObs >= 0 && (a->nObs == 0 || (a->obsRow && a->seed)); }
+  bool argsOk(const linCmtAdjArgs *a, int nt) {
+    return nt > 0 && a->nSet >= 1 && modelOk(a) && lanesOk(a) && seedsOk(a);
+  }
+  // the observation seeds onto the tape rows (zero elsewhere); the observation records map to their tape row
+  bool denseSeed(const linCmtAdjArgs *a, const lck::TapeRow *tr, int nt, std::vector<double>& d) {
+    const size_t blk = (size_t)(a->ncmt + a->oral) * (1 + a->nLane);
+    d.assign((size_t)a->nSet * nt * blk, 0.0);
+    std::vector<int> row;  // record index -> tape row (-1: not on the tape)
+    for (int k = 0; k < nt; ++k) {
+      if (tr[k].idx < 0) return false;
+      if ((int)row.size() <= tr[k].idx) row.resize(tr[k].idx + 1, -1);
+      row[tr[k].idx] = k;
+    }
+    for (int o = 0; o < a->nObs; ++o) {
+      const int i = a->obsRow[o];
+      if (i < 0) return false;
+      const int k = i < (int)row.size() ? row[i] : -1;
+      if (k < 0) continue;
+      for (int s = 0; s < a->nSet; ++s) {
+        const double *x = a->seed + ((size_t)s * a->nObs + o) * blk;
+        double *y = &d[((size_t)s * nt + k) * blk];
+        for (size_t j = 0; j < blk; ++j) y[j] += x[j];
+      }
+    }
+    return true;
+  }
+}  // namespace
+
+// the sweep of linCmtAdjSweep on tape rows (linCmt.cpp hands over the subject's tape)
+extern "C" int linCmtAdjSweepRows(const void *rows, int nt, linCmtAdjArgs *a) {
+  a->why = 1;
+  a->nTape = nt;
+  if (!argsOk(a, nt)) return 0;
+  lck::AdjIn in;
+  in.ncmt = a->ncmt;
+  in.oral = a->oral;
+  in.trans = a->trans;
+  const int N = 2 * a->ncmt + a->oral;
+  for (int l = 0; l < N; ++l) in.th[l] = a->th[l];
+  in.nLane = a->nLane;
+  for (int e = 0; e < a->nLane; ++e) in.lane[e] = a->lane[e];
+  in.nSet = a->nSet;
+  std::vector<lck::Rec> rec(nt);
+  if (!tapeRecs((const lck::TapeRow*)rows, nt, a->ncmt + a->oral, rec)) {
+    a->why = 2;
+    return 0;
+  }
+  std::vector<double> seed;
+  if (!denseSeed(a, (const lck::TapeRow*)rows, nt, seed)) return 0;
+  in.rec = &rec;
+  in.seed = seed.data();
+  lck::AdjOut out;
+  lck::adjSweep(in, out);
+  std::copy(out.pbar.begin(), out.pbar.end(), a->pbar);
+  if (a->rbar) std::copy(out.rbar.begin(), out.rbar.end(), a->rbar);
+  if (a->tapeIdx)
+    for (int k = 0; k < nt; ++k) a->tapeIdx[k] = ((const lck::TapeRow*)rows)[k].idx;
+  a->why = 0;
+  return 1;
 }

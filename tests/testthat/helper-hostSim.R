@@ -33,7 +33,8 @@
   inits = numeric(0),
   opInits = numeric(0),
   hostIni = TRUE,
-  tape = FALSE
+  tape = FALSE,
+  adj = list()
 ) {
   .n <- nrow(ev)
   if (is.null(ss)) {
@@ -67,7 +68,8 @@
     as.double(inits),
     as.double(opInits),
     hostIni,
-    tape
+    tape,
+    adj
   )
 }
 

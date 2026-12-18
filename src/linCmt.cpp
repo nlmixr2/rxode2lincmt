@@ -13,6 +13,7 @@
 #include "lcHost.h"
 #include "linCmt.h"
 #include "linCmtTape.h"
+#include "linCmtAdjApi.h"
 #include "linCmtSensType.h"
 #include "linCmtExt.h"
 
@@ -3007,7 +3008,15 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
     w.rec.ss = 1; w.rec.tau = IND(ind, linSStau); w.rec.amt = IND(ind, linSSvar); w.rec.cmt = IND(ind, linSSbolusCmt);
   }
   for (int i = 0; i < lck::TAPE_N; ++i) w.before[i] = i < n ? a[i] : 0.0;
+  for (int i = 0; i < lck::TAPE_N; ++i) w.after[i] = 0.0;
   if (!wsp.tape.empty() && wsp.tape.back().idx == idx) wsp.tape.back() = w; else wsp.tape.push_back(w);
+}
+
+// The amounts the row's interval ended with (the kernel's output buffer), for the row just pushed.
+static inline void linCmtTapeAfter(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int n) {
+  if (wsp.tape.empty() || wsp.tape.back().idx != idx) return;
+  const double *s = IND(ind, linCmtSave);
+  for (int i = 0; i < n && s != NULL; ++i) wsp.tape.back().after[i] = s[i];
 }
 
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
@@ -3218,6 +3227,7 @@ static double linCmtBrow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   double *r = linCmtBrowState(lcb, rx, ind, op, id, idx, theta, thetaSens, a);
 
   linCmtBsolveRow(lcb, wsp, rx, ind, op, id, idx, _t, a, r, ncmt, oral0, trans, theta, thetaSens);
+  if (wsp.tapeOn) linCmtTapeAfter(wsp, ind, idx, ncmt + oral0);
   if (OPT(op, linCmtOriginMask) != 0 && IND(ind, _rxFlag) != 11) {
     linCmtBoriginRow(lcb, ind, op, idx, a, r, thetaSens, ncmt, oral0, trans);
   }
@@ -3727,4 +3737,16 @@ extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n) {
   linCmtBind &wsp = linCmtBindGet(ind);
   *n = (int)wsp.tape.size();
   return wsp.tape.data();
+}
+
+// The costate sweep of the subject's tape (linCmtAdjApi.h): 1 ok, 0 with args->why set.
+extern "C" int linCmtAdjSweepRows(const void *rows, int nt, linCmtAdjArgs *a);
+extern "C" int linCmtAdjSweep(rx_solving_options_ind *ind, linCmtAdjArgs *a) {
+  int n = 0;
+  const void *rows = linCmtAdjTapeRows(ind, &n);
+  if (n == 0) {
+    a->why = 3;
+    return 0;
+  }
+  return linCmtAdjSweepRows(rows, n, a);
 }
