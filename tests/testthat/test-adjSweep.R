@@ -24,16 +24,22 @@
 }
 .asSs <- function(kind, n) {
   ss <- data.frame(type = rep(0L, n), tau = 0, var = 0, cmt = 0L)
-  if (kind == "bolus") ss[1, ] <- list(3L, 24, 500, 0L)
-  if (kind == "inf") ss[1, ] <- list(2L, 24, 5, 0L)
-  if (kind == "inf8") ss[1, ] <- list(1L, 24, 5, 0L)
+  if (kind == "bolus") {
+    ss[1, ] <- list(3L, 24, 500, 0L)
+  }
+  if (kind == "inf") {
+    ss[1, ] <- list(2L, 24, 5, 0L)
+  }
+  if (kind == "inf8") {
+    ss[1, ] <- list(1L, 24, 5, 0L)
+  }
   ss
 }
 .asSeed <- function(ev, nA, Q, nSet) {
   obs <- which(ev$cmt < 0)
   a <- array(0, c(1 + Q, nA, length(obs), nSet))
   for (s in seq_len(nSet)) {
-    a[,, , s] <- outer(
+    a[,,, s] <- outer(
       outer(seq_len(1 + Q), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 2 * s)),
       0.5 + sin(seq_along(obs)),
       "*"
@@ -46,7 +52,9 @@
   R <- tp$rows[, 2:9, drop = FALSE]
   nA <- m$ncmt + m$oral
   for (k in seq_len(nrow(R))) {
-    if (R[k, 4] != 0) next
+    if (R[k, 4] != 0) {
+      next
+    }
     d <- tp$before[k, ] - (if (k > 1) tp$replay[k - 1, ] else numeric(nA))
     j <- which.max(abs(d))
     if (abs(d[j]) > 1e-9 * max(abs(tp$before[k, j]), 1e-300)) R[k, 7:8] <- c(d[j], j - 1)
@@ -55,7 +63,13 @@
 }
 .asRun <- function(m, ev, ss, th, lane, nSet, seed) {
   nt <- nrow(ev)
-  adj <- list(th = th, lane = as.integer(lane), nSet = as.integer(nSet), obsRow = as.integer(which(ev$cmt < 0) - 1L), seed = as.double(seed))
+  adj <- list(
+    th = th,
+    lane = as.integer(lane),
+    nSet = as.integer(nSet),
+    obsRow = as.integer(which(ev$cmt < 0) - 1L),
+    seed = as.double(seed)
+  )
   .hsRun(ev, m$p, m$ncmt, m$oral, useB = TRUE, ss = ss, tape = TRUE, adj = adj)
 }
 .asValue <- function(m, ev, ss, w0) {
@@ -72,8 +86,12 @@ test_that("the entry equals the forward lanes on mixed dosing (bolus, infusion, 
     for (kind in c("none", "bolus", "inf", "inf8")) {
       ss <- .asSs(kind, nrow(ev))
       ev1 <- ev
-      if (kind == "inf8") ev1$rate[1] <- 20
-      if (kind == "inf") ev1$rate[1] <- 100
+      if (kind == "inf8") {
+        ev1$rate[1] <- 20
+      }
+      if (kind == "inf") {
+        ev1$rate[1] <- 100
+      }
       th <- .asSlots(m)
       N <- length(th)
       for (lane in list(integer(0), c(0L, 1L), unique(c(0L, 1L, N - 1L)))) {
@@ -109,7 +127,9 @@ test_that("the entry's slot bars equal central differences of the solved amounts
     for (kind in c("none", "bolus", "inf")) {
       ss <- .asSs(kind, nrow(ev))
       ev1 <- ev
-      if (kind == "inf") ev1$rate[1] <- 100
+      if (kind == "inf") {
+        ev1$rate[1] <- 100
+      }
       seed <- .asSeed(ev1, nA, 0L, 1L)
       r <- .asRun(m, ev1, ss, th, integer(0), 1L, seed)
       w0 <- matrix(seed, nA)
@@ -186,7 +206,7 @@ test_that("the entry's F, lag, rate and duration bars equal central differences 
       expect_identical(r$adj$why, 0L)
       w0 <- t(matrix(seed, nA))
       rb <- r$adj$rbar
-      rows <- r$tape$rows  # idx dt rd rc ss tau tinf amt cmt
+      rows <- r$tape$rows # idx dt rd rc ss tau tinf amt cmt
       info <- paste(nm, cmt)
       # bolus: F (amount scales) and lag (the record moves later)
       for (i in which(ev$cmt >= 0 & ev$rate == 0)) {
@@ -219,9 +239,19 @@ test_that("the entry's F, lag, rate and duration bars equal central differences 
         e$time[idx] <- e$time[idx] + h
         e
       }
-      expect_equal(unname(sBar), .asFd(m, ss, w0, function(h) shift(iS, h)), tolerance = 1e-7, info = paste(info, "start"))
+      expect_equal(
+        unname(sBar),
+        .asFd(m, ss, w0, function(h) shift(iS, h)),
+        tolerance = 1e-7,
+        info = paste(info, "start")
+      )
       # dur with the rate fixed: the stop moves
-      expect_equal(unname(eBar), .asFd(m, ss, w0, function(h) shift(iE, h)), tolerance = 1e-7, info = paste(info, "stop"))
+      expect_equal(
+        unname(eBar),
+        .asFd(m, ss, w0, function(h) shift(iE, h)),
+        tolerance = 1e-7,
+        info = paste(info, "stop")
+      )
       # lag of the infusion: start and stop move together
       fLag <- .asFd(m, ss, w0, function(h) shift(c(iS, iE), h))
       expect_equal(unname(sBar + eBar), fLag, tolerance = 1e-7, info = paste(info, "lag inf"))
