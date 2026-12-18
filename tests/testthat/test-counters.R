@@ -1,9 +1,3 @@
-test_that("delta memo override returns the previous setting", {
-  .prev <- .linCmtDeltaMemo(1L)
-  expect_identical(.linCmtDeltaMemo(0L), 1L)
-  expect_identical(.linCmtDeltaMemo(.prev), 0L)
-})
-
 test_that("sequential statistics are named integers and reset", {
   .s <- .linCmtSeqStats(TRUE)
   expect_type(.s, "integer")

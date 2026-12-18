@@ -9,9 +9,10 @@
   if (!identical(length(x), length(y))) {
     return(Inf)
   }
-  .d <- abs(x - y)
-  .sc <- pmax(abs(x), abs(y))
-  max(ifelse(.sc > 0, .d / .sc, .d))
+  # scaled by the largest entry: an entry that is exactly zero in one pass can
+  # carry round-off (1e-17) in the other
+  .sc <- max(abs(x), abs(y))
+  max(abs(x - y)) / (if (.sc > 0) .sc else 1)
 }
 
 test_that("linCmtModelDouble serves sensType 32 and agrees with 3 to round-off", {
@@ -48,7 +49,8 @@ test_that("linCmtModelDouble serves sensType 32 and agrees with 3 to round-off",
     }
     .a <- .call1(3L)
     .b <- .call1(32L)
-    expect_identical(as.numeric(.a$val), as.numeric(.b$val))
+    # FMA contraction (arm64) may differ in the last bit between the two paths
+    expect_equal(as.numeric(.a$val), as.numeric(.b$val), tolerance = 1e-14)
     expect_lt(.relMax(.a$J, .b$J), 1e-10)
     expect_lt(.relMax(.a$Jg, .b$Jg), 1e-10)
   }

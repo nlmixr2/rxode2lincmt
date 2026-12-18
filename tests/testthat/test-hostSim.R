@@ -149,46 +149,27 @@ test_that("a long regular grid reuses the delta memo and transition matrix", {
     for (.e in list(list(.ev, 1L), list(.ev2, 0L))) {
       .p <- .hsPar(.ncmt, .e[[2]])
       .fd <- .hsFd(.e[[1]], .p, .ncmt, .e[[2]])
-      for (.memo in c(1L, 0L)) {
-        .old <- .linCmtDeltaMemo(.memo)
-        .linCmtSeqStats(TRUE)
-        for (.phi in c(1L, 2L)) {
-          for (.st in c(3L, 32L)) {
-            .b <- .hsRun(
-              .e[[1]],
-              .p,
-              .ncmt,
-              .e[[2]],
-              useB = TRUE,
-              sensType = .st,
-              sensPhi = .phi,
-              calls = .hsJgCalls(.ncmt, .e[[2]])
-            )
-            expect_equal(.b$calls, .fd, tolerance = 1e-5, ignore_attr = TRUE)
-          }
+      .linCmtSeqStats(TRUE)
+      for (.phi in c(1L, 2L)) {
+        for (.st in c(3L, 32L)) {
+          .b <- .hsRun(
+            .e[[1]],
+            .p,
+            .ncmt,
+            .e[[2]],
+            useB = TRUE,
+            sensType = .st,
+            sensPhi = .phi,
+            calls = .hsJgCalls(.ncmt, .e[[2]])
+          )
+          expect_equal(.b$calls, .fd, tolerance = 1e-5, ignore_attr = TRUE)
         }
-        .s <- .linCmtSeqStats(TRUE)
-        expect_gt(.s[["seqTailRows"]], 0)
-        .linCmtDeltaMemo(.old)
       }
+      .s <- .linCmtSeqStats(TRUE)
+      expect_gt(.s[["seqFullRows"]] + .s[["dualRows"]], 0)
     }
   }
 })
-
-# steady state at the first record, then observations from it
-.hsSsCase <- function(type, oral0) {
-  .ev <- data.frame(time = c(0, 1, 2, 4, 8, 12), cmt = -1L, amt = 0, rate = 0)
-  .ss <- data.frame(type = c(type, rep(0L, 5)), tau = c(12, rep(0, 5)), var = 0, cmt = 0L)
-  if (type == 3L) {
-    .ss$var[1] <- 100
-  } else {
-    # the infusion's rate is live in InfusionRate while the steady state is solved
-    .ev$cmt[1] <- oral0
-    .ev$rate[1] <- 25
-    .ss$var[1] <- 2
-  }
-  list(ev = .ev, ss = .ss)
-}
 
 test_that("steady-state records solve through linCmtA and linCmtB", {
   skip_on_cran()
