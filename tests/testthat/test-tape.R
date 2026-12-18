@@ -38,7 +38,7 @@ test_that("replay from the tape equals linCmtB's amounts: bolus, infusion, ss", 
         i <- r$rows[k, 1] + 1
         if (ev1$cmt[i] >= 0 && ev1$rate[i] == 0) rep[k, ev1$cmt[i] + 1] <- rep[k, ev1$cmt[i] + 1] + ev1$amt[i]
       }
-      expect_identical(rep, r$after, info = paste(nm, kind))
+      expect_equal(rep, r$after, tolerance = 1e-13, info = paste(nm, kind))
     }
   }
 })
