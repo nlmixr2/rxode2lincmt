@@ -447,7 +447,7 @@ namespace lck {
     constexpr int S = NC + 1;
     EigSweep<NC, T, C> sw(s, ch);
     C Ab[3][3];
-    if (rb) { rb->resize(R.size()); for (auto& x : *rb) { C z; czero(z); x = EigRecBar<T, C>{z, z, z, z, z, z, z}; } }
+    if (rb) rb->assign(R.size(), EigRecBar<T, C>{});  // value-initialised: all zero
     for (size_t k = R.size(); k-- > 0;) {
       const Rec& rc = R[k];
       eigSeed<NC>(s, &sy[k * S], sw);

@@ -165,7 +165,8 @@ namespace lck {
     const Micro<AdjJet2> m2 = adjSlotMicro(in);
     // lanes are independent: sweeps of ADJ_CHUNK lanes, each with the seeds of its own lanes (no lanes: one sweep)
     const size_t ne = in.nSet * in.rec->size() * (in.ncmt + in.oral), W = 1 + in.nLane;
-    std::vector<double> sd(ne * (1 + ADJ_CHUNK));
+    std::vector<double> sd;
+    if (in.nLane > ADJ_CHUNK) sd.resize(ne * (1 + ADJ_CHUNK));
     for (int c0 = 0; c0 < in.nLane || c0 == 0; c0 += ADJ_CHUNK) {
       AdjIn sub = in;
       sub.nLane = std::min(ADJ_CHUNK, in.nLane - c0);  // 0 for a model without lanes
