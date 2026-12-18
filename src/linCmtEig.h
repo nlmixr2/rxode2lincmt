@@ -83,6 +83,21 @@ namespace lck {
   };
   template <class C> struct EigBars { C ka, k10, k12, k21, k13, k31; };
 
+  // Right and left eigenvector of the three-compartment disposition for the rate lam (K v = lam v, l K = lam l), scale
+  // free, as cross products of two rows (columns) of K - lam: the form (1, k12 / a, k13 / b) divides by a = k21 - lam
+  // and b = k31 - lam, which both vanish for k21 == k31 (and lose all digits near it)
+  template <class T> void eigVec3(const Micro<T>& mc, const T& lam, T *v, T *l) {
+    const T a = mc.k21 - lam, b = mc.k31 - lam, c = mc.k10 + mc.k12 + mc.k13 - lam;
+    const T v2[3] = {mc.k31 * a, mc.k31 * mc.k12, c * a - mc.k21 * mc.k12};  // r1 x r2
+    const T v3[3] = {-mc.k21 * b, mc.k31 * mc.k13 - c * b, -mc.k21 * mc.k13};  // r1 x r3
+    const T l2[3] = {mc.k13 * a, mc.k13 * mc.k21, c * a - mc.k12 * mc.k21};  // col1 x col2
+    const T l3[3] = {mc.k12 * b, c * b - mc.k13 * mc.k31, mc.k12 * mc.k31};  // col1 x col3, sign flipped
+    const auto n2 = [](const T *x) { return val(x[0]) * val(x[0]) + val(x[1]) * val(x[1]) + val(x[2]) * val(x[2]); };
+    const T *pv = n2(v2) >= n2(v3) ? v2 : v3;
+    const T *pl = n2(l2) >= n2(l3) ? l2 : l3;
+    for (int i = 0; i < 3; ++i) { v[i] = pv[i]; l[i] = pl[i]; }
+  }
+
   template <class T> void makeEig(const Micro<T>& mc, EigSys<T>& s) {
     T lam[3];
     s.nc = disposition(mc, lam);
@@ -92,20 +107,17 @@ namespace lck {
     for (int j = 0; j < s.nc; ++j) {
       s.mu[j] = -lam[j];
       T v[3], l[3];
-      v[0] = 1.0;
-      l[0] = 1.0;
       T nrm = 1.0;
-      if (s.nc > 1) {
-        const T a = mc.k21 - lam[j];
-        const T b = s.nc > 2 ? T(mc.k31 - lam[j]) : T(0.0);
-        if (s.nc > 2 && val(a) == 0.0 && val(b) == 0.0) {  // exact k21 == k31 eigenvector (0, k13, -k12)
-          v[0] = 0.0; v[1] = mc.k13; v[2] = -mc.k12;
-          l[0] = 0.0; l[1] = mc.k13; l[2] = -mc.k12;
-          nrm = mc.k12 * mc.k12 + mc.k13 * mc.k13;
-        } else {
+      if (s.nc > 2) {
+        eigVec3(mc, lam[j], v, l);
+        nrm = v[0] * l[0] + v[1] * l[1] + v[2] * l[2];
+      } else {
+        v[0] = 1.0;
+        l[0] = 1.0;
+        if (s.nc > 1) {
+          const T a = mc.k21 - lam[j];
           v[1] = mc.k12 / a; l[1] = mc.k21 / a;
           nrm = nrm + v[1] * l[1];
-          if (s.nc > 2) { v[2] = mc.k13 / b; l[2] = mc.k31 / b; nrm = nrm + v[2] * l[2]; }
         }
       }
       for (int i = 0; i < s.nc; ++i) { s.V[i][j] = v[i]; s.L[j][i] = l[i] / nrm; }
