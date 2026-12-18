@@ -1,0 +1,18 @@
+#ifndef __LINCMTTAPE_H__
+#define __LINCMTTAPE_H__
+// One record of a sequence of the kernel (dose or steady state, then one step) and the per-subject tape of the rows
+// linCmtB solved, owned by the subject's linCmtBind: the adjoint (linCmtAdj.h) sweeps it backwards.  No dependency
+// on the kernel or Stan, so the host simulator can read it.
+namespace lck {
+  // ss: 0 none, 1 bolus at steady state (amt into cmt every tau), 2 infusion at steady state (tinf, tau), 3 infinite
+  struct Rec { double dt, rd, rc; int ss; double tau, tinf, amt; int cmt; };
+  constexpr int TAPE_N = 4;  // most amounts: depot, central, two peripherals
+  // `before` are the amounts the row was advanced from (the dose that rxode2 added is in them), idx the record
+  // (observation) index.  A steady-state row that is solved again keeps its latest entry.
+  struct TapeRow {
+    Rec rec;
+    int idx;
+    double before[TAPE_N];
+  };
+}
+#endif
