@@ -52,8 +52,8 @@
 #'   pass results of `calls`, one row per record)
 #' @keywords internal
 #' @export
-.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni) {
-    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni)
+.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, tape = FALSE) {
+    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, tape)
 }
 
 #' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)

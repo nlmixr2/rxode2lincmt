@@ -25,6 +25,7 @@ SEXP _rxode2lincmt_hostFieldNames(void);
 SEXP _rxode2lincmt_solComp2(SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_solComp3(SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_macros2micros(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+SEXP _rxode2lincmt_lcAdjEig(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_calcDerived(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 // src/RcppExports.cpp (linCmt.cpp)
 SEXP _rxode2lincmt_linCmtSeqStats(SEXP);
@@ -49,7 +50,7 @@ SEXP _rxode2lincmt_linCmtBThreadsSeen(SEXP);
 SEXP _rxode2lincmt_linCmtValueCacheCheck(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_linCmtHostSim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
                                   SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
-                                  SEXP, SEXP, SEXP, SEXP);
+                                  SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_linCmtEtaCarrySim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 
 static const R_CallMethodDef callMethods[] = {
@@ -65,6 +66,7 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_solComp2", (DL_FUNC) &_rxode2lincmt_solComp2, 3},
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},
   {"_rxode2lincmt_macros2micros", (DL_FUNC) &_rxode2lincmt_macros2micros, 8},
+  {"_rxode2lincmt_lcAdjEig", (DL_FUNC) &_rxode2lincmt_lcAdjEig, 8},
   {"_rxode2lincmt_calcDerived", (DL_FUNC) &_rxode2lincmt_calcDerived, 6},
   {"_rxode2lincmt_linCmtSeqStats", (DL_FUNC) &_rxode2lincmt_linCmtSeqStats, 1},
   {"_rxode2lincmt_linCmtModelDouble", (DL_FUNC) &_rxode2lincmt_linCmtModelDouble, 22},
@@ -79,7 +81,7 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_linCmtBSensTypesSeen", (DL_FUNC) &_rxode2lincmt_linCmtBSensTypesSeen, 1},
   {"_rxode2lincmt_linCmtBThreadsSeen", (DL_FUNC) &_rxode2lincmt_linCmtBThreadsSeen, 1},
   {"_rxode2lincmt_linCmtValueCacheCheck", (DL_FUNC) &_rxode2lincmt_linCmtValueCacheCheck, 7},
-  {"_rxode2lincmt_linCmtHostSim", (DL_FUNC) &_rxode2lincmt_linCmtHostSim, 27},
+  {"_rxode2lincmt_linCmtHostSim", (DL_FUNC) &_rxode2lincmt_linCmtHostSim, 28},
   {"_rxode2lincmt_linCmtEtaCarrySim", (DL_FUNC) &_rxode2lincmt_linCmtEtaCarrySim, 9},
   {NULL, NULL, 0}
 };
