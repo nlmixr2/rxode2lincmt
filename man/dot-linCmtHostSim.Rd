@@ -31,7 +31,9 @@
   forwardMax,
   inits,
   opInits,
-  hostIni
+  hostIni,
+  tape,
+  adj
 )
 }
 \arguments{
@@ -96,6 +98,8 @@ rxode2's \code{u_inis()} leaves in \code{ind->solve} and copies to
 \item{hostIni}{\code{FALSE} to leave rxode2's \code{ind->linCmtIni} accessor
 (\code{.rxode2ptrs()} slot 121) unbound, as with an rxode2 that does not
 send it}
+
+\item{adj}{list (th, lane, nSet, obsRow, seed) for the costate sweep entry on the tape, or empty}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass
