@@ -2045,6 +2045,9 @@ namespace stan {
       //' any dosing regimen (bolus, infusion or steady state).  It holds only
       //' while every dose feeding the system carries that same L.
       //'
+      //' Templated on the scalar: a jet (see linCmtJet.h) carries d(dA/dt)/d(theta) when the
+      //' amounts and the micro constants are jets.
+      //'
       //' @param A Current amounts.
       //' @param g Micro-constant matrix from `macros2micros()`.
       //' @param ka Absorption rate (ignored when not oral).
@@ -2052,10 +2055,11 @@ namespace stan {
       //' @param out Filled with dA/dt; resized by the caller.
       //'
       //' @return nothing, updates `out` instead
-      void dAdt(const Eigen::Matrix<double, Eigen::Dynamic, 1>& A,
-                const Eigen::Matrix<double, Eigen::Dynamic, 2>& g,
-                double ka, const double *rate,
-                Eigen::Matrix<double, Eigen::Dynamic, 1>& out) const {
+      template <typename T>
+      void dAdt(const Eigen::Matrix<T, Eigen::Dynamic, 1>& A,
+                const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+                const T& ka, const double *rate,
+                Eigen::Matrix<T, Eigen::Dynamic, 1>& out) const {
         const int c = oral0_;  // central compartment index
         out.setZero();
         if (oral0_) {

@@ -163,3 +163,18 @@
     numeric(nrow(ev))
   )
 }
+
+# steady state at the first record, then observations from it
+.hsSsCase <- function(type, oral0) {
+  .ev <- data.frame(time = c(0, 1, 2, 4, 8, 12), cmt = -1L, amt = 0, rate = 0)
+  .ss <- data.frame(type = c(type, rep(0L, 5)), tau = c(12, rep(0, 5)), var = 0, cmt = 0L)
+  if (type == 3L) {
+    .ss$var[1] <- 100
+  } else {
+    # the infusion's rate is live in InfusionRate while the steady state is solved
+    .ev$cmt[1] <- oral0
+    .ev$rate[1] <- 25
+    .ss$var[1] <- 2
+  }
+  list(ev = .ev, ss = .ss)
+}
