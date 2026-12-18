@@ -98,9 +98,10 @@ namespace lck {
     }
   }
 
-  template <class C> void adjSetSeed(C& c, const double *x, int q) {
+  // every field is written (lanes past q get zero), so the seed needs no zero fill first
+  template <int Q> void adjSetSeed(Co<Q>& c, const double *x, int q) {
     c.v0 = x[0];
-    for (int e = 0; e < q; ++e) { c.v[e] = x[1 + e]; c.t[e] = 0.0; }
+    for (int e = 0; e < Q; ++e) { c.v[e] = e < q ? x[1 + e] : 0.0; c.t[e] = 0.0; }
   }
   inline void adjSetSeed(double& c, const double *x, int) { c = x[0]; }
 
@@ -109,28 +110,25 @@ namespace lck {
                                              AdjOut& out) {
     const std::vector<Rec>& R = *in.rec;
     const int nA = in.ncmt + in.oral, nc = in.ncmt, S = nc + 1, nr = (int)R.size(), W = 1 + Qn;
-    std::vector<C> sy((size_t)nr * S);
-    for (int k = 0; k < nr; ++k) {
-      for (int i = 0; i < S; ++i) czero(sy[(size_t)k * S + i]);
-      for (int a = 0; a < nA; ++a) {  // external amount a -> sweep slot (depot 0, compartments 1..)
-        const int slot = in.oral ? a : a + 1;
-        adjSetSeed(sy[(size_t)k * S + slot], in.seed + (((size_t)set * nr + k) * nA + a) * W, Qn);
-      }
-    }
+    const bool a = in.again;
+    auto seedFn = [&](size_t k, C *sy) {
+      if (!in.oral) czero(sy[0]);  // the seeded slots are written whole
+      for (int j = 0; j < nA; ++j)  // external amount j -> sweep slot (depot 0, compartments 1..)
+        adjSetSeed(sy[in.oral ? j : j + 1], in.seed + (((size_t)set * nr + k) * nA + j) * W, Qn);
+    };
+    auto barFn = [&](size_t k, const EigRecBar<T, C>& x, bool lagOn, bool startOn) {
+      double *r = &out.rbar[((size_t)set * nr + k) * 7];
+      r[0] += adjCombine(x.dose, a);
+      if (lagOn) r[1] += adjCombine(x.lag, a);
+      if (startOn) r[2] += adjCombine(x.start, a);
+      r[3] += adjCombine(x.stop, a); r[4] += adjCombine(x.rc, a); r[5] += adjCombine(x.rd, a);
+      r[6] += adjCombine(x.ssStop, a);
+    };
     EigBars<C> b;
-    std::vector<EigRecBar<T, C> > rb;
-    eigReverse(es, ch, R, w, sy, b, &rb);
+    eigReverse(es, ch, R, w, seedFn, b, barFn);
     const int N = 2 * in.ncmt + in.oral;
     double *pb = &out.pbar[(size_t)set * N];
     adjSlots<C>(in, m2, b, N, pb);
-    for (int k = 0; k < nr; ++k) {
-      double *r = &out.rbar[((size_t)set * nr + k) * 7];
-      const EigRecBar<T, C>& x = rb[k];
-      const bool a = in.again;
-      r[0] += adjCombine(x.dose, a); r[1] += adjCombine(x.lag, a); r[2] += adjCombine(x.start, a);
-      r[3] += adjCombine(x.stop, a); r[4] += adjCombine(x.rc, a); r[5] += adjCombine(x.rd, a);
-      r[6] += adjCombine(x.ssStop, a);
-    }
   }
 
   // Q lanes (a width, the unused lanes stay zero): tangent micro constants as jet<Q, 1>, costate Co<Q> (Q = 0: plain
