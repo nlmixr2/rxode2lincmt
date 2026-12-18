@@ -1797,7 +1797,12 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
                                    int ncmt, int oral0, int trans, int m, int sIn,
                                    double *lj) {
   const int st = RX_LINCMT_ORIGIN_MAX;
-  if (sIn == 0) linCmtOriginPident(P);
+  if (sIn == 0) {
+    linCmtOriginPident(P);
+    // the first advance of a solve: no lagged dose has entered yet, so the carried Jacobian
+    // starts at zero (a kept linCmtBind still holds the previous solve's final one)
+    if (lj != NULL) std::fill(lj, lj + m*7, 0.0);
+  }
   for (int j = 0; j < m; ++j) {
     double sum = linCmtOriginIniAmt(ind, op, P, m, j);
     for (int q = 0; q < m; ++q) sum += O[q*st + j];
