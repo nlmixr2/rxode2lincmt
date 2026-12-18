@@ -14,6 +14,34 @@
 #include "linCmt.h"
 #include "linCmtTape.h"
 #include "linCmtSensType.h"
+#include "linCmtExt.h"
+
+LCK_SHARED_J72(template);
+namespace lck {
+  // micro constants from the theta layout, in any scalar type of the kernel
+  template <class T> Micro<T> adjMicro(int ncmt, int oral, int trans, const T *th) {
+    Eigen::Matrix<T, Eigen::Dynamic, 1> p(2 * ncmt);
+    for (int i = 0; i < 2 * ncmt; ++i) p[i] = th[i];
+    const Eigen::Matrix<T, Eigen::Dynamic, 2> g = stan::math::macros2micros(p, ncmt, trans);
+    Micro<T> mc;
+    mc.ncmt = ncmt;
+    mc.oral = oral;
+    mc.ka = oral ? th[2 * ncmt] : T(0.0);
+    mc.k10 = g(0, 1);
+    mc.k12 = ncmt > 1 ? g(1, 0) : T(0.0);
+    mc.k21 = ncmt > 1 ? g(1, 1) : T(0.0);
+    mc.k13 = ncmt > 2 ? g(2, 0) : T(0.0);
+    mc.k31 = ncmt > 2 ? g(2, 1) : T(0.0);
+    return mc;
+  }
+
+  Micro<double> adjMicroD(int ncmt, int oral, int trans, const double *th) {
+    return adjMicro<double>(ncmt, oral, trans, th);
+  }
+  Micro<stan::math::jet<7, 2> > adjMicroJ(int ncmt, int oral, int trans, const stan::math::jet<7, 2> *th) {
+    return adjMicro<stan::math::jet<7, 2> >(ncmt, oral, trans, th);
+  }
+}  // namespace lck
 
 #ifdef RXODE2_NO_STAN_TBB_OBSERVER
 // stan-math's init_chainablestack.hpp is kept out of the build (see

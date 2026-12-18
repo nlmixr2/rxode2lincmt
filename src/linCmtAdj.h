@@ -6,7 +6,7 @@
 //   S = sum_k sum_a [ w_ka y_ka + sum_e w_kae d y_ka / d slot(lane e) ]
 // with respect to every slot (pbar) and to the record inputs (rbar: dose per unit amount, lag, infusion start,
 // infusion stop, rate rc, rate rd, ss stop time).  No static or global state; everything lives in the arguments.
-#include "macros2micros.h"
+#include <Eigen/Core>
 #include "linCmtEig.h"
 
 namespace lck {
@@ -28,22 +28,10 @@ namespace lck {
     std::vector<double> rbar;  // [set][rec][7]: dose lag start stop rc rd ssStop
   };
 
-  // micro constants from the theta layout, in any scalar type of the kernel
-  template <class T> Micro<T> adjMicro(int ncmt, int oral, int trans, const T *th) {
-    Eigen::Matrix<T, Eigen::Dynamic, 1> p(2 * ncmt);
-    for (int i = 0; i < 2 * ncmt; ++i) p[i] = th[i];
-    const Eigen::Matrix<T, Eigen::Dynamic, 2> g = stan::math::macros2micros(p, ncmt, trans);
-    Micro<T> mc;
-    mc.ncmt = ncmt;
-    mc.oral = oral;
-    mc.ka = oral ? th[2 * ncmt] : T(0.0);
-    mc.k10 = g(0, 1);
-    mc.k12 = ncmt > 1 ? g(1, 0) : T(0.0);
-    mc.k21 = ncmt > 1 ? g(1, 1) : T(0.0);
-    mc.k13 = ncmt > 2 ? g(2, 0) : T(0.0);
-    mc.k31 = ncmt > 2 ? g(2, 1) : T(0.0);
-    return mc;
-  }
+  using AdjJet2 = stan::math::jet<ADJ_MAXQ, 2>;
+  // micro constants from the theta layout (the Eigen macro map is compiled once, in linCmt.cpp)
+  Micro<double> adjMicroD(int ncmt, int oral, int trans, const double *th);
+  Micro<AdjJet2> adjMicroJ(int ncmt, int oral, int trans, const AdjJet2 *th);
 
   // bar of a micro constant (costate C) onto the slots: d m / d slot and the second derivative along the lanes
   template <class C> struct AdjMap;
@@ -68,13 +56,12 @@ namespace lck {
     return r;
   }
 
-  using AdjJet2 = stan::math::jet<ADJ_MAXQ, 2>;
   // the one slot map for every slot count: jet<7, 2> seeded on the first n slots, the others stay constants
   inline Micro<AdjJet2> adjSlotMicro(const AdjIn& in) {
     const int n = 2 * in.ncmt + in.oral;
     AdjJet2 th[ADJ_MAXQ];
     for (int l = 0; l < ADJ_MAXQ; ++l) th[l] = l < n ? AdjJet2::seed(in.th[l], l) : AdjJet2(in.th[l]);
-    return adjMicro<AdjJet2>(in.ncmt, in.oral, in.trans, th);
+    return adjMicroJ(in.ncmt, in.oral, in.trans, th);
   }
   // a micro constant along the lanes (first order) from the slot map; plain double without lanes
   template <class T> T adjLane(const AdjJet2& m, const AdjIn& in) {
