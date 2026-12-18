@@ -36,9 +36,9 @@ test_that("second-order reads follow a lagged bolus and a modeled rate/duration 
         .up[.col[.l]] <- .up[.col[.l]] + .step
         .dn[.col[.l]] <- .dn[.col[.l]] - .step
         .g <- cbind(-2L, .slots[.k])
-        .fd <- (.hsRun(.ev, .up, 1L, 1L, useB = TRUE, calls = .g, lagMask = 1L, originMask = 1L)$calls -
-          .hsRun(.ev, .dn, 1L, 1L, useB = TRUE, calls = .g, lagMask = 1L, originMask = 1L)$calls) /
-          (2 * .step)
+        .cUp <- .hsRun(.ev, .up, 1L, 1L, useB = TRUE, calls = .g, lagMask = 1L, originMask = 1L)$calls
+        .cDn <- .hsRun(.ev, .dn, 1L, 1L, useB = TRUE, calls = .g, lagMask = 1L, originMask = 1L)$calls
+        .fd <- (.cUp - .cDn) / (2 * .step)
         .a <- .h[, (.k - 1L) * length(.slots) + .l]
         .w <- !is.na(.a) & is.finite(.fd)
         expect_true(sum(.w) > 5L)
