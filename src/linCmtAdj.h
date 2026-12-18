@@ -23,9 +23,9 @@ namespace lck {
     // seed[((set * nrec + k) * nA + a) * (1 + nLane) + 0 / 1 + e]; a: amounts depot (if oral), central, peripherals
     const double *seed = nullptr;
   };
-  struct AdjOut {
-    std::vector<double> pbar;  // [set][slot]
-    std::vector<double> rbar;  // [set][rec][7]: dose lag start stop rc rd ssStop
+  struct AdjOut {  // caller-owned and zeroed: the sweep only adds
+    double *pbar = nullptr;  // [set][slot]
+    double *rbar = nullptr;  // [set][rec][7]: dose lag start stop rc rd ssStop
   };
 
   using AdjJet2 = stan::math::jet<ADJ_MAXQ, 2>;
@@ -144,9 +144,6 @@ namespace lck {
     for (int s = 0; s < in.nSet; ++s) adjOneSet<J, C>(in, m2, es, ch, w, s, in.nLane, out);
   }
   __attribute__((noinline)) void adjSweep(const AdjIn& in, AdjOut& out) {
-    const int N = 2 * in.ncmt + in.oral;
-    out.pbar.assign((size_t)in.nSet * N, 0.0);
-    out.rbar.assign((size_t)in.nSet * in.rec->size() * 7, 0.0);
     const Micro<AdjJet2> m2 = adjSlotMicro(in);
     // lanes are independent: sweeps of ADJ_CHUNK lanes, each with the seeds of its own lanes (no lanes: one sweep)
     const size_t ne = in.nSet * in.rec->size() * (in.ncmt + in.oral), W = 1 + in.nLane;
