@@ -35,12 +35,10 @@ namespace {
   }
 
   // the forward lanes: S per set (first order in the lanes) and its gradient in the slots
-  template <int N> void refN(const lck::AdjIn& in, std::vector<double>& S, std::vector<double>& g) {
-    using J = stan::math::jet<N, 2>;
-    J th[7];
-    for (int l = 0; l < N; ++l) th[l] = J::seed(in.th[l], l);
+  void refN(const lck::AdjIn& in, int N, std::vector<double>& S, std::vector<double>& g) {
+    using J = lck::AdjJet2;
     lck::Disp<J> dp;
-    lck::makeDisp(dp, lck::adjMicro<J>(in.ncmt, in.oral, in.trans, th));
+    lck::makeDisp(dp, lck::adjSlotMicro(in));
     lck::Amts<J> yp, yk;
     lck::recForward(dp, *in.rec, yp, yk);
     const int nA = in.ncmt + in.oral, nr = (int)in.rec->size(), W = 1 + in.nLane;
@@ -76,14 +74,7 @@ extern "C" SEXP _rxode2lincmt_lcAdjEig(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   lck::adjSweep(h.in, out);
   std::vector<double> S, g;
   const int N = 2 * h.in.ncmt + h.in.oral;
-  switch (N) {
-    case 2: refN<2>(h.in, S, g); break;
-    case 3: refN<3>(h.in, S, g); break;
-    case 4: refN<4>(h.in, S, g); break;
-    case 5: refN<5>(h.in, S, g); break;
-    case 6: refN<6>(h.in, S, g); break;
-    default: refN<7>(h.in, S, g); break;
-  }
+  refN(h.in, N, S, g);
   SEXP r = PROTECT(Rf_allocVector(VECSXP, 4));
   SET_VECTOR_ELT(r, 0, vec(out.pbar, h.in.nSet, N));
   SET_VECTOR_ELT(r, 1, vec(out.rbar, h.in.nSet * (int)h.rec.size(), 7));
