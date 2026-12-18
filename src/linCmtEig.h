@@ -19,6 +19,9 @@ namespace lck {
     }
     return (1.0 - exp(-d)) / d;
   }
+  template <class T> inline T eigPhiE(const T& d, const T& em) {  // eigPhi(d) with em = exp(-d) already known
+    return val(d) < 0.1 ? eigPhi(d) : (1.0 - em) / d;
+  }
   template <class T> struct Nd { T x, e; };  // node x and its exponential
   inline bool isZero(double d) { return d == 0.0; }
   template <int NM, int ORD> inline bool isZero(const stan::math::jet<NM, ORD>& d) {
@@ -34,20 +37,23 @@ namespace lck {
     const bool f = val(a.x) >= val(b.x);
     return (f ? a.e : b.e) * eigPhi(f ? d : T(-d));
   }
-  template <class T> inline T edd3E(const Nd<T>& x, const Nd<T>& y, const Nd<T>& z) {  // exp[x, y, z]
-    Nd<T> a = x, b = y, c = z;
-    if (val(a.x) > val(b.x)) { Nd<T> t = a; a = b; b = t; }
-    if (val(b.x) > val(c.x)) { Nd<T> t = b; b = c; c = t; }
-    if (val(a.x) > val(b.x)) { Nd<T> t = a; a = b; b = t; }
-    const T s = c.x - a.x;
-    if (val(s) >= 0.1) return (eddE(b, c) - eddE(a, b)) / s;
-    const T be = b.x - a.x;
+  // exp[x, y, z] of the nodes n[ix], n[iy], n[iz]; the divided differences of their pairs come from pe (computed once
+  // per table: pe[a][b] = exp[n_a, n_b], pe[a][a] = e_a)
+  template <class T> inline T edd3E(const Nd<T> *n, const T (*pe)[5], int ia, int ib, int ic) {
+    int t;
+    if (val(n[ia].x) > val(n[ib].x)) { t = ia; ia = ib; ib = t; }
+    if (val(n[ib].x) > val(n[ic].x)) { t = ib; ib = ic; ic = t; }
+    if (val(n[ia].x) > val(n[ib].x)) { t = ia; ia = ib; ib = t; }
+    const Nd<T>& a = n[ia];
+    const T s = n[ic].x - a.x;
+    if (val(s) >= 0.1) return (pe[ib][ic] - pe[ia][ib]) / s;
+    const T be = n[ib].x - a.x;
     T h = 1.0, sum = 0.5, bp = 1.0;
     double fac = 0.5;
-    for (int n = 1; n <= 11; ++n) {  // s < 0.1: the terms fall by more than 10 / (n + 2) each
+    for (int k = 1; k <= 11; ++k) {  // s < 0.1: the terms fall by more than 10 / (k + 2) each
       bp = bp * be;
       h = s * h + bp;
-      fac /= double(n + 2);
+      fac /= double(k + 2);
       sum += fac * h;
     }
     return a.e * sum;
@@ -79,7 +85,8 @@ namespace lck {
   template <class T> struct EigTab {
     double dt = 0;
     bool inf = false;
-    T E[3], G[3][3], Ed, dtEd, KG[3], RG0[3], RGd[3], KK[3], RHd[3][3], RH0[3][3];
+    T E[3], G[3][3], Ed, dtEd, dtPhi, KG[3], RG0[3], RGd[3], KK[3], RHd[3][3], RH0[3][3];
+    EigTab() {}  // no value-initialisation: a table is written before it is read (a zero fill costs 4 % of a sweep)
   };
   template <class C> struct EigBars { C ka, k10, k12, k21, k13, k31; };
 
@@ -131,31 +138,41 @@ namespace lck {
     t.dt = dt;
     t.inf = inf;
     const int nc = s.nc;
-    Nd<T> n[3], nd, nz;
-    for (int j = 0; j < nc; ++j) { n[j].x = s.mu[j] * dt; n[j].e = t.E[j] = exp(n[j].x); }
-    nd.x = -s.ka * dt;
-    nz.x = 0.0;
-    nz.e = 1.0;
-    if (s.oral) nd.e = t.Ed = exp(nd.x);
-    if (s.oral) t.dtEd = dt * t.Ed;
+    constexpr int ND = 3, NZ = 4;  // node slots: modes 0..2, depot, zero (an infusion)
+    Nd<T> n[5];
+    T pe[5][5];  // exp[n_a, n_b] for the used pairs, in index order (symmetric)
+    for (int j = 0; j < nc; ++j) { n[j].x = s.mu[j] * dt; n[j].e = t.E[j] = exp(n[j].x); pe[j][j] = n[j].e; }
+    if (s.oral) {
+      n[ND].x = -s.ka * dt;
+      n[ND].e = t.Ed = exp(n[ND].x);
+      pe[ND][ND] = n[ND].e;
+      t.dtEd = dt * t.Ed;
+      t.dtPhi = dt * eigPhiE(T(s.ka * dt), t.Ed);
+    }
+    if (inf) { n[NZ].x = 0.0; n[NZ].e = 1.0; pe[NZ][NZ] = n[NZ].e; }
+    for (int i = 0; i < nc; ++i) {
+      for (int j = i + 1; j < nc; ++j) pe[i][j] = pe[j][i] = eddE(n[i], n[j]);
+      if (s.oral) pe[i][ND] = pe[ND][i] = eddE(n[i], n[ND]);
+      if (inf) pe[i][NZ] = pe[NZ][i] = eddE(n[i], n[NZ]);
+    }
     const double dt2 = dt * dt;
     for (int i = 0; i < nc; ++i) {
-      for (int j = i; j < nc; ++j) t.G[i][j] = t.G[j][i] = dt * (i == j ? n[i].e : eddE(n[i], n[j]));
+      for (int j = i; j < nc; ++j) t.G[i][j] = t.G[j][i] = dt * pe[i][j];
       if (s.oral) {
-        const T gd = dt * eddE(n[i], nd);
+        const T gd = dt * pe[i][ND];
         t.KG[i] = s.kr[i] * gd;
         t.RGd[i] = s.r[i] * gd;
-        t.KK[i] = s.kr[i] * (dt2 * edd3E(n[i], nd, nd));
+        t.KK[i] = s.kr[i] * (dt2 * edd3E(n, pe, i, ND, ND));
         for (int j = i; j < nc; ++j) {
-          const T h = dt2 * edd3E(n[i], n[j], nd);
+          const T h = dt2 * edd3E(n, pe, i, j, ND);
           t.RHd[i][j] = s.r[j] * h;
           t.RHd[j][i] = s.r[i] * h;
         }
       }
       if (inf) {
-        t.RG0[i] = s.r[i] * (dt * eddE(n[i], nz));
+        t.RG0[i] = s.r[i] * (dt * pe[i][NZ]);
         for (int j = i; j < nc; ++j) {
-          const T h = dt2 * edd3E(n[i], n[j], nz);
+          const T h = dt2 * edd3E(n, pe, i, j, NZ);
           t.RH0[i][j] = s.r[j] * h;
           t.RH0[j][i] = s.r[i] * h;
         }
@@ -310,7 +327,7 @@ namespace lck {
       cmadd(stop, ud, T(rd));
     }
     if (!s.oral) return;
-    cmadd(rdB, ud, T(t.dt * eigPhi(T(s.ka * t.dt))));
+    cmadd(rdB, ud, t.dtPhi);
     C kg;
     eigDot<NC>(kg, u, t.KG);
     cmadd(rdB, kg, T(-1.0 / s.ka));
