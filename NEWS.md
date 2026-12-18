@@ -4,6 +4,15 @@
   rows keep the model's rates and coefficients per parameter set, and use direct formulas in the exponentials
   where the rates are well apart.
 
+## New features
+
+- A costate-sweep (adjoint) kernel on the one-kernel `linCmt()` solve: `linCmtAdjTape()` records one row per solved
+  interval, `linCmtAdjSweep()` returns the derivatives of a weighted sum of the central amounts with respect to the
+  PK slots and to each dose record's bioavailability, lag time, rate and duration, in one backward pass.  Bolus and
+  infusion doses, oral, one to three compartments, steady-state records in the kernel.  The entries are registered
+  with `R_RegisterCCallable()`; nothing in the forward solve changes.  Values agree with the forward sensitivity
+  lanes to 1e-12.
+
 ## Performance
 
 - One templated modal-form kernel with divided differences now solves every
