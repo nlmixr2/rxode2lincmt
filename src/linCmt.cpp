@@ -1421,39 +1421,18 @@ extern "C" int linCmtZeroJac(int i) {
 
 
 
-// linCmtB's which1 = -3 case: the dose-time (moving boundary) sensitivity.
-//
-// `amt` holds the amounts at the requested time from the which1=-1/which2=-1
-// call the caller is required to have made, and the linear system's own
-// right-hand side gives d/dL exactly (see linCmtStan::dAdt()).  `rate` is
-// either the live ind->InfusionRate slice (while genuinely solving) or the
-// linCmtBRateSlot() cache for that idx (a re-query, e.g. the output pass);
-// see the caller in linCmtB().  The identity holds only while every dose
-// feeding the linear system carries the same delay, which is a property of
-// this individual's REGIMEN, so op->linCmtLagMask (which compartments the
-// model lags) is compared against the compartments actually dosed: an
-// individual that doses no lagged compartment (including one that doses
-// none at all and runs off an initial condition) gets an exact 0, and one
-// mixing lagged and unlagged doses gets NA_REAL rather than the biased
-// single-delay answer (nlmixr2/rxode2#1237).  Also NA_REAL for a call that
-// does not describe the model `lc` is set up for, when `rate` could not be
-// recovered (NULL -- see linCmtBRateSlot()), for a steady-state infusion
-// (linCmtDoseScan()), or for an out of range `which2`.
-static inline double linCmtBdoseTime(stan::math::linCmtStan &lc,
-                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &amt,
-                                     rx_solving_options_ind *ind,
-                                     rx_solving_options *op,
-                                     const double *rate,
-                                     int ncmt, int oral0, int which2, int trans,
-                                     double p1, double v1,
-                                     double p2, double p3,
-                                     double p4, double p5,
-                                     double ka) {
-  if (lc.ncmt_ != ncmt || lc.oral0_ != oral0 || lc.trans_ != trans ||
-      (int)amt.size() != ncmt + oral0) {
-    return NA_REAL;
+// Is the one-shared-delay read decided without the system's own arithmetic?  true with *val set
+// to NA_REAL (a call that does not describe the model, a regimen that mixes lagged and unlagged
+// doses, no recoverable rate, a steady-state infusion) or to an exact 0 (no dose reaches a lagged
+// compartment).  false: the caller computes the read.
+static inline bool linCmtBlagGate(stan::math::linCmtStan &lc, int nAmt,
+                                  rx_solving_options_ind *ind, rx_solving_options *op,
+                                  const double *rate, int ncmt, int oral0, int trans,
+                                  double *val) {
+  *val = NA_REAL;
+  if (lc.ncmt_ != ncmt || lc.oral0_ != oral0 || lc.trans_ != trans || nAmt != ncmt + oral0) {
+    return true;
   }
-  if (which2 != -3 && (which2 < 0 || which2 >= ncmt + oral0)) return NA_REAL;
   int dosed, ssInf;
   linCmtDoseScan(ind, op, &dosed, &ssInf);
   // Does this individual's regimen actually satisfy the one-shared-delay
@@ -1473,29 +1452,121 @@ static inline double linCmtBdoseTime(stan::math::linCmtStan &lc,
       // whose amounts are whatever the initial conditions put there -- those
       // are not delayed either, so -dA/dt would be a nonzero answer to a
       // question whose answer is 0.
-      return 0.0;
+      *val = 0.0;
+      return true;
     }
-    if ((dosed & ~OPT(op, linCmtLagMask)) != 0) {
-      // Some doses are delayed and some are not, so there is no single delay
-      // to differentiate wrt.  Refuse rather than return the single-delay
-      // answer, which is biased by the undelayed doses' contribution -- see
-      // nlmixr2/rxode2#1237.
-      return NA_REAL;
-    }
+    // Some doses are delayed and some are not: there is no single delay to differentiate wrt.
+    // Refuse rather than return the single-delay answer, which is biased by the undelayed
+    // doses' contribution -- see nlmixr2/rxode2#1237.
+    if ((dosed & ~OPT(op, linCmtLagMask)) != 0) return true;
   }
-  if (rate == NULL) return NA_REAL;
-  if (ssInf) return NA_REAL;
-  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
-  if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) {
+  return rate == NULL || ssInf;
+}
+
+// The lag reads' range of which2: which1 = -3 / -14 take -3 (the concentration) or a row;
+// -12 a theta slot; -13 row*7 + slot.
+static inline bool linCmtBlagWhich2Ok(int which1, int which2, int m, int n) {
+  if (which1 == -12) return which2 >= 0 && which2 < n;
+  if (which1 == -13) return which2 >= 0 && which2 / 7 < m && which2 % 7 < n;
+  return which2 == -3 || (which2 >= 0 && which2 < m);
+}
+
+typedef stan::math::dualN<RX_LINCMT_DUAL_MAX> linCmtLagJet;
+
+// d(dA/dt)/d(theta) of the carried state at once: the amounts carry the Jacobian J as their
+// gradient, the micro constants and the central volume carry the identity, and dAdt() then
+// gives A_k x + A J_k in every direction k (the rate is data, not a function of theta).
+static inline void linCmtBlagJets(stan::math::linCmtStan &lc,
+                                  const Eigen::Matrix<double, Eigen::Dynamic, 1> &amt,
+                                  const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
+                                  const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
+                                  int trans, const double *rate,
+                                  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> &dot,
+                                  linCmtLagJet &vc) {
+  const int n = (int)th.size(), m = (int)amt.size();
+  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> thJ(n), x(m);
+  for (int i = 0; i < n; ++i) thJ(i) = linCmtLagJet::seed(th(i), i);
+  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 2> g = stan::math::macros2micros(thJ, lc.ncmt_, trans);
+  linCmtLagJet ka = 0.0;
+  if (lc.oral0_) ka = thJ(lc.ncmt_*2);
+  for (int i = 0; i < m; ++i) {
+    x(i) = linCmtLagJet(amt(i));
+    for (int k = 0; k < n; ++k) x(i).g_[k] = J(i, k);
+  }
+  dot.resize(m);
+  lc.dAdt(x, g, ka, rate, dot);
+  vc = lc.getVcT<linCmtLagJet>(thJ);
+}
+
+// which1 = -12 / -13: d/d(theta_k) of the dose-time read, d2 conc / dL dtheta_k (which2 = k) or
+// d2 A_row / dL dtheta_k (which2 = row*7 + k).
+static inline double linCmtBlagMixed(stan::math::linCmtStan &lc,
+                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &amt,
+                                     const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
+                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
+                                     int trans, const double *rate, int which1, int which2) {
+  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> dot;
+  linCmtLagJet vc;
+  linCmtBlagJets(lc, amt, J, th, trans, rate, dot, vc);
+  if (which1 == -13) return -dot(which2 / 7).g_[which2 % 7];
+  linCmtLagJet cp = -dot(lc.oral0_) / vc;
+  return cp.g_[which2];
+}
+
+// which1 = -14: d2/dL2 = d/dt of the -3 read's -dA/dt, so (A dA/dt) with no input
+// (which2 = -3 the concentration, else an amount row).
+static inline double linCmtBlagSecond(stan::math::linCmtStan &lc,
+                                      const Eigen::Matrix<double, Eigen::Dynamic, 1> &amt,
+                                      const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
+                                      int trans, const double *rate, double ka, int which2) {
+  Eigen::Matrix<double, Eigen::Dynamic, 2> gm = stan::math::macros2micros(th, lc.ncmt_, trans);
+  Eigen::Matrix<double, Eigen::Dynamic, 1> dot(amt.size()), dot2(amt.size());
+  const double none[2] = {0.0, 0.0};
+  lc.dAdt(amt, gm, ka, rate, dot);
+  lc.dAdt(dot, gm, ka, none, dot2);
+  return which2 == -3 ? dot2(lc.oral0_) / lc.getVc(th) : dot2(which2);
+}
+
+// The lag reads (which1 = -3, -12, -13, -14), all for ONE delay shared by every dose.  `amt` and
+// `J` are the amounts and their Jacobian at the requested time from the which1=-1/which2=-1 call
+// the caller is required to have made, and the linear system's own right-hand side gives the
+// delay's derivatives exactly (see linCmtStan::dAdt()): A(t; L) = A(t - L), so
+//   -3   d conc / dL        = -(dA/dt)_c / Vc          (which2 = -3; a row: -(dA/dt)_row)
+//   -12  d2 conc / dL dth_k = d/dth_k of the -3 read   (which2 = k)
+//   -13  d2 A_row / dL dth_k                            (which2 = row*7 + k)
+//   -14  d2 conc / dL2      = (A dA/dt)_c / Vc          (which2 = -3; a row: (A dA/dt)_row)
+// The theta direction k is the kernel's slot (p1, v1, p2, p3, p4, p5, ka); a column the caller did
+// not ask the Jacobian for (numDiff) carries a zero J_k and gives only the A_k x part.
+// `rate` is either the live ind->InfusionRate slice (while genuinely solving) or the
+// linCmtBRateSlot() cache for that idx (a re-query, e.g. the output pass); see the caller in
+// linCmtB().  NA_REAL where linCmtBlagGate() says so, or for an out of range `which2`.
+static inline double linCmtBdoseTime(stan::math::linCmtStan &lc,
+                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &amt,
+                                     const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
+                                     rx_solving_options_ind *ind,
+                                     rx_solving_options *op,
+                                     const double *rate,
+                                     int ncmt, int oral0, int which1, int which2, int trans,
+                                     double p1, double v1,
+                                     double p2, double p3,
+                                     double p4, double p5,
+                                     double ka) {
+  double val;
+  if (lc.ncmt_ == ncmt && lc.oral0_ == oral0 &&
+      !linCmtBlagWhich2Ok(which1, which2, ncmt + oral0, 2*ncmt + oral0)) {
     return NA_REAL;
   }
-  Eigen::Matrix<double, Eigen::Dynamic, 2> gm =
-    stan::math::macros2micros(th, ncmt, trans);
+  if (linCmtBlagGate(lc, (int)amt.size(), ind, op, rate, ncmt, oral0, trans, &val)) return val;
+  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
+  if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
+  if (which1 == -12 || which1 == -13) {
+    return linCmtBlagMixed(lc, amt, J, th, trans, rate, which1, which2);
+  }
+  if (which1 == -14) return linCmtBlagSecond(lc, amt, th, trans, rate, ka, which2);
+  Eigen::Matrix<double, Eigen::Dynamic, 2> gm = stan::math::macros2micros(th, ncmt, trans);
   Eigen::Matrix<double, Eigen::Dynamic, 1> dot(ncmt + oral0);
   lc.dAdt(amt, gm, ka, rate, dot);
-  if (which2 == -3) return -dot(oral0, 0) / lc.getVc(th);
-  if (which2 >= 0 && which2 < ncmt + oral0) return -dot(which2, 0);
-  return NA_REAL;
+  return which2 == -3 ? -dot(oral0, 0) / lc.getVc(th) : -dot(which2, 0);
 }
 
 // The initial amount of linCmt block compartment j: the subject's evaluated
@@ -2679,12 +2750,12 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // pure reads (above) do not.  Drop the last-row value memo either way --
   // correctness over a lost short-circuit.
   wsp.memoIdx = -1;
-  if (which1 == -3) {
+  if (which1 == -3 || which1 == -12 || which1 == -13 || which1 == -14) {
     // idx already solved -> a re-query (e.g. the output pass) where
     // ind->InfusionRate has since been cleared/moved on; use the cached rate.
     const double *rate = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) ?
       linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
-    *out = linCmtBdoseTime(lcb.lc, lcb.fx, ind, op, rate, ncmt, oral0, which2,
+    *out = linCmtBdoseTime(lcb.lc, lcb.fx, lcb.J, ind, op, rate, ncmt, oral0, which1, which2,
                            trans, p1, v1, p2, p3, p4, p5, ka);
   } else if (which1 == -4) {
     *out = linCmtBtransition(lcb, rx, ind, op, idx, _t, ncmt, oral0, which2, trans,
