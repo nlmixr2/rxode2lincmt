@@ -80,14 +80,17 @@ namespace {
 extern "C" SEXP _rxode2lincmt_lcAdjEig(SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP rec, SEXP nSet,
                                        SEXP seed) {
   HookIn h = hookIn(ncmt, oral, trans, th, lane, rec, nSet, seed);
+  const int N = 2 * h.in.ncmt + h.in.oral;
+  std::vector<double> pb((size_t)h.in.nSet * N, 0.0), rb((size_t)h.in.nSet * h.rec.size() * 7, 0.0);
   lck::AdjOut out;
+  out.pbar = pb.data();
+  out.rbar = rb.data();
   lck::adjSweep(h.in, out);
   std::vector<double> S, g;
-  const int N = 2 * h.in.ncmt + h.in.oral;
   refN(h.in, N, S, g);
   SEXP r = PROTECT(Rf_allocVector(VECSXP, 4));
-  SET_VECTOR_ELT(r, 0, vec(out.pbar, h.in.nSet, N));
-  SET_VECTOR_ELT(r, 1, vec(out.rbar, h.in.nSet * (int)h.rec.size(), 7));
+  SET_VECTOR_ELT(r, 0, vec(pb, h.in.nSet, N));
+  SET_VECTOR_ELT(r, 1, vec(rb, h.in.nSet * (int)h.rec.size(), 7));
   SET_VECTOR_ELT(r, 2, vec(g, h.in.nSet, N));
   SEXP sv = PROTECT(Rf_allocVector(REALSXP, S.size()));
   for (size_t i = 0; i < S.size(); ++i) REAL(sv)[i] = S[i];
@@ -203,10 +206,14 @@ extern "C" int linCmtAdjSweepRows(const void *rows, int nt, linCmtAdjArgs *a) {
   if (!denseSeed(a, tr, nt, seed.data())) return 0;
   in.rec = &rec;
   in.seed = seed.data();
+  const size_t nr = (size_t)a->nSet * nt * 7;
+  std::vector<double> rb(a->rbar ? 0 : nr);  // the rbar sums are not wanted: a scratch block
   lck::AdjOut out;
+  out.pbar = a->pbar;
+  out.rbar = a->rbar ? a->rbar : rb.data();
+  std::memset(out.pbar, 0, sizeof(double) * a->nSet * N);
+  if (a->rbar) std::memset(out.rbar, 0, sizeof(double) * nr);
   lck::adjSweep(in, out);
-  std::copy(out.pbar.begin(), out.pbar.end(), a->pbar);
-  if (a->rbar) std::copy(out.rbar.begin(), out.rbar.end(), a->rbar);
   if (a->tapeIdx)
     for (int k = 0; k < nt; ++k) a->tapeIdx[k] = tr[k].idx;
   a->why = 0;
