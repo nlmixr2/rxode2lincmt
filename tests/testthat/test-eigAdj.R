@@ -8,7 +8,6 @@
   IV2 = list(ncmt = 2L, oral = 0L, th = c(4, 40, 8, 80), lane = c(0L, 1L)),
   P3all = list(ncmt = 3L, oral = 1L, th = c(4, 40, 8, 80, 3, 200, 1), lane = 0:6),
   P1ties = list(ncmt = 1L, oral = 1L, th = c(2, 10, 0.2), lane = c(0L, 1L, 2L)),
-  # open: exactly k21 == k31 (P3 th = c(4, 40, 8, 80, 3, 30, 1)) is wrong in the p2..p5 slots, see the result notes
   P3ka = list(ncmt = 3L, oral = 1L, th = c(4, 40, 8, 80, 3, 200, 0.1), lane = c(0L, 1L, 6L))
 )
 
@@ -80,6 +79,23 @@ test_that("slot bars equal the forward lanes (all amounts seeded, every lane cou
         seed <- .eaSeed(R, nA, length(lane))
         o <- .eaRun(m, R, seed, lane = lane)
         expect_equal(o$pbar, o$ref, tolerance = 1e-9, info = paste(nm, sc, length(lane)))
+      }
+    }
+  }
+})
+
+# k21 == k31 exactly (th 4, 40, 8, 80, 3, 30), and gaps of 1e-8 and 1e-4 (V3 = 30 / (1 + gap)): the eigenvectors
+# are cross products of the rows of K - lam, finite and exact at the tie
+test_that("slot bars equal the forward lanes at k21 == k31 and next to it", {
+  for (gap in c(0, 1e-8, 1e-4)) {
+    th <- c(4, 40, 8, 80, 3, 30 / (1 + gap), 1)
+    m <- list(ncmt = 3L, oral = 1L, th = th)
+    for (sc in .eaScn) {
+      R <- .eaRec(sc, 1L)
+      for (lane in list(integer(0), 0L, 0:6)) {
+        seed <- .eaSeed(R, 4L, length(lane))
+        o <- .eaRun(m, R, seed, lane = lane)
+        expect_equal(o$pbar, o$ref, tolerance = 1e-10, info = paste(gap, sc, length(lane)))
       }
     }
   }
