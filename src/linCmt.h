@@ -2097,15 +2097,16 @@ namespace stan {
       //' @param out Filled with the advanced vector.
       //'
       //' @return nothing, updates `out` instead
-      void advanceWithRate(const Eigen::Matrix<double, Eigen::Dynamic, 1>& in,
-                           const Eigen::Matrix<double, Eigen::Dynamic, 2>& g,
-                           double ka, const double *rate,
-                           Eigen::Matrix<double, Eigen::Dynamic, 1>& out) {
+      template <typename T>
+      void advanceWithRate(const Eigen::Matrix<T, Eigen::Dynamic, 1>& in,
+                           const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+                           T ka, const double *rate,
+                           Eigen::Matrix<T, Eigen::Dynamic, 1>& out) {
         double *saveRate = rate_;
         rate_ = const_cast<double*>(rate);
         out.resize(ncmt_ + oral0_);
         out.setZero();
-        linCmtStep<double>(g, in, ka, out);
+        linCmtStep<T>(g, in, ka, out);
         rate_ = saveRate;
       }
 
