@@ -3,6 +3,7 @@
 // Costate of the one-sweep FOCEi adjoint (value seed + one seed per eta lane), see linCmtEig.h
 #include "linCmtJet.h"
 namespace lck {
+#define LCK_FORCE_INLINE inline __attribute__((always_inline))  // the lane helpers stay in the sweep at any TU size
   // v0: value seed fbar; v[e] (e < Q): value seed of eta e; t[e]: its derivative along v_e.
   // Every product is costate x operator (J = jet<Q, 1>): lane e of the operator pairs with t[e].
   template <int Q> struct Co { double v0, v[Q], t[Q]; };
@@ -14,14 +15,14 @@ namespace lck {
     r.v0 = 0.0;
     RX_CO_LOOP { jvp(r.v)[k] = jsplat(0.0); jvp(r.t)[k] = jsplat(0.0); }
   }
-  template <int Q> inline void coMul(Co<Q>& r, const Co<Q>& c, const stan::math::jet<Q, 1>& o) {
+  template <int Q> LCK_FORCE_INLINE void coMul(Co<Q>& r, const Co<Q>& c, const stan::math::jet<Q, 1>& o) {
     using namespace stan::math;
     const jv2 s = jsplat(o.v_);
     RX_CO_LOOP jvp(r.t)[k] = jvp(c.v)[k] * jvp(o.g_)[k] + jvp(c.t)[k] * s;
     r.v0 = c.v0 * o.v_;
     RX_CO_LOOP jvp(r.v)[k] = jvp(c.v)[k] * s;
   }
-  template <int Q> inline void coMadd(Co<Q>& r, const Co<Q>& c, const stan::math::jet<Q, 1>& o) {
+  template <int Q> LCK_FORCE_INLINE void coMadd(Co<Q>& r, const Co<Q>& c, const stan::math::jet<Q, 1>& o) {
     using namespace stan::math;
     const jv2 s = jsplat(o.v_);
     RX_CO_LOOP jvp(r.t)[k] += jvp(c.v)[k] * jvp(o.g_)[k] + jvp(c.t)[k] * s;
@@ -35,12 +36,12 @@ namespace lck {
     r.v0 -= c.v0 * o.v_;
     RX_CO_LOOP jvp(r.v)[k] -= jvp(c.v)[k] * s;
   }
-  template <int Q> inline void coAdd(Co<Q>& r, const Co<Q>& a) {
+  template <int Q> LCK_FORCE_INLINE void coAdd(Co<Q>& r, const Co<Q>& a) {
     using namespace stan::math;
     r.v0 += a.v0;
     RX_CO_LOOP { jvp(r.v)[k] += jvp(a.v)[k]; jvp(r.t)[k] += jvp(a.t)[k]; }
   }
-  template <int Q> inline void coSub(Co<Q>& r, const Co<Q>& a, const Co<Q>& b) {
+  template <int Q> LCK_FORCE_INLINE void coSub(Co<Q>& r, const Co<Q>& a, const Co<Q>& b) {
     using namespace stan::math;
     r.v0 = a.v0 - b.v0;
     RX_CO_LOOP { jvp(r.v)[k] = jvp(a.v)[k] - jvp(b.v)[k]; jvp(r.t)[k] = jvp(a.t)[k] - jvp(b.t)[k]; }
