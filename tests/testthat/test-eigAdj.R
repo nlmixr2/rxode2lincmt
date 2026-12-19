@@ -136,21 +136,21 @@ test_that("record bars: dose, rates, lag (also with ss), infusion start and stop
           # dose bar per unit amount, F bar = dose * amt
           rec0 <- rec
           rec0[k, 7] <- 0
-          expect_equal(b[, 1] * rec[k, 7], S(rec, seed) - S(rec0, seed), tolerance = 1e-10)
+          expect_equal(b[, 1] * rec[k, 7], sTot(rec, seed) - sTot(rec0, seed), tolerance = 1e-10)
         }
         if (rec[k, 3] != 0 && rec[k, 4] == 0) {
           h <- 1e-4 * rec[k, 3]
           recU <- recD <- rec
           recU[k, 3] <- recU[k, 3] + h
           recD[k, 3] <- recD[k, 3] - h
-          expect_equal(b[, 5], (S(recU, seed) - S(recD, seed)) / (2 * h), tolerance = 1e-7)
+          expect_equal(b[, 5], (sTot(recU, seed) - sTot(recD, seed)) / (2 * h), tolerance = 1e-7)
         }
         if (rec[k, 2] != 0 && rec[k, 4] == 0) {
           h <- 1e-4 * rec[k, 2]
           recU <- recD <- rec
           recU[k, 2] <- recU[k, 2] + h
           recD[k, 2] <- recD[k, 2] - h
-          expect_equal(b[, 6], (S(recU, seed) - S(recD, seed)) / (2 * h), tolerance = 1e-7)
+          expect_equal(b[, 6], (sTot(recU, seed) - sTot(recD, seed)) / (2 * h), tolerance = 1e-7)
         }
         if (k > 1 && ((rec[k, 4] != 0 && rec[k, 4] < 3) || (sc == "bolus" && rec[k, 4] == 0 && rec[k, 7] != 0))) {
           h <- 1e-4 # lag: the record starts later, the interval before it is longer
@@ -159,7 +159,7 @@ test_that("record bars: dose, rates, lag (also with ss), infusion start and stop
           recU[k, 1] <- recU[k, 1] - h
           recD[k - 1, 1] <- recD[k - 1, 1] - h
           recD[k, 1] <- recD[k, 1] + h
-          expect_equal(b[, 2], (S(recU, seed) - S(recD, seed)) / (2 * h), tolerance = 1e-7, info = paste(nm, sc, k))
+          expect_equal(b[, 2], (sTot(recU, seed) - sTot(recD, seed)) / (2 * h), tolerance = 1e-7, info = paste(nm, sc, k))
         }
       }
     }
