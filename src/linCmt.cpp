@@ -359,7 +359,10 @@ typedef struct linCmtBind_s {
   int hessLast = -1; // record of the last second-order step taken
   int rateIdx = -1; // record whose interval's rate linCmtBcacheRate() cached last
   // adjoint tape (linCmtAdjTape): off by default, so a normal solve pays one branch per row
-  int tapeOn = 0;
+  // tapeBad: a steady state the tape cannot follow (refused); tapeSkip: the solve just begun has no row; tapeIter: an
+  // iterated steady state is running; tapeSs: the closed-form steady state waiting for its row
+  int tapeOn = 0, tapeBad = 0, tapeSkip = 0, tapeIter = 0;
+  lck::TapeSs tapeSs;
   // tapeEvt: a reset, replace or multiply between two rows (the sweep refuses it); tapeScan: the record of the last
   // distinct row (-1: none yet)
   int tapeEvt = 0, tapeScan = -1;
@@ -459,7 +462,7 @@ static inline __attribute__((always_inline)) linCmtBind &linCmtBindGet(rx_solvin
 extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
   if (IND(ind, linCmtBind) != NULL) {
     linCmtBind *b = (linCmtBind*)(IND(ind, linCmtBind));
-    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet)) {
+    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet || b->tapeOn)) {
       linCmtBind keep;
       keep.hessHist.swap(b->hessHist);
       keep.hessHave.swap(b->hessHave);
@@ -484,6 +487,9 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       memcpy(keep.originP, b->originP, sizeof(keep.originP));
       memcpy(keep.originPOut, b->originPOut, sizeof(keep.originPOut));
       keep.originPSet = b->originPSet;
+      // the adjoint tape records through a steady-state reset (the record is part of the sweep)
+      keep.tapeOn = b->tapeOn; keep.tape.swap(b->tape);
+      keep.tapeBad = b->tapeBad; keep.tapeSkip = b->tapeSkip; keep.tapeIter = b->tapeIter; keep.tapeSs = b->tapeSs;
       *b = std::move(keep);
       linCmtBpubHess(*b);
       return;
@@ -3011,29 +3017,72 @@ static inline bool linCmtTapeEvt(rx_solving_options_ind *ind, int from, int to) 
   return false;
 }
 
-// The steady-state kind and its fields of a tape row (none for a plain row).
-static inline void linCmtTapeSs(lck::TapeRow &w, rx_solving_options_ind *ind) {
+// The steady-state kind of the solve in progress (0 when it iterates doses): the closed-form kinds of linCmtB.
+static inline lck::Rec linCmtTapeSsKind(rx_solving_options_ind *ind, int idx, bool *lagged = NULL) {
+  lck::Rec k;
+  k.dt = k.rd = k.rc = k.tau = k.tinf = k.amt = 0.0;
+  k.ss = k.cmt = k.carry = 0;
   if (IND(ind, linSS) == linCmtSsInf8) {
-    w.rec.ss = 3;
+    k.ss = 3;
   } else if (IND(ind, linSS) == linCmtSsInf) {
-    w.rec.ss = 2; w.rec.tau = IND(ind, linSStau); w.rec.tinf = IND(ind, linSSvar);
+    k.ss = 2; k.tau = IND(ind, linSStau); k.tinf = IND(ind, linSSvar);
   } else if (IND(ind, linSS) == linCmtSsBolus) {
-    w.rec.ss = 1; w.rec.tau = IND(ind, linSStau); w.rec.amt = IND(ind, linSSvar); w.rec.cmt = IND(ind, linSSbolusCmt);
+    k.ss = 1; k.tau = IND(ind, linSStau); k.amt = IND(ind, linSSvar); k.cmt = IND(ind, linSSbolusCmt);
   }
+  // ss = 2 (superposition): the steady state is added to the amounts the record found
+  if (k.ss != 0) {
+    int wh, cmt, wh100, whI, wh0;
+    getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
+    k.carry = wh0 == EVID0_SS2 || wh0 == EVID0_SS20;
+    if (lagged != NULL) *lagged = wh0 == EVID0_SS0 || wh0 == EVID0_SS20;  // the dose follows the record after a lag
+  }
+  return k;
+}
+
+// A solve inside a steady-state dose (doSS) has no row of its own.  The closed-form solve (the kind) is kept for the
+// next row, which starts from the dose's amounts.  rxode2 makes up to three more advances after it (the trough,
+// same record);
+// any other iterated solve means the steady state was found by iteration, which the tape does not follow (refused).
+static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, bool pos) {
+  bool lagged = false;
+  const lck::Rec k = linCmtTapeSsKind(ind, idx, &lagged);
+  lck::TapeSs &p = wsp.tapeSs;
+  if (k.ss != 0) {
+    p.on = 1; p.idx = idx; p.trough = 0; p.rec = k;
+    // rxode2 falls back to iterating when the closed form gives no positive amount (a dose or rate of zero); a
+    // steady state whose dose follows after a lag (alag) is not followed
+    wsp.tapeIter = lagged || (k.ss == 1 ? k.amt <= 0.0 : !pos);
+  } else if (p.on && p.idx == idx && p.trough < 3) {
+    p.trough++;
+  } else {
+    p.on = 0;
+    wsp.tapeIter = 1;
+  }
+}
+
+// the solves of a steady-state dose (iterations, the closed form, the advances after it) have no row of their own
+static inline bool linCmtTapeSkip(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, const double *r, int oral0) {
+  const bool ss = IND(ind, doSS) != 0;
+  wsp.tapeSkip = ss || (wsp.tapeSs.on && wsp.tapeSs.idx == idx);
+  if (ss) linCmtTapeSsSolve(wsp, ind, idx, r[0] > 0.0 || r[oral0 ? 1 : 0] > 0.0);
+  return wsp.tapeSkip != 0;
 }
 
 // One tape row of the solve: the amounts on entry, the interval, the rates and the steady-state kind.
 static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
                                   double _t, const double *a, const double *r, int n, int oral0) {
+  (void)op;
+  if (linCmtTapeSkip(wsp, ind, idx, r, oral0)) return;
+  if (wsp.tapeIter) { wsp.tapeBad = 1; wsp.tapeIter = 0; }
   lck::TapeRow w;
   const bool oral = oral0 != 0;
-  (void)op;
   w.idx = idx;
-  w.rec.dt = IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior));
+  // the steady-state dose of an earlier record starts this row (none: a plain row)
+  w.rec = wsp.tapeSs.on ? wsp.tapeSs.rec : linCmtTapeSsKind(ind, idx);
+  wsp.tapeSs.on = 0;
+  w.rec.dt = _t - IND(ind, tprior);
   w.rec.rd = oral ? r[0] : 0.0;
   w.rec.rc = oral ? r[1] : r[0];
-  w.rec.ss = 0; w.rec.tau = 0.0; w.rec.tinf = 0.0; w.rec.amt = 0.0; w.rec.cmt = 0;
-  linCmtTapeSs(w, ind);
   for (int i = 0; i < lck::TAPE_N; ++i) w.before[i] = i < n ? a[i] : 0.0;
   for (int i = 0; i < lck::TAPE_N; ++i) w.after[i] = 0.0;
   if (wsp.tapeScan >= 0 && idx > wsp.tapeScan && linCmtTapeEvt(ind, wsp.tapeScan, idx)) wsp.tapeEvt = 1;
@@ -3043,7 +3092,7 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
 
 // The amounts the row's interval ended with (the kernel's output buffer), for the row just pushed.
 static inline void linCmtTapeAfter(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int n) {
-  if (wsp.tape.empty() || wsp.tape.back().idx != idx) return;
+  if (wsp.tapeSkip || wsp.tape.empty() || wsp.tape.back().idx != idx) return;
   const double *s = IND(ind, linCmtSave);
   for (int i = 0; i < n && s != NULL; ++i) wsp.tape.back().after[i] = s[i];
 }
@@ -3800,6 +3849,8 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
 extern "C" void linCmtAdjTape(rx_solving_options_ind *ind, int on) {
   linCmtBind &wsp = linCmtBindGet(ind);
   wsp.tape.clear();
+  wsp.tapeBad = wsp.tapeSkip = wsp.tapeIter = 0;
+  wsp.tapeSs = lck::TapeSs();
   if (!on) std::vector<lck::TapeRow>().swap(wsp.tape);
   wsp.tapeOn = on;
   wsp.tapeEvt = 0;
@@ -3808,7 +3859,7 @@ extern "C" void linCmtAdjTape(rx_solving_options_ind *ind, int on) {
 }
 extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n) {
   linCmtBind &wsp = linCmtBindGet(ind);
-  *n = (int)wsp.tape.size();
+  *n = (wsp.tapeBad || wsp.tapeIter) ? 0 : (int)wsp.tape.size();
   return wsp.tape.data();
 }
 

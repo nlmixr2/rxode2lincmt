@@ -56,11 +56,11 @@ namespace {
     for (int i = 0; i < Rf_length(th); ++i) h.in.th[i] = REAL(th)[i];
     h.in.nLane = Rf_length(lane);
     for (int e = 0; e < h.in.nLane; ++e) h.in.lane[e] = INTEGER(lane)[e];
-    const int nr = Rf_nrows(rec);
+    const int nr = Rf_nrows(rec), nc = Rf_ncols(rec);
     const double *m = REAL(rec);  // columns dt rd rc ss tau tinf amt cmt
     for (int k = 0; k < nr; ++k)
       h.rec.push_back(lck::Rec{m[k], m[nr + k], m[2 * nr + k], (int)m[3 * nr + k], m[4 * nr + k], m[5 * nr + k],
-                               m[6 * nr + k], (int)m[7 * nr + k]});
+                               m[6 * nr + k], (int)m[7 * nr + k], nc > 8 ? (int)m[8 * nr + k] : 0});
     h.in.rec = &h.rec;
     h.in.nSet = INTEGER(nSet)[0];
     h.seed.assign(REAL(seed), REAL(seed) + Rf_length(seed));

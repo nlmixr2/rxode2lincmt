@@ -235,8 +235,7 @@ namespace lck {
     }
   }
   // the state at the start of a record: dose, or the steady state of its kind (1 bolus, 2 infusion, 3 infinite)
-  template <int NC, class T> void eigStart(const EigSys<T>& s, EigCache<T>& ch, const Rec& rc, T *cur) {
-    if (rc.ss == 0) { eigDose(s, rc.amt, rc.cmt, cur); return; }
+  template <int NC, class T> void eigStartSs(const EigSys<T>& s, EigCache<T>& ch, const Rec& rc, T *cur) {
     for (int i = 0; i <= NC; ++i) cur[i] = 0.0;
     if (rc.ss == 3) {
       if (s.oral) cur[0] = rc.rd / s.ka;
@@ -250,18 +249,28 @@ namespace lck {
     }
     eigSsSolve<NC>(s, ch, rc.tau, cur);
   }
+  // ws (rows of S amounts): the steady state alone of a record that carries it (the virtual cycle starts from it)
+  template <int NC, class T> void eigStart(const EigSys<T>& s, EigCache<T>& ch, const Rec& rc, T *cur, T *ws) {
+    if (rc.ss == 0) { eigDose(s, rc.amt, rc.cmt, cur); return; }
+    if (!rc.carry) { eigStartSs<NC>(s, ch, rc, cur); return; }
+    eigStartSs<NC>(s, ch, rc, ws);
+    for (int i = 0; i <= NC; ++i) cur[i] += ws[i];
+  }
 
   // forward: stage amounts (depot, modes) before each interval, after the dose; yc: central amounts after
   template <int NC, class T> void eigForwardN(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R,
-                                              std::vector<T>& w, std::vector<T> *yc) {
+                                              std::vector<T>& w, std::vector<T>& ws, std::vector<T> *yc) {
     constexpr int S = NC + 1;
     if (yc) yc->assign(R.size(), T(0.0));
     w.resize(R.size() * S);
+    bool carry = false;  // ws is only filled (and read) when a record carries a steady state
+    for (const Rec& r : R) carry = carry || (r.carry && r.ss != 0);
+    ws.assign(carry ? R.size() * S : 0, T(0.0));
     T cur[S];
     for (int i = 0; i < S; ++i) cur[i] = 0.0;
     for (size_t k = 0; k < R.size(); ++k) {
       const Rec& rc = R[k];
-      eigStart<NC>(s, ch, rc, cur);
+      eigStart<NC>(s, ch, rc, cur, carry ? &ws[k * S] : nullptr);
       for (int i = 0; i < S; ++i) w[k * S + i] = cur[i];
       eigAdvance<NC>(s, ch, cur, rc.dt, rc.rd, rc.rc);
       if (!yc) continue;
@@ -275,10 +284,10 @@ namespace lck {
     }
   }
   template <class T> void eigForward(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R, std::vector<T>& w,
-                                    std::vector<T> *yc = nullptr) {
-    if (s.nc == 1) eigForwardN<1>(s, ch, R, w, yc);
-    else if (s.nc == 2) eigForwardN<2>(s, ch, R, w, yc);
-    else eigForwardN<3>(s, ch, R, w, yc);
+                                    std::vector<T>& ws, std::vector<T> *yc = nullptr) {
+    if (s.nc == 1) eigForwardN<1>(s, ch, R, w, ws, yc);
+    else if (s.nc == 2) eigForwardN<2>(s, ch, R, w, ws, yc);
+    else eigForwardN<3>(s, ch, R, w, ws, yc);
   }
 
   // costate arithmetic with a minus: r -= c * o
@@ -466,10 +475,21 @@ namespace lck {
   }
   // no dose or event-time bars wanted (fixed doses): they are not computed
   struct EigNoBar {};
+  // the steady-state start of a record; a carried one leaves the costate of the amounts it was added to as it is
+  template <int NC, class T, class C> void eigSsRecAdj(const Rec& rc, const T *wk, EigSweep<NC, T, C>& sw,
+                                                       EigRecBar<T, C> *b) {
+    C u0[3], ud0 = sw.ud;
+    for (int j = 0; j < 3; ++j) u0[j] = sw.u[j];
+    eigSsAdj<NC>(rc, wk, sw, b);
+    if (!rc.carry) return;
+    for (int j = 0; j < 3; ++j) sw.u[j] = u0[j];
+    sw.ud = ud0;
+  }
   // seedFn(k, sy): fills the S seeds of record k; barFn(k, bar, lagOn, startOn): takes the bars of record k as soon as
   // it is done (bar.lag only holds a value when lagOn, bar.start when startOn; every other bar is zero-based)
   template <int NC, class T, class C, class SeedFn, class BarFn>
   void eigReverseN(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R, const std::vector<T>& w,
+                   const std::vector<T>& ws,
                    SeedFn&& seedFn, EigBars<C>& b, BarFn&& barFn) {
     constexpr int S = NC + 1;
     EigSweep<NC, T, C> sw(s, ch);
@@ -481,13 +501,13 @@ namespace lck {
       eigSeed<NC>(s, sy, sw);
       if constexpr (std::is_same<typename std::decay<BarFn>::type, EigNoBar>::value) {
         sw.interval(rc.dt, rc.rd, rc.rc, &w[k * S], nullptr);
-        if (rc.ss != 0) eigSsAdj<NC>(rc, &w[k * S], sw, (EigRecBar<T, C> *)nullptr);
+        if (rc.ss != 0) eigSsRecAdj<NC>(rc, rc.carry ? &ws[k * S] : &w[k * S], sw, (EigRecBar<T, C> *)nullptr);
         continue;
       } else {
       czero(bar.rc); czero(bar.rd); czero(bar.stop); czero(bar.ssStop);
       sw.interval(rc.dt, rc.rd, rc.rc, &w[k * S], &bar);
       eigStartBars<NC>(s, rc, &w[k * S], sw.u, sw.ud, bar);
-      if (rc.ss != 0) eigSsAdj<NC>(rc, &w[k * S], sw, &bar);
+      if (rc.ss != 0) eigSsRecAdj<NC>(rc, rc.carry ? &ws[k * S] : &w[k * S], sw, &bar);
       barFn(k, bar, rc.ss != 0 || rc.amt != 0.0, rc.rd != 0.0 || rc.rc != 0.0);
       }
     }
@@ -500,10 +520,11 @@ namespace lck {
   }
   template <class T, class C, class SeedFn, class BarFn>
   void eigReverse(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R, const std::vector<T>& w,
+                  const std::vector<T>& ws,
                   SeedFn&& seedFn, EigBars<C>& b, BarFn&& barFn) {
-    if (s.nc == 1) eigReverseN<1>(s, ch, R, w, seedFn, b, barFn);
-    else if (s.nc == 2) eigReverseN<2>(s, ch, R, w, seedFn, b, barFn);
-    else eigReverseN<3>(s, ch, R, w, seedFn, b, barFn);
+    if (s.nc == 1) eigReverseN<1>(s, ch, R, w, ws, seedFn, b, barFn);
+    else if (s.nc == 2) eigReverseN<2>(s, ch, R, w, ws, seedFn, b, barFn);
+    else eigReverseN<3>(s, ch, R, w, ws, seedFn, b, barFn);
   }
 
 }  // namespace lck

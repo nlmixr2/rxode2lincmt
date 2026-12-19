@@ -106,7 +106,8 @@ namespace lck {
   inline void adjSetSeed(double& c, const double *x, int) { c = x[0]; }
 
   template <class T, class C> void adjOneSet(const AdjIn& in, const Micro<AdjJet2>& m2, const EigSys<T>& es,
-                                             EigCache<T>& ch, const std::vector<T>& w, int set, int Qn,
+                                             EigCache<T>& ch, const std::vector<T>& w, const std::vector<T>& ws,
+                                             int set, int Qn,
                                              AdjOut& out) {
     const std::vector<Rec>& R = *in.rec;
     const int nA = in.ncmt + in.oral, nc = in.ncmt, S = nc + 1, nr = (int)R.size(), W = 1 + Qn;
@@ -125,7 +126,7 @@ namespace lck {
       r[6] += adjCombine(x.ssStop, a);
     };
     EigBars<C> b;
-    eigReverse(es, ch, R, w, seedFn, b, barFn);
+    eigReverse(es, ch, R, w, ws, seedFn, b, barFn);
     const int N = 2 * in.ncmt + in.oral;
     double *pb = &out.pbar[(size_t)set * N];
     adjSlots<C>(in, m2, b, N, pb);
@@ -139,9 +140,9 @@ namespace lck {
     EigSys<J> es;
     makeEig(adjLaneMicro<J>(m2, in), es);
     EigCache<J> ch;
-    std::vector<J> w;
-    eigForward(es, ch, *in.rec, w);
-    for (int s = 0; s < in.nSet; ++s) adjOneSet<J, C>(in, m2, es, ch, w, s, in.nLane, out);
+    std::vector<J> w, ws;
+    eigForward(es, ch, *in.rec, w, ws);
+    for (int s = 0; s < in.nSet; ++s) adjOneSet<J, C>(in, m2, es, ch, w, ws, s, in.nLane, out);
   }
   __attribute__((noinline)) void adjSweep(const AdjIn& in, AdjOut& out) {
     const Micro<AdjJet2> m2 = adjSlotMicro(in);
