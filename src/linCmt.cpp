@@ -377,6 +377,8 @@ typedef struct linCmtBind_s {
   // direction stride of the sentinels' which2 encoding (which1 = -39), and
   // whether the last -39 was refused (the row's encoding is then unknown)
   int etaE = RX_LINCMT_ETA_MAX, etaEbad = 0;
+  // the carry's order (which1 = -29): 1 when the model reads no second-order carry value
+  int etaOrder = 2;
   double etaTlast = NAN;
   std::vector<double> etaG, etaGG, etaS1, etaS2, etaC1, etaC2;
   // this row's dF_c/deta and d2F_c/deta2 per linear compartment c (-37/-38):
@@ -465,7 +467,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.etaPrevIdx = b->etaPrevIdx;
       keep.etaValid = b->etaValid; keep.etaScan = b->etaScan;
       keep.etaTlast = b->etaTlast; keep.etaE = b->etaE;
-      keep.etaEbad = b->etaEbad;
+      keep.etaEbad = b->etaEbad; keep.etaOrder = b->etaOrder;
       keep.etaG.swap(b->etaG); keep.etaGG.swap(b->etaGG);
       keep.etaS1.swap(b->etaS1); keep.etaS2.swap(b->etaS2);
       keep.etaC1.swap(b->etaC1); keep.etaC2.swap(b->etaC2);
@@ -3337,7 +3339,7 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 #pragma omp atomic write
     linCmtBThreadSeen[_tid] = 1;
   }
-  if (which1 <= -30 && which1 >= -39) {
+  if (which1 <= -29 && which1 >= -39) {
     return linCmtBetaSentinel(rx, ind, wsp, _t, ncmt, oral0, which1, which2, trans,
                               p1, v1, p2, p3, p4, p5, ka);
   }
@@ -3484,6 +3486,8 @@ static inline void linCmtBetaSet2(linCmtBind &wsp, std::vector<double> &v, int r
 static inline double linCmtBetaRead(const linCmtBind &wsp, int m, int which1, int which2) {
   const int E = wsp.etaE;
   if (!wsp.etaValid || which2 < 0) return NA_REAL;
+  // a first-order carry never computed the second-order values
+  if (wsp.etaOrder == 1 && (which1 == -34 || which1 == -36)) return NA_REAL;
   switch (which1) {
   case -33: return which2 < E ? wsp.etaC1[which2] : NA_REAL;
   case -34: return which2 < E*E ? wsp.etaC2[which2] : NA_REAL;
@@ -3659,7 +3663,7 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
     double val = 0.0;
     lc.linCmtEtaStep(th, A, nE, E, Guse, GGuse,
                      wsp.etaS1.data(), wsp.etaS2.data(), S1n.data(), S2n.data(),
-                     wsp.etaC1.data(), wsp.etaC2.data(), &val);
+                     wsp.etaC1.data(), wsp.etaC2.data(), &val, wsp.etaOrder);
     wsp.etaS1.swap(S1n);
     wsp.etaS2.swap(S2n);
   }
@@ -3708,7 +3712,16 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
                                  int which1, int which2, int trans,
                                  double p1, double v1, double p2, double p3,
                                  double p4, double p5, double ka) {
-  if (which1 == -39) return linCmtBetaStride(wsp, which2);
+  // every model's layout starts with -39, which puts the order back to 2; -29 follows it
+  if (which1 == -39) {
+    wsp.etaOrder = 2;
+    return linCmtBetaStride(wsp, which2);
+  }
+  // -29: the model's carry order (1 or 2), fixed by its layout
+  if (which1 == -29) {
+    wsp.etaOrder = which2 == 1 ? 1 : 2;
+    return 0.0;
+  }
   linCmtBetaAlloc(wsp);
   switch (which1) {
   case -30: linCmtBetaSet1(wsp, wsp.etaG, 7, which2, p2); return 0.0;

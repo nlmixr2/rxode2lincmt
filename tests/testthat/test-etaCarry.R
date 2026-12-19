@@ -115,3 +115,16 @@ test_that("an input a record leaves unset is zero, not the previous record's", {
   .lay <- .ecRows(ifelse(.cs$ev$time < 6, list(.early), list(.late)))
   .ecExpectFd(.cs, 1L, 1L, .lay, 2L)
 })
+
+test_that("a first-order carry (-29) gives the same gradient and no second-order reads", {
+  .cs <- .ecCase()
+  .lay <- .ecLayoutA()
+  .one <- c(.lay, list(order = 1L))
+  .r <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.lay, .one, .lay))
+  .w <- !is.na(.r$val)
+  expect_true(sum(.w) > 5L)
+  expect_equal(.r$passes[[2]]$C1[.w, ], .r$passes[[1]]$C1[.w, ], tolerance = 1e-12)
+  expect_true(all(is.na(.r$passes[[2]]$C2[.w, ])))
+  # the next second-order pass is not affected
+  expect_identical(.r$passes[[3]], .r$passes[[1]])
+})
