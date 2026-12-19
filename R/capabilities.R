@@ -1,0 +1,18 @@
+#' What the installed rxode2lincmt kernel supports, for hosts that cannot tell from its entry points
+#'
+#' The costate-sweep entry points exist since the first version of the sweep; later fixes change what a host may
+#' ask of them without adding an entry point.  A host that needs one of them asks here.
+#'
+#' * `"etaOrder1"`: the direction carry takes the first-order selector (`which1 = -29`): the model declares it reads
+#'   no second-order carry value, so a first-order pass is run.
+#' * `"sameTimeObs"`: an observation at the time of a dose record (or at an infusion stop), with no tape row of its
+#'   own, is seeded on the last row at or before it.
+#'
+#' @return character vector of capability names
+#' @examples
+#' .linCmtCapabilities()
+#' @export
+#' @keywords internal
+.linCmtCapabilities <- function() {
+  c("etaOrder1", "sameTimeObs")
+}
