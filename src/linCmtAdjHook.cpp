@@ -149,14 +149,16 @@ namespace {
   bool argsOk(const linCmtAdjArgs *a, int nt) {
     return nt > 0 && a->nSet >= 1 && modelOk(a) && lanesOk(a) && seedsOk(a);
   }
-  // the tape row of record i (-1: not on the tape); the rows are in record order
+  // the tape row that carries the state at record i; the rows are in record order.  A record at the time of the
+  // row before it (an observation at an infusion stop, or behind another record at one time) has no row of its own
+  // (dt = 0): its state is what the last row before it ended with.  -1: no row at or before it
   int tapeRowOf(const lck::TapeRow *tr, int nt, int i) {
     int lo = 0, hi = nt;
     while (lo < hi) {
       const int mid = (lo + hi) / 2;
       if (tr[mid].idx < i) lo = mid + 1; else hi = mid;
     }
-    return lo < nt && tr[lo].idx == i ? lo : -1;
+    return lo < nt && tr[lo].idx == i ? lo : lo - 1;
   }
   // the observation seeds onto the tape rows (zero elsewhere); an observation record maps to its tape row
   bool denseSeed(const linCmtAdjArgs *a, const lck::TapeRow *tr, int nt, double *d) {
