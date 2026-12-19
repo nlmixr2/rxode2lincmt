@@ -32,7 +32,9 @@
   forwardMax = 2L,
   inits = numeric(0),
   opInits = numeric(0),
-  hostIni = TRUE
+  hostIni = TRUE,
+  tape = FALSE,
+  adj = list()
 ) {
   .n <- nrow(ev)
   if (is.null(ss)) {
@@ -65,7 +67,9 @@
     as.integer(forwardMax),
     as.double(inits),
     as.double(opInits),
-    hostIni
+    hostIni,
+    tape,
+    adj
   )
 }
 

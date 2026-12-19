@@ -145,3 +145,103 @@ test_that("steady state with no dose into a valid compartment is NA", {
     expect_true(is.na(.ssCall(.ssPar, .ncmt, 0L, 0, 3L, tau = 12, amt = 100, bolusCmt = 1L)$val))
   }
 })
+
+# infusion longer than the interval: n = floor(tinf / tau) infusions overlap
+# all the time, one more during the first tinf - n * tau of each interval
+.ssRefLong <- function(par, ncmt, oral0, rate, tau, tinf) {
+  .km <- .lcRateMatrix(
+    ncmt,
+    oral0,
+    par[["cl"]],
+    par[["v"]],
+    par[["q"]],
+    par[["vp"]],
+    par[["q2"]],
+    par[["vp2"]],
+    par[["ka"]]
+  )
+  .eye <- diag(nrow(.km))
+  .r <- .ssRateFull(ncmt, oral0, rate)
+  .n <- floor(tinf / tau)
+  .t1 <- tinf - .n * tau
+  .seg <- function(.rr, .t) {
+    .e <- .lcExpm(.km, .t)
+    list(P = .e, u = solve(.km, (.e - .eye) %*% .rr))
+  }
+  .s1 <- .seg((.n + 1) * .r, .t1)
+  .s2 <- .seg(.n * .r, tau - .t1)
+  drop(solve(.eye - .s2$P %*% .s1$P, .s2$P %*% .s1$u + .s2$u))
+}
+
+for (.ncmt in 1:3) {
+  for (.oral0 in 0:1) {
+    test_that(sprintf("steady-state infusion longer than tau (ncmt %d, oral %d)", .ncmt, .oral0), {
+      .rates <- if (.oral0 == 1L) list(c(7, 0), c(0, 7)) else list(7)
+      for (.rt in .rates) {
+        for (.tinf in c(30, 24, 18)) {
+          .ref <- .ssRefLong(.ssPar, .ncmt, .oral0, .rt, 12, .tinf)
+          .r <- .ssCall(.ssPar, .ncmt, .oral0, .rt, 2L, tau = 12, tinf = .tinf)
+          expect_equal(.r$Alast[seq_len(.ncmt + .oral0)], .ref, tolerance = 1e-8, label = paste(.rt, .tinf))
+        }
+      }
+    })
+  }
+}
+
+test_that("degenerate rate sets give the matrix exponential, not NaN", {
+  # 2 cmt with cl = q = 0: no elimination, no distribution: amounts unchanged
+  .a <- linCmtModelDouble(
+    2,
+    0,
+    20,
+    0,
+    40,
+    0,
+    0,
+    0,
+    c(100, 50),
+    0,
+    2L,
+    0L,
+    1L,
+    FALSE,
+    0L,
+    0,
+    0,
+    0,
+    0L,
+    0L,
+    3L,
+    0.001
+  )
+  expect_equal(.a$Alast, c(100, 50))
+  # 3 cmt, k10 = k12 = k13 = 1/4, k21 = k31 = 1: the first bisection midpoint of
+  # the cubic root search is a critical point (p'(x) = 0)
+  .p <- c(cl = 0.25, v = 1, q = 0.25, vp = 0.25, q2 = 0.25, vp2 = 0.25)
+  .km <- .lcRateMatrix(3L, 0L, .p[["cl"]], .p[["v"]], .p[["q"]], .p[["vp"]], .p[["q2"]], .p[["vp2"]])
+  .b <- linCmtModelDouble(
+    2,
+    .p[["cl"]],
+    .p[["v"]],
+    .p[["q"]],
+    .p[["vp"]],
+    .p[["q2"]],
+    .p[["vp2"]],
+    0,
+    c(100, 0, 0),
+    0,
+    3L,
+    0L,
+    1L,
+    FALSE,
+    0L,
+    0,
+    0,
+    0,
+    0L,
+    0L,
+    3L,
+    0.001
+  )
+  expect_equal(.b$Alast, drop(.lcExpm(.km, 2) %*% c(100, 0, 0)), tolerance = 1e-10)
+})
