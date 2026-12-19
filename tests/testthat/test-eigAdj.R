@@ -49,7 +49,10 @@
   ev <- vapply(
     seq_len(nr),
     function(k) {
-      k < nr && (rec[k + 1, 7] != 0 || rec[k + 1, 4] != 0 || ((rec[k + 1, 2] + rec[k + 1, 3] != 0) != (rec[k, 2] + rec[k, 3] != 0)))
+      k < nr &&
+        (rec[k + 1, 7] != 0 ||
+          rec[k + 1, 4] != 0 ||
+          ((rec[k + 1, 2] + rec[k + 1, 3] != 0) != (rec[k, 2] + rec[k, 3] != 0)))
     },
     logical(1)
   )
@@ -59,7 +62,7 @@
       if (ev[k]) {
         next
       }
-      a[, , k, s] <- outer(seq_len(1 + nQ), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s))
+      a[,, k, s] <- outer(seq_len(1 + nQ), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s))
     }
   }
   a
@@ -159,7 +162,12 @@ test_that("record bars: dose, rates, lag (also with ss), infusion start and stop
           recU[k, 1] <- recU[k, 1] - h
           recD[k - 1, 1] <- recD[k - 1, 1] - h
           recD[k, 1] <- recD[k, 1] + h
-          expect_equal(b[, 2], (sTot(recU, seed) - sTot(recD, seed)) / (2 * h), tolerance = 1e-7, info = paste(nm, sc, k))
+          expect_equal(
+            b[, 2],
+            (sTot(recU, seed) - sTot(recD, seed)) / (2 * h),
+            tolerance = 1e-7,
+            info = paste(nm, sc, k)
+          )
         }
       }
     }
