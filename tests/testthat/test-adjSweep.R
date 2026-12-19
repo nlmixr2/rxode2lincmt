@@ -39,7 +39,7 @@
   obs <- which(ev$cmt < 0)
   a <- array(0, c(1 + Q, nA, length(obs), nSet))
   for (s in seq_len(nSet)) {
-    a[seq_len(1 + Q), seq_len(nA), seq_along(obs), s] <- outer(
+    a[,,, s] <- outer(
       outer(seq_len(1 + Q), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 2 * s)),
       0.5 + sin(seq_along(obs)),
       "*"
@@ -106,8 +106,7 @@ test_that("the entry equals the forward lanes on mixed dosing (bolus, infusion, 
         sd <- array(0, c(1 + Q, nA, nt, 2L))
         keep <- r$tape$rows[, 1] + 1L
         obs <- which(ev1$cmt < 0)
-        sd[seq_len(dim(sd)[1]), seq_len(dim(sd)[2]), match(obs, keep, 0L), seq_len(dim(sd)[4])] <-
-          seed[seq_len(dim(seed)[1]), seq_len(dim(seed)[2]), obs %in% keep, seq_len(dim(seed)[4]), drop = FALSE]
+        sd[,, match(obs, keep, 0L), ] <- seed[,, obs %in% keep, , drop = FALSE]
         ref <- .lcAdjEig(m$ncmt, m$oral, 1L, th, lane, R, 2L, sd)
         info <- paste(nm, kind, Q)
         expect_equal(r$adj$pbar, ref$pbar, tolerance = 1e-12, info = info)
@@ -299,8 +298,7 @@ test_that("the entry's F, lag, rate and duration bars equal central differences 
         sd <- array(0, c(1 + Q, nA, nt, 2L))
         keep <- r1$tape$rows[, 1] + 1L
         obs <- which(ev$cmt < 0)
-        sd[seq_len(dim(sd)[1]), seq_len(dim(sd)[2]), match(obs, keep, 0L), seq_len(dim(sd)[4])] <-
-          sd1[seq_len(dim(sd1)[1]), seq_len(dim(sd1)[2]), obs %in% keep, seq_len(dim(sd1)[4]), drop = FALSE]
+        sd[,, match(obs, keep, 0L), ] <- sd1[,, obs %in% keep, , drop = FALSE]
         ref <- .lcAdjEig(m$ncmt, m$oral, 1L, th, lane, .asRecs(r1$tape, m), 2L, sd)
         expect_equal(r1$adj$pbar, ref$pbar, tolerance = 1e-12, info = paste(info, "pbar", Q))
         expect_equal(r1$adj$rbar, ref$rbar, tolerance = 1e-12, info = paste(info, "rbar", Q))
