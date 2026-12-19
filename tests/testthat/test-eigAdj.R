@@ -49,7 +49,10 @@
   ev <- vapply(
     seq_len(nr),
     function(k) {
-      k < nr && (R[k + 1, 7] != 0 || R[k + 1, 4] != 0 || ((R[k + 1, 2] + R[k + 1, 3] != 0) != (R[k, 2] + R[k, 3] != 0)))
+      k < nr &&
+        (R[k + 1, 7] != 0 ||
+          R[k + 1, 4] != 0 ||
+          ((R[k + 1, 2] + R[k + 1, 3] != 0) != (R[k, 2] + R[k, 3] != 0)))
     },
     logical(1)
   )
@@ -159,7 +162,12 @@ test_that("record bars: dose, rates, lag (also with ss), infusion start and stop
           Ru[k, 1] <- Ru[k, 1] - h
           Rd[k - 1, 1] <- Rd[k - 1, 1] - h
           Rd[k, 1] <- Rd[k, 1] + h
-          expect_equal(b[, 2], (sTot(Ru, seed) - sTot(Rd, seed)) / (2 * h), tolerance = 1e-7, info = paste(nm, sc, k))
+          expect_equal(
+            b[, 2],
+            (sTot(Ru, seed) - sTot(Rd, seed)) / (2 * h),
+            tolerance = 1e-7,
+            info = paste(nm, sc, k)
+          )
         }
       }
     }
