@@ -4,6 +4,9 @@
 #endif
 #define USE_FC_LEN_T
 #define STRICT_R_HEADERS
+#ifndef R_NO_REMAP
+#define R_NO_REMAP // Rinternals.h length() would clash with the standard library (macOS)
+#endif
 #define _(String) (String)
 #include <R.h>
 #include <Rinternals.h>
