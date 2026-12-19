@@ -128,3 +128,13 @@ test_that("a first-order carry (-29) gives the same gradient and no second-order
   # the next second-order pass is not affected
   expect_identical(.r$passes[[3]], .r$passes[[1]])
 })
+
+test_that("two identical advances of a record equal one (the solve runs -32 twice per record)", {
+  # dydt() and the output function both advance the carry at the same record
+  .cs <- .ecCase()
+  .lay <- .ecLayoutA()
+  .r <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.lay, c(.lay, list(advances = 2L)), .lay))
+  expect_true(any(.r$passes[[1]]$C1 != 0))
+  expect_identical(.r$passes[[2]], .r$passes[[1]])
+  expect_identical(.r$passes[[3]], .r$passes[[1]])
+})

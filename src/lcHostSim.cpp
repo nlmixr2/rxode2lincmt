@@ -560,14 +560,17 @@ static List lcSimAdj(lcSim& sim, List adj) {
 
 // One pass's direction layout: G (7 x E), GG (7 x E x E), F (4 x E), FF
 // (4 x E x E), each either one block for every record or one per record.
-// A pass may also hold order = 1: the first-order carry (-29), whose C2 reads are NA.
+// A pass may also hold order = 1: the first-order carry (-29), whose C2 reads are NA, and
+// advances = k: the advance (-32) runs k times per row (the solve runs it twice per record).
 struct lcSimEtaPass {
   NumericVector in[4];
   int base[4];
   int order;
+  int advances;
 
   lcSimEtaPass(List ps, int n) {
     order = ps.containsElementNamed("order") ? as<int>(ps["order"]) : 2;
+    advances = ps.containsElementNamed("advances") ? as<int>(ps["advances"]) : 1;
     const int E = LCSIM_ETA_MAX;
     const char *nm[4] = {"G", "GG", "F", "FF"};
     const int b[4] = {7*E, 7*E*E, 4*E, 4*E*E};
@@ -620,13 +623,16 @@ static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
                         NumericMatrix &C1, NumericMatrix &C2) {
   const int E = LCSIM_ETA_MAX;
   sim.call(i, -1, -1);
-  // every model's layout starts with the stride (-39), which also resets the carry order
-  sim.call(i, -39, E);
-  lcSimEtaSet(sim, i, -30, -31, 7, ps.row(0, i), ps.row(1, i));
-  lcSimEtaSet(sim, i, -37, -38, 4, ps.row(2, i), ps.row(3, i));
-  // a first-order pass declares it as the generated model does (-29), every row
-  if (ps.order == 1) sim.call(i, -29, 1);
-  sim.call(i, -32, 0);
+  // the solve repeats the whole record: the inputs, then the advance
+  for (int k = 0; k < ps.advances; k++) {
+    // every model's layout starts with the stride (-39), which also resets the carry order
+    sim.call(i, -39, E);
+    lcSimEtaSet(sim, i, -30, -31, 7, ps.row(0, i), ps.row(1, i));
+    lcSimEtaSet(sim, i, -37, -38, 4, ps.row(2, i), ps.row(3, i));
+    // a first-order pass declares it as the generated model does (-29), every row
+    if (ps.order == 1) sim.call(i, -29, 1);
+    sim.call(i, -32, 0);
+  }
   for (int a = 0; a < E; a++) {
     C1(i, a) = sim.call(i, -33, a);
     for (int b = 0; b < E; b++) C2(i, a*E + b) = sim.call(i, -34, a*E + b);
