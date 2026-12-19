@@ -9,6 +9,10 @@
 #include <cstring>
 #include "lcHost.h"
 #include "linCmtSensType.h"
+#include "linCmtTape.h"
+#include "linCmtAdjApi.h"
+extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, int trans, const double *th, int nth,
+                                 double *rep);
 
 using namespace Rcpp;
 
@@ -23,6 +27,9 @@ extern "C" void ensureLinCmtA(int nCores);
 extern "C" void ensureLinCmtB(int nCores);
 extern "C" void linCmtFreeInd(rx_solving_options_ind *ind);
 extern "C" void linCmtBindFree(rx_solving_options_ind *ind);
+extern "C" void linCmtAdjTape(rx_solving_options_ind *ind, int on);
+extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n);
+extern "C" int linCmtAdjSweep(rx_solving_options_ind *ind, linCmtAdjArgs *a);
 
 // One struct per host prefix, with exactly the listed fields
 #define LCSIM_FLD_(s, f, t, d) LCSIM_##s(f, t, d)
@@ -334,6 +341,34 @@ struct lcSim {
     }
   }
 
+  // the tape rows (idx, dt, rd, rc, ss, tau, tinf, amt, cmt, amounts before) and the replay of each row through
+  // the kernel's own step (dose of the ss kind, then the interval): to compare with the solve's amounts
+  List replayTape() {
+    int nt = 0;
+    const lck::TapeRow *tr = (const lck::TapeRow*)linCmtAdjTapeRows((rx_solving_options_ind*)&ind, &nt);
+    NumericMatrix rows(nt, 9), bef(nt, m), rep(nt, m), aft(nt, m), tafter(nt, m);
+    std::vector<double> th(7 * (size_t)n), rp((size_t)nt * m);
+    for (int i = 0; i < n; i++) {
+      for (int l = 0; l < 2 * ncmt; l++) th[7 * (size_t)i + l] = theta(i, l);
+      th[7 * (size_t)i + 2 * ncmt] = theta(i, 6);
+    }
+    linCmtTapeReplay(tr, nt, ncmt, oral0, trans, th.data(), n, rp.data());
+    for (int k = 0; k < nt; k++) {
+      const lck::Rec &r = tr[k].rec;
+      const int i = tr[k].idx;
+      const double v[9] = {(double)i, r.dt, r.rd, r.rc, (double)r.ss, r.tau, r.tinf, r.amt, (double)r.cmt};
+      for (int j = 0; j < 9; j++) rows(k, j) = v[j];
+      for (int j = 0; j < m; j++) {
+        bef(k, j) = tr[k].before[j];
+        rep(k, j) = rp[(size_t)k * m + j];
+        aft(k, j) = solve[(size_t)i * neq + j];
+        tafter(k, j) = tr[k].after[j];
+      }
+    }
+    return List::create(_["rows"] = rows, _["before"] = bef, _["replay"] = rep, _["after"] = aft,
+                       _["tapeAfter"] = tafter);
+  }
+
   void state(NumericMatrix &out) const {
     for (int i = 0; i < n; i++) {
       for (int j = 0; j < neq; j++) out(i, j) = solve[(size_t)i*neq + j];
@@ -370,6 +405,8 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
     }
   }
 }
+
+static List lcSimAdj(lcSim& sim, List adj);
 
 //' Solve one synthetic subject through linCmtA()/linCmtB() (test hook)
 //'
@@ -417,6 +454,7 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 //'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 //'   send it
+//' @param adj list (th, lane, nSet, obsRow, seed) for the costate sweep entry on the tape, or empty
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
 //'   value), `state` (solve buffer, one row per record) and `calls` (output
 //'   pass results of `calls`, one row per record)
@@ -430,7 +468,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                    IntegerVector ss, NumericVector ssTau, NumericVector ssVar,
                    IntegerVector ssCmt, int lagMask, int originMask, int hPar,
                    double hStep, int forwardMax, NumericVector inits,
-                   NumericVector opInits, bool hostIni) {
+                   NumericVector opInits, bool hostIni, bool tape, List adj) {
   int n = t.size();
   int m = ncmt + oral0;
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
@@ -465,12 +503,41 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
     sim.h = hKeep;
     sim.freeInd();
   }
+  if (tape) linCmtAdjTape((rx_solving_options_ind*)&sim.ind, 1);
   sim.solvePass(val);
   sim.outputPass(calls, callVal, lhs, callOut);
   sim.state(state);
+  List tp = tape ? sim.replayTape() : List();
+  List ad = (tape && adj.size() > 0) ? lcSimAdj(sim, adj) : List();
+  if (tape) linCmtAdjTape((rx_solving_options_ind*)&sim.ind, 0);
   sim.unbind();
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
-                      _["calls"] = callOut);
+                      _["calls"] = callOut, _["tape"] = tp, _["adj"] = ad);
+}
+
+// The entry linCmtAdjSweep on the simulated subject's tape.  adj: th, lane, nSet, obsRow (record indices), seed
+// (the layout of linCmtAdjApi.h); returns pbar [nSet x slot], rbar [(nSet * nTape) x 7], nTape, why, ok
+static List lcSimAdj(lcSim& sim, List adj) {
+  NumericVector th = adj["th"], seed = adj["seed"];
+  IntegerVector lane = adj["lane"], obsRow = adj["obsRow"];
+  const int nSet = as<int>(adj["nSet"]), N = 2 * sim.ncmt + sim.oral0;
+  int nt = 0;
+  linCmtAdjTapeRows((rx_solving_options_ind*)&sim.ind, &nt);
+  linCmtAdjArgs a;
+  std::vector<double> pb((size_t)nSet * N), rb((size_t)nSet * nt * 7);
+  std::vector<int> ti(nt);
+  a.ncmt = sim.ncmt; a.oral = sim.oral0; a.trans = sim.trans; a.th = th.begin();
+  a.nLane = lane.size(); a.lane = lane.begin(); a.nSet = nSet; a.nObs = obsRow.size();
+  a.obsRow = obsRow.begin(); a.seed = seed.begin(); a.pbar = pb.data(); a.rbar = rb.data(); a.tapeIdx = ti.data();
+  const int ok = linCmtAdjSweep((rx_solving_options_ind*)&sim.ind, &a);
+  NumericMatrix P(nSet, N), Rb(nSet * nt, 7);
+  for (int s = 0; s < nSet; s++) {
+    for (int l = 0; l < N; l++) P(s, l) = pb[(size_t)s * N + l];
+    for (int k = 0; k < nt; k++)
+      for (int j = 0; j < 7; j++) Rb(s * nt + k, j) = rb[((size_t)s * nt + k) * 7 + j];
+  }
+  return List::create(_["pbar"] = P, _["rbar"] = Rb, _["nTape"] = nt,
+                       _["tapeIdx"] = IntegerVector(ti.begin(), ti.end()), _["why"] = a.why, _["ok"] = ok);
 }
 
 // linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's default stride (no -39)
