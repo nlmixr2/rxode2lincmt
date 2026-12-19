@@ -65,7 +65,7 @@ namespace lck {
     const Micro<AdjJet2>& m2;
     EigSys<J> es;
     EigCache<J> ch;
-    std::vector<J> w;
+    std::vector<J> w, ws;
     ObsLanesQ(const AdjIn& all, int c, int n, const Micro<AdjJet2>& m) : in(all), c0(c), m2(m) {
       in.nLane = n;
       for (int e = 0; e < n; ++e) in.lane[e] = all.lane[c + e];
@@ -73,7 +73,7 @@ namespace lck {
     }
     void forward(const std::vector<int>& row, int nLane, double *g) override {
       std::vector<J> yc;
-      eigForward(es, ch, *in.rec, w, &yc);
+      eigForward(es, ch, *in.rec, w, ws, &yc);
       for (size_t o = 0; o < row.size(); ++o)
         for (int e = 0; e < in.nLane; ++e) g[o * nLane + c0 + e] = row[o] < 0 ? 0.0 : yc[row[o]].g_[e];
     }
@@ -89,7 +89,7 @@ namespace lck {
         }
       };
       EigBars<C> b;
-      eigReverse(es, ch, *in.rec, w, seedFn, b, EigNoBar());
+      eigReverse(es, ch, *in.rec, w, ws, seedFn, b, EigNoBar());
       add(b.ka, m2.ka, nLane, H, p);
       add(b.k10, m2.k10, nLane, H, p);
       if (in.ncmt > 1) { add(b.k12, m2.k12, nLane, H, p); add(b.k21, m2.k21, nLane, H, p); }
