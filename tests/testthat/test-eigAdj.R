@@ -124,7 +124,7 @@ test_that("record bars: dose, rates, lag (also with ss), infusion start and stop
   for (nm in c("P1", "P2", "P3", "IV2")) {
     m <- .eaTheta[[nm]]
     nA <- m$ncmt + m$oral
-    S <- function(R, seed) .eaObj(m, R, seed)
+    sTot <- function(R, seed) .eaObj(m, R, seed)
     for (sc in c("bolus", "ss1", "ss2", "ss3", "inf")) {
       R <- .eaRec(sc, m$oral)
       seed <- .eaSeed(R, nA, length(m$lane))
@@ -136,21 +136,21 @@ test_that("record bars: dose, rates, lag (also with ss), infusion start and stop
           # dose bar per unit amount, F bar = dose * amt
           R0 <- R
           R0[k, 7] <- 0
-          expect_equal(b[, 1] * R[k, 7], S(R, seed) - S(R0, seed), tolerance = 1e-10)
+          expect_equal(b[, 1] * R[k, 7], sTot(R, seed) - sTot(R0, seed), tolerance = 1e-10)
         }
         if (R[k, 3] != 0 && R[k, 4] == 0) {
           h <- 1e-4 * R[k, 3]
           Ru <- Rd <- R
           Ru[k, 3] <- Ru[k, 3] + h
           Rd[k, 3] <- Rd[k, 3] - h
-          expect_equal(b[, 5], (S(Ru, seed) - S(Rd, seed)) / (2 * h), tolerance = 1e-7)
+          expect_equal(b[, 5], (sTot(Ru, seed) - sTot(Rd, seed)) / (2 * h), tolerance = 1e-7)
         }
         if (R[k, 2] != 0 && R[k, 4] == 0) {
           h <- 1e-4 * R[k, 2]
           Ru <- Rd <- R
           Ru[k, 2] <- Ru[k, 2] + h
           Rd[k, 2] <- Rd[k, 2] - h
-          expect_equal(b[, 6], (S(Ru, seed) - S(Rd, seed)) / (2 * h), tolerance = 1e-7)
+          expect_equal(b[, 6], (sTot(Ru, seed) - sTot(Rd, seed)) / (2 * h), tolerance = 1e-7)
         }
         if (k > 1 && ((R[k, 4] != 0 && R[k, 4] < 3) || (sc == "bolus" && R[k, 4] == 0 && R[k, 7] != 0))) {
           h <- 1e-4 # lag: the record starts later, the interval before it is longer
@@ -159,7 +159,7 @@ test_that("record bars: dose, rates, lag (also with ss), infusion start and stop
           Ru[k, 1] <- Ru[k, 1] - h
           Rd[k - 1, 1] <- Rd[k - 1, 1] - h
           Rd[k, 1] <- Rd[k, 1] + h
-          expect_equal(b[, 2], (S(Ru, seed) - S(Rd, seed)) / (2 * h), tolerance = 1e-7, info = paste(nm, sc, k))
+          expect_equal(b[, 2], (sTot(Ru, seed) - sTot(Rd, seed)) / (2 * h), tolerance = 1e-7, info = paste(nm, sc, k))
         }
       }
     }
