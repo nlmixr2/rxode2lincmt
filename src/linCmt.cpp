@@ -380,6 +380,8 @@ typedef struct linCmtBind_s {
   // the carry's order (which1 = -29): 1 when the model reads no second-order carry value
   int etaOrder = 2;
   double etaTlast = NAN;
+  // the last advance's row, time, parameters and inputs: the same advance again is a no-op
+  std::vector<double> etaSig, etaScratch;
   std::vector<double> etaG, etaGG, etaS1, etaS2, etaC1, etaC2;
   // this row's dF_c/deta and d2F_c/deta2 per linear compartment c (-37/-38):
   // a bolus into c on this row enters as F(eta)*amt
@@ -3634,6 +3636,20 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
     if (wsp.etaScan) wsp.etaValid = 0;
   }
   int idx = IND(ind, idx);
+  // The solve's dydt() and the output function both run this advance for a record
+  // (and so does a read-back pass of a one-record subject): with the same row, time,
+  // parameters and inputs the second advance would restart the carry and lose the
+  // first one's values.  It gives the same values, so it is skipped.
+  std::vector<double> &sig = wsp.etaScratch;
+  sig.assign({(double)idx, _t, p1, v1, p2, p3, p4, p5, ka});
+  for (const std::vector<double> *v : {&wsp.etaG, &wsp.etaGG, &wsp.etaF1, &wsp.etaF2}) {
+    sig.insert(sig.end(), v->begin(), v->end());
+  }
+  if (wsp.etaSig.size() == sig.size() && wsp.etaPrevIdx >= 0 &&
+      memcmp(wsp.etaSig.data(), sig.data(), sig.size()*sizeof(double)) == 0) {
+    return;
+  }
+  wsp.etaSig.swap(sig);
   bool restart = linCmtBetaRestart(wsp, ind, idx, _t);
   wsp.etaN = (restart || wsp.etaNrow > wsp.etaN) ? wsp.etaNrow : wsp.etaN;
   wsp.etaNrow = 0;
