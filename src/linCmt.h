@@ -2077,7 +2077,6 @@ namespace stan {
         double vc=0;
         return adjustF(ret0, theta, vc);
       }
-
     };
 
     // Double initialization need to be outside of the linCmtStan struct

@@ -35,12 +35,12 @@
   }
   ss
 }
-.asSeed <- function(ev, nA, Q, nSet) {
+.asSeed <- function(ev, nA, nQ, nSet) {
   obs <- which(ev$cmt < 0)
-  a <- array(0, c(1 + Q, nA, length(obs), nSet))
+  a <- array(0, c(1 + nQ, nA, length(obs), nSet))
   for (s in seq_len(nSet)) {
-    a[,,, s] <- outer(
-      outer(seq_len(1 + Q), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 2 * s)),
+    a[, , , s] <- outer(
+      outer(seq_len(1 + nQ), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 2 * s)),
       0.5 + sin(seq_along(obs)),
       "*"
     )
@@ -49,17 +49,17 @@
 }
 # the record sequence of the tape: dt rd rc ss tau tinf amt cmt, the bolus dose = amounts on entry - previous end
 .asRecs <- function(tp, m) {
-  R <- tp$rows[, 2:9, drop = FALSE]
+  rec <- tp$rows[, 2:9, drop = FALSE]
   nA <- m$ncmt + m$oral
-  for (k in seq_len(nrow(R))) {
-    if (R[k, 4] != 0) {
+  for (k in seq_len(nrow(rec))) {
+    if (rec[k, 4] != 0) {
       next
     }
     d <- tp$before[k, ] - (if (k > 1) tp$replay[k - 1, ] else numeric(nA))
     j <- which.max(abs(d))
-    if (abs(d[j]) > 1e-9 * max(abs(tp$before[k, j]), 1e-300)) R[k, 7:8] <- c(d[j], j - 1)
+    if (abs(d[j]) > 1e-9 * max(abs(tp$before[k, j]), 1e-300)) rec[k, 7:8] <- c(d[j], j - 1)
   }
-  R
+  rec
 }
 .asRun <- function(m, ev, ss, th, lane, nSet, seed) {
   nt <- nrow(ev)
@@ -93,22 +93,22 @@ test_that("the entry equals the forward lanes on mixed dosing (bolus, infusion, 
         ev1$rate[1] <- 100
       }
       th <- .asSlots(m)
-      N <- length(th)
-      for (lane in list(integer(0), c(0L, 1L), unique(c(0L, 1L, N - 1L)))) {
-        Q <- length(lane)
-        seed <- .asSeed(ev1, nA, Q, 2L)
+      nTh <- length(th)
+      for (lane in list(integer(0), c(0L, 1L), unique(c(0L, 1L, nTh - 1L)))) {
+        nQ <- length(lane)
+        seed <- .asSeed(ev1, nA, nQ, 2L)
         r <- .asRun(m, ev1, ss, th, lane, 2L, seed)
         expect_identical(r$adj$why, 0L)
         nt <- r$adj$nTape
         expect_equal(r$adj$tapeIdx, r$tape$rows[, 1])
         expect_equal(r$tape$replay, r$tape$tapeAfter, tolerance = 1e-13, info = paste(nm, kind, "after"))
-        R <- .asRecs(r$tape, m)
-        sd <- array(0, c(1 + Q, nA, nt, 2L))
+        rec <- .asRecs(r$tape, m)
+        sd <- array(0, c(1 + nQ, nA, nt, 2L))
         keep <- r$tape$rows[, 1] + 1L
         obs <- which(ev1$cmt < 0)
-        sd[,, match(obs, keep, 0L), ] <- seed[,, obs %in% keep, , drop = FALSE]
-        ref <- .lcAdjEig(m$ncmt, m$oral, 1L, th, lane, R, 2L, sd)
-        info <- paste(nm, kind, Q)
+        sd[, , match(obs, keep, 0L), ] <- seed[, , obs %in% keep, , drop = FALSE]
+        ref <- .lcAdjEig(m$ncmt, m$oral, 1L, th, lane, rec, 2L, sd)
+        info <- paste(nm, kind, nQ)
         expect_equal(r$adj$pbar, ref$pbar, tolerance = 1e-12, info = info)
         expect_equal(r$adj$rbar, ref$rbar, tolerance = 1e-12, info = info)
         expect_equal(r$adj$pbar, ref$ref, tolerance = 1e-9, info = info)
@@ -285,17 +285,17 @@ test_that("the entry's F, lag, rate and duration bars equal central differences 
       expect_equal(unname(rate * rBar), fF2, tolerance = 1e-7, info = paste(info, "F inf dur fixed"))
       # the gradient equals the forward lanes of the kernel
       for (lane in list(integer(0), c(0L, 1L))) {
-        Q <- length(lane)
-        sd1 <- .asSeed(ev, nA, Q, 2L)
+        nQ <- length(lane)
+        sd1 <- .asSeed(ev, nA, nQ, 2L)
         r1 <- .asRun(m, ev, ss, th, lane, 2L, sd1)
         nt <- r1$adj$nTape
-        sd <- array(0, c(1 + Q, nA, nt, 2L))
+        sd <- array(0, c(1 + nQ, nA, nt, 2L))
         keep <- r1$tape$rows[, 1] + 1L
         obs <- which(ev$cmt < 0)
-        sd[,, match(obs, keep, 0L), ] <- sd1[,, obs %in% keep, , drop = FALSE]
+        sd[, , match(obs, keep, 0L), ] <- sd1[, , obs %in% keep, , drop = FALSE]
         ref <- .lcAdjEig(m$ncmt, m$oral, 1L, th, lane, .asRecs(r1$tape, m), 2L, sd)
-        expect_equal(r1$adj$pbar, ref$pbar, tolerance = 1e-12, info = paste(info, "pbar", Q))
-        expect_equal(r1$adj$rbar, ref$rbar, tolerance = 1e-12, info = paste(info, "rbar", Q))
+        expect_equal(r1$adj$pbar, ref$pbar, tolerance = 1e-12, info = paste(info, "pbar", nQ))
+        expect_equal(r1$adj$rbar, ref$rbar, tolerance = 1e-12, info = paste(info, "rbar", nQ))
       }
     }
   }

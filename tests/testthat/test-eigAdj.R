@@ -15,69 +15,69 @@
 .eaRec <- function(sc, oral) {
   ev <- c(0, 1, 3, 6, 24, 25, 27, 30, 48, 49, 52, 72, 73, 76, 96, 97, 100)
   dose <- c(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0)
-  R <- cbind(diff(ev), 0, 0, 0, 24, 0, 500 * dose, 0)
+  rec <- cbind(diff(ev), 0, 0, 0, 24, 0, 500 * dose, 0)
   if (sc == "bolus" && oral) {
-    R[c(5, 12), 8] <- 1
+    rec[c(5, 12), 8] <- 1
   }
   if (sc == "inf") {
-    R[5:8, if (oral) 2 else 3] <- 40
-    R[10, 3] <- 30
-    if (oral) R[10, 2] <- 12
+    rec[5:8, if (oral) 2 else 3] <- 40
+    rec[10, 3] <- 30
+    if (oral) rec[10, 2] <- 12
   }
   if (sc == "ss1") {
-    R[1, 4:5] <- c(1, 24)
-    R[9, c(4, 5, 8)] <- c(1, 12, oral)
+    rec[1, 4:5] <- c(1, 24)
+    rec[9, c(4, 5, 8)] <- c(1, 12, oral)
   }
   if (sc == "ss2") {
-    R[1, c(4, 5, 6, 1, 7)] <- c(2, 24, 2, 1, 0)
-    R[1, if (oral) 2 else 3] <- 60
-    R[9, c(4, 5, 6, 1, 3, 7)] <- c(2, 24, 3, 1, 20, 0)
-    if (oral) R[9, 2] <- 15
+    rec[1, c(4, 5, 6, 1, 7)] <- c(2, 24, 2, 1, 0)
+    rec[1, if (oral) 2 else 3] <- 60
+    rec[9, c(4, 5, 6, 1, 3, 7)] <- c(2, 24, 3, 1, 20, 0)
+    if (oral) rec[9, 2] <- 15
   }
   if (sc == "ss3") {
-    R[1, c(4, 3, 7)] <- c(3, 20, 0)
-    R[12, c(4, 3, 7)] <- c(3, 7, 0)
-    if (oral) R[12, 2] <- 5
+    rec[1, c(4, 3, 7)] <- c(3, 20, 0)
+    rec[12, c(4, 3, 7)] <- c(3, 7, 0)
+    if (oral) rec[12, 2] <- 5
   }
-  R
+  rec
 }
 .eaScn <- c("bolus", "inf", "ss1", "ss2", "ss3")
 
 # seeds [set][rec][amount][1 + Q], none on the records that end in an event (kinks of the time bars)
-.eaSeed <- function(R, nA, Q, nSet = 2L) {
-  nr <- nrow(R)
+.eaSeed <- function(rec, nA, nQ, nSet = 2L) {
+  nr <- nrow(rec)
   ev <- vapply(
     seq_len(nr),
     function(k) {
-      k < nr && (R[k + 1, 7] != 0 || R[k + 1, 4] != 0 || ((R[k + 1, 2] + R[k + 1, 3] != 0) != (R[k, 2] + R[k, 3] != 0)))
+      k < nr && (rec[k + 1, 7] != 0 || rec[k + 1, 4] != 0 || ((rec[k + 1, 2] + rec[k + 1, 3] != 0) != (rec[k, 2] + rec[k, 3] != 0)))
     },
     logical(1)
   )
-  a <- array(0, c(1 + Q, nA, nr, nSet))
+  a <- array(0, c(1 + nQ, nA, nr, nSet))
   for (s in seq_len(nSet)) {
     for (k in seq_len(nr)) {
       if (ev[k]) {
         next
       }
-      a[,, k, s] <- outer(seq_len(1 + Q), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s))
+      a[, , k, s] <- outer(seq_len(1 + nQ), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s))
     }
   }
   a
 }
-.eaRun <- function(m, R, seed, th = m$th, lane = m$lane) {
-  .lcAdjEig(m$ncmt, m$oral, 1L, th, lane, R, dim(seed)[4], seed)
+.eaRun <- function(m, rec, seed, th = m$th, lane = m$lane) {
+  .lcAdjEig(m$ncmt, m$oral, 1L, th, lane, rec, dim(seed)[4], seed)
 }
-.eaObj <- function(m, R, seed, th = m$th) .eaRun(m, R, seed, th)$S
+.eaObj <- function(m, rec, seed, th = m$th) .eaRun(m, rec, seed, th)$S
 
 test_that("slot bars equal the forward lanes (all amounts seeded, every lane count)", {
   for (nm in names(.eaTheta)) {
     m <- .eaTheta[[nm]]
     nA <- m$ncmt + m$oral
     for (sc in .eaScn) {
-      R <- .eaRec(sc, m$oral)
+      rec <- .eaRec(sc, m$oral)
       for (lane in list(integer(0), m$lane[1], m$lane)) {
-        seed <- .eaSeed(R, nA, length(lane))
-        o <- .eaRun(m, R, seed, lane = lane)
+        seed <- .eaSeed(rec, nA, length(lane))
+        o <- .eaRun(m, rec, seed, lane = lane)
         expect_equal(o$pbar, o$ref, tolerance = 1e-9, info = paste(nm, sc, length(lane)))
       }
     }
@@ -91,10 +91,10 @@ test_that("slot bars equal the forward lanes at k21 == k31 and next to it", {
     th <- c(4, 40, 8, 80, 3, 30 / (1 + gap), 1)
     m <- list(ncmt = 3L, oral = 1L, th = th)
     for (sc in .eaScn) {
-      R <- .eaRec(sc, 1L)
+      rec <- .eaRec(sc, 1L)
       for (lane in list(integer(0), 0L, 0:6)) {
-        seed <- .eaSeed(R, 4L, length(lane))
-        o <- .eaRun(m, R, seed, lane = lane)
+        seed <- .eaSeed(rec, 4L, length(lane))
+        o <- .eaRun(m, rec, seed, lane = lane)
         expect_equal(o$pbar, o$ref, tolerance = 1e-10, info = paste(gap, sc, length(lane)))
       }
     }
@@ -104,15 +104,15 @@ test_that("slot bars equal the forward lanes at k21 == k31 and next to it", {
 test_that("slot bars equal central differences of the forward objective", {
   for (nm in c("P1", "P2", "P3", "IV2")) {
     m <- .eaTheta[[nm]]
-    R <- .eaRec("ss2", m$oral)
-    seed <- .eaSeed(R, m$ncmt + m$oral, length(m$lane))
-    o <- .eaRun(m, R, seed)
+    rec <- .eaRec("ss2", m$oral)
+    seed <- .eaSeed(rec, m$ncmt + m$oral, length(m$lane))
+    o <- .eaRun(m, rec, seed)
     for (l in seq_along(m$th)) {
       h <- 1e-5 * m$th[l]
       up <- dn <- m$th
       up[l] <- up[l] + h
       dn[l] <- dn[l] - h
-      fd <- (.eaObj(m, R, seed, up) - .eaObj(m, R, seed, dn)) / (2 * h)
+      fd <- (.eaObj(m, rec, seed, up) - .eaObj(m, rec, seed, dn)) / (2 * h)
       expect_equal(unname(o$pbar[, l]), fd, tolerance = 1e-6, info = paste(nm, l))
     }
   }
@@ -124,42 +124,42 @@ test_that("record bars: dose, rates, lag (also with ss), infusion start and stop
   for (nm in c("P1", "P2", "P3", "IV2")) {
     m <- .eaTheta[[nm]]
     nA <- m$ncmt + m$oral
-    S <- function(R, seed) .eaObj(m, R, seed)
+    sTot <- function(rec, seed) .eaObj(m, rec, seed)
     for (sc in c("bolus", "ss1", "ss2", "ss3", "inf")) {
-      R <- .eaRec(sc, m$oral)
-      seed <- .eaSeed(R, nA, length(m$lane))
-      o <- .eaRun(m, R, seed)
-      nr <- nrow(R)
+      rec <- .eaRec(sc, m$oral)
+      seed <- .eaSeed(rec, nA, length(m$lane))
+      o <- .eaRun(m, rec, seed)
+      nr <- nrow(rec)
       for (k in seq_len(nr)) {
         b <- o$rbar[(seq_len(2) - 1) * nr + k, , drop = FALSE]
-        if (R[k, 4] == 0 && R[k, 7] != 0) {
+        if (rec[k, 4] == 0 && rec[k, 7] != 0) {
           # dose bar per unit amount, F bar = dose * amt
-          R0 <- R
-          R0[k, 7] <- 0
-          expect_equal(b[, 1] * R[k, 7], S(R, seed) - S(R0, seed), tolerance = 1e-10)
+          rec0 <- rec
+          rec0[k, 7] <- 0
+          expect_equal(b[, 1] * rec[k, 7], S(rec, seed) - S(rec0, seed), tolerance = 1e-10)
         }
-        if (R[k, 3] != 0 && R[k, 4] == 0) {
-          h <- 1e-4 * R[k, 3]
-          Ru <- Rd <- R
-          Ru[k, 3] <- Ru[k, 3] + h
-          Rd[k, 3] <- Rd[k, 3] - h
-          expect_equal(b[, 5], (S(Ru, seed) - S(Rd, seed)) / (2 * h), tolerance = 1e-7)
+        if (rec[k, 3] != 0 && rec[k, 4] == 0) {
+          h <- 1e-4 * rec[k, 3]
+          recU <- recD <- rec
+          recU[k, 3] <- recU[k, 3] + h
+          recD[k, 3] <- recD[k, 3] - h
+          expect_equal(b[, 5], (S(recU, seed) - S(recD, seed)) / (2 * h), tolerance = 1e-7)
         }
-        if (R[k, 2] != 0 && R[k, 4] == 0) {
-          h <- 1e-4 * R[k, 2]
-          Ru <- Rd <- R
-          Ru[k, 2] <- Ru[k, 2] + h
-          Rd[k, 2] <- Rd[k, 2] - h
-          expect_equal(b[, 6], (S(Ru, seed) - S(Rd, seed)) / (2 * h), tolerance = 1e-7)
+        if (rec[k, 2] != 0 && rec[k, 4] == 0) {
+          h <- 1e-4 * rec[k, 2]
+          recU <- recD <- rec
+          recU[k, 2] <- recU[k, 2] + h
+          recD[k, 2] <- recD[k, 2] - h
+          expect_equal(b[, 6], (S(recU, seed) - S(recD, seed)) / (2 * h), tolerance = 1e-7)
         }
-        if (k > 1 && ((R[k, 4] != 0 && R[k, 4] < 3) || (sc == "bolus" && R[k, 4] == 0 && R[k, 7] != 0))) {
+        if (k > 1 && ((rec[k, 4] != 0 && rec[k, 4] < 3) || (sc == "bolus" && rec[k, 4] == 0 && rec[k, 7] != 0))) {
           h <- 1e-4 # lag: the record starts later, the interval before it is longer
-          Ru <- Rd <- R
-          Ru[k - 1, 1] <- Ru[k - 1, 1] + h
-          Ru[k, 1] <- Ru[k, 1] - h
-          Rd[k - 1, 1] <- Rd[k - 1, 1] - h
-          Rd[k, 1] <- Rd[k, 1] + h
-          expect_equal(b[, 2], (S(Ru, seed) - S(Rd, seed)) / (2 * h), tolerance = 1e-7, info = paste(nm, sc, k))
+          recU <- recD <- rec
+          recU[k - 1, 1] <- recU[k - 1, 1] + h
+          recU[k, 1] <- recU[k, 1] - h
+          recD[k - 1, 1] <- recD[k - 1, 1] - h
+          recD[k, 1] <- recD[k, 1] + h
+          expect_equal(b[, 2], (S(recU, seed) - S(recD, seed)) / (2 * h), tolerance = 1e-7, info = paste(nm, sc, k))
         }
       }
     }
