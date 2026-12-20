@@ -360,6 +360,9 @@ typedef struct linCmtBind_s {
   int rateIdx = -1; // record whose interval's rate linCmtBcacheRate() cached last
   // adjoint tape (linCmtAdjTape): off by default, so a normal solve pays one branch per row
   int tapeOn = 0;
+  // tapeEvt: a reset, replace or multiply between two rows (the sweep refuses it); tapeScan: the record of the last
+  // distinct row (-1: none yet)
+  int tapeEvt = 0, tapeScan = -1;
   std::vector<lck::TapeRow> tape;
   // Set by linCmtFreeInd(): the subject is being released, not reset.
   int finalFree = 0;
@@ -2993,6 +2996,21 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   return true;
 }
 
+// Records (from, to] for a reset (EVID 3), [from, to) for a replace or multiply: a record's replace or multiply
+// applies after its own row, a reset before it.  The amounts they set do not follow from the previous row's, which
+// the sweep cannot tell from a dose.  Before the first row they only set the starting amounts.
+static inline bool linCmtTapeEvt(rx_solving_options_ind *ind, int from, int to) {
+  for (int j = from; j <= to; ++j) {
+    const int ev = getEvid(ind, IND(ind, ix)[j]);
+    if (ev == 3 && j > from) return true;
+    if (ev < 100 || j == to) continue;
+    int wh, cmt, wh100, whI, wh0;
+    getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
+    if (whI == EVIDF_REPLACE || whI == EVIDF_MULT) return true;
+  }
+  return false;
+}
+
 // One tape row of the solve: the amounts on entry, the interval, the rates and the steady-state kind.
 static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
                                   double _t, const double *a, const double *r, int n, int oral0) {
@@ -3013,6 +3031,8 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
   }
   for (int i = 0; i < lck::TAPE_N; ++i) w.before[i] = i < n ? a[i] : 0.0;
   for (int i = 0; i < lck::TAPE_N; ++i) w.after[i] = 0.0;
+  if (wsp.tapeScan >= 0 && idx > wsp.tapeScan && linCmtTapeEvt(ind, wsp.tapeScan, idx)) wsp.tapeEvt = 1;
+  if (idx > wsp.tapeScan) wsp.tapeScan = idx;
   if (!wsp.tape.empty() && wsp.tape.back().idx == idx) wsp.tape.back() = w; else wsp.tape.push_back(w);
 }
 
@@ -3767,6 +3787,9 @@ extern "C" void linCmtAdjTape(rx_solving_options_ind *ind, int on) {
   wsp.tape.clear();
   if (!on) std::vector<lck::TapeRow>().swap(wsp.tape);
   wsp.tapeOn = on;
+  wsp.tapeEvt = 0;
+  wsp.tapeScan = -1;
+  wsp.memoIdx = -1;  // a memo hit would skip the row's push
 }
 extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n) {
   linCmtBind &wsp = linCmtBindGet(ind);
@@ -3779,8 +3802,9 @@ extern "C" int linCmtAdjSweepRows(const void *rows, int nt, linCmtAdjArgs *a);
 extern "C" int linCmtAdjSweep(rx_solving_options_ind *ind, linCmtAdjArgs *a) {
   int n = 0;
   const void *rows = linCmtAdjTapeRows(ind, &n);
-  if (n == 0) {
-    a->why = 3;
+  a->nTape = n;
+  if (n == 0 || linCmtBindGet(ind).tapeEvt) {
+    a->why = n == 0 ? 3 : 4;
     return 0;
   }
   return linCmtAdjSweepRows(rows, n, a);

@@ -11,8 +11,11 @@
  *   pbar [set][slot]: every PK slot (theta layout p1 v1 [p2 p3 [p4 p5]] [ka]), the lanes included,
  *   rbar [set][tape row][7] (tapeIdx: the record of each tape row): the inputs of each row: dose entering the
  *     row's interval (per unit amount), lag,
- *     infusion start, infusion stop, central rate rc, depot rate rd, steady-state stop time.
- * The slots are one set for the whole subject (no time-varying PK parameters). */
+ *     infusion start, infusion stop, central rate rc, depot rate rd (both 0 on a row with no rate on),
+ *     steady-state stop time.
+ * The slots are one set for the whole subject (no time-varying PK parameters).  Refused (why 4): a reset, replace
+ * or multiply record after the first row, a dose into a peripheral compartment, and a depot steady-state infusion
+ * next to a central rate. */
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -30,7 +33,8 @@ typedef struct {
   double *rbar;            /* out, nSet * nTape * 7, or NULL */
   int *tapeIdx;            /* out, nTape record indices of the tape rows (rbar rows), or NULL */
   int nTape;               /* out: tape rows used (set also when the call is refused) */
-  int why;                 /* 0 ok; 1 bad arguments; 2 a row with a dose in more than one compartment; 3 no tape */
+  int why;                 /* 0 ok; 1 bad arguments; 2 a row with a dose in more than one compartment; 3 no tape;
+                              4 an event or dose the sweep does not follow */
 } linCmtAdjArgs;
 #ifdef __cplusplus
 }
