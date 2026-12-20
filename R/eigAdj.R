@@ -9,7 +9,7 @@
     as.integer(trans),
     as.double(th),
     as.integer(lane),
-    matrix(as.double(rec), ncol = 8),
+    matrix(as.double(rec), nrow = NROW(rec)),
     as.integer(nSet),
     as.double(seed)
   )
