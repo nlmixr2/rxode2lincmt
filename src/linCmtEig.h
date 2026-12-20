@@ -314,18 +314,18 @@ namespace lck {
     for (int j = 0; j < NC; ++j) { if (j == 0) cmul(r, u[0], coef[0]); else cmadd(r, u[j], coef[j]); }
   }
 
-  // bars of the rates of one interval and the stop term, from the costate at its end (u, ud)
+  // bars of the rates of one interval and the stop term, from the costate at its end (u, ud); none on an interval
+  // without a rate (its table has no infusion part)
   template <int NC, class T, class C> void eigEndBars(const EigSys<T>& s, const EigTab<T>& t, double rd, double rc,
                                                       const C *u, const C& ud, C& rcB, C& rdB, C& stop) {
     C x;
     czero(x);
     if (t.inf) { eigDot<NC>(x, u, t.RG0); cadd(rcB, x); cadd(rdB, x); }
-    if (rd != 0.0 || rc != 0.0) {
-      C y;
-      eigDot<NC>(y, u, s.r);
-      cmadd(stop, y, T(rc));
-      cmadd(stop, ud, T(rd));
-    }
+    if (rd == 0.0 && rc == 0.0) return;
+    C y;
+    eigDot<NC>(y, u, s.r);
+    cmadd(stop, y, T(rc));
+    cmadd(stop, ud, T(rd));
     if (!s.oral) return;
     cmadd(rdB, ud, t.dtPhi);
     C kg;
