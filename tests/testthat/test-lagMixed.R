@@ -227,11 +227,11 @@ test_that("a steady-state reset into central inside a running lagged infusion ma
   expect_false(anyNA(.got[!.after, ]))
 })
 
-test_that("lag reads after a lagged steady state do not depend on the ndiff mask", {
+test_that("lag reads after a lagged steady state follow the ndiff mask", {
   for (.ncmt in 1:2) {
     .c <- .lmCase("bolus", TRUE)
     .n <- 2L * .ncmt + 1L
-    .calls <- rbind(cbind(-3L, -3L), cbind(-12L, seq_len(.n) - 1L), cbind(-13L, 7L), cbind(-14L, -3L))
+    .calls <- rbind(cbind(-3L, -3L), cbind(-12L, seq_len(.n) - 1L), cbind(-13L, c(7L, 7L + .n - 1L)), cbind(-14L, -3L))
     .rd <- function(.nd) {
       .hsRun(
         .c$ev,
@@ -248,6 +248,25 @@ test_that("lag reads after a lagged steady state do not depend on the ndiff mask
     }
     .full <- .rd(127L)
     expect_false(anyNA(.full))
-    expect_equal(.rd(1L), .full, tolerance = 1e-12)
+    # ka only: the p1 .. slots of -12 / -13 are NA, every other read is the full mask's
+    .ka <- .rd(1L)
+    .masked <- c(1L + seq_len(.n - 1L), .n + 2L)
+    expect_true(all(is.na(.ka[, .masked])))
+    expect_equal(.ka[, -.masked], .full[, -.masked], tolerance = 1e-12)
+  }
+})
+
+test_that("lag reads at a record the solve did not advance use the rate in force", {
+  for (.oral in 0:1) {
+    .ev <- data.frame(
+      time = c(1, 2, 3, 3, 4, 5),
+      cmt = c(0L, -1L, -1L, -1L, -1L, 0L),
+      amt = 0,
+      rate = c(50, 0, 0, 0, 0, -50)
+    )
+    .calls <- rbind(cbind(-3L, -3L), cbind(-3L, 0L), cbind(-12L, 1L), cbind(-14L, -3L))
+    .r <- .hsRun(.ev, .hsPar(1L, .oral), 1L, .oral, useB = TRUE, calls = .calls, lagMask = 1L, originMask = 1L)$calls
+    expect_false(anyNA(.r[2:5, ]))
+    expect_equal(.r[4, ], .r[3, ], label = paste("oral", .oral))
   }
 })
