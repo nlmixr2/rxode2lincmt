@@ -306,3 +306,36 @@ test_that("the entry's F, lag, rate and duration bars equal central differences 
     }
   }
 })
+
+test_that("an observation at a steady-state dose's time reads the steady state (slot bars equal central differences)", {
+  for (nm in c("P1", "P2", "IV2")) {
+    m <- .asTheta[[nm]]
+    nA <- m$ncmt + m$oral
+    th <- .asSlots(m)
+    slotCol <- c(seq_len(2 * m$ncmt), if (m$oral) 7L)
+    ev <- data.frame(
+      time = c(0, 0, 1, 6, 24, 24, 25, 30),
+      cmt = c(0L, -1L, -1L, -1L, 0L, -1L, -1L, -1L),
+      amt = c(500, 0, 0, 0, 300, 0, 0, 0),
+      rate = 0
+    )
+    for (at in c(1L, 5L)) {
+      ss <- .asSs("none", nrow(ev))
+      ss[at, ] <- list(3L, 12, ev$amt[at], 0L)
+      seed <- .asSeed(ev, nA, 0L, 1L)
+      r <- .asRun(m, ev, ss, th, integer(0), 1L, seed)
+      expect_identical(r$adj$why, 0L)
+      expect_true((at - 1L) %in% r$tape$rows[, 1])
+      expect_equal(r$tape$replay, r$tape$tapeAfter, tolerance = 1e-13, info = paste(nm, at, "after"))
+      w0 <- t(matrix(seed, nA))
+      for (l in seq_along(th)) {
+        h <- 1e-5 * th[l]
+        up <- dn <- m
+        up$p[slotCol[l]] <- up$p[slotCol[l]] + h
+        dn$p[slotCol[l]] <- dn$p[slotCol[l]] - h
+        fd <- (.asValue(up, ev, ss, w0) - .asValue(dn, ev, ss, w0)) / (2 * h)
+        expect_equal(unname(r$adj$pbar[1, l]), fd, tolerance = 1e-6, info = paste(nm, at, l))
+      }
+    }
+  }
+})
