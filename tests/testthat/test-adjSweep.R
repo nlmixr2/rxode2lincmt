@@ -339,3 +339,20 @@ test_that("an observation at a steady-state dose's time reads the steady state (
     }
   }
 })
+
+test_that("a dose at a steady-state dose's time refuses the tape", {
+  for (nm in c("P2", "IV2")) {
+    m <- .asTheta[[nm]]
+    nA <- m$ncmt + m$oral
+    ev <- data.frame(
+      time = c(0, 1, 6, 24, 24, 25, 30),
+      cmt = c(0L, -1L, -1L, 0L, 0L, -1L, -1L),
+      amt = c(500, 0, 0, 300, 200, 0, 0),
+      rate = 0
+    )
+    ss <- .asSs("none", nrow(ev))
+    ss[4, ] <- list(3L, 12, 300, 0L)
+    r <- .asRun(m, ev, ss, .asSlots(m), integer(0), 1L, .asSeed(ev, nA, 0L, 1L))
+    expect_identical(r$adj$why, 3L, info = nm)
+  }
+})
