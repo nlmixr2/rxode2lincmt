@@ -62,7 +62,6 @@
   R
 }
 .asRun <- function(m, ev, ss, th, lane, nSet, seed) {
-  nt <- nrow(ev)
   adj <- list(
     th = th,
     lane = as.integer(lane),
