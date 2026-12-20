@@ -3472,10 +3472,10 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
         memcpy(P, b.originP, sizeof(P));
         memcpy(lj, b.lagJ, sizeof(lj));
       }
-      // nothing advanced yet: decide for the initial amounts this solve starts from
-      const int lm = IND(ind, linCmtOriginSeeded) == 0 ? linCmtLagMixed(ind, op, mOrig) : b.lagMixed;
+      // lagMixed -1: this slot is written once and kept across solves, so the read decides
+      // from the initial amounts then
       linCmtOriginCacheRow(ind, idx, mOrig, IND(ind, linCmtOrigin), P,
-                           IND(ind, linCmtOriginSeeded), lj, lm);
+                           IND(ind, linCmtOriginSeeded), lj, -1);
     }
   }
 }
