@@ -32,11 +32,14 @@ test_that("replay from the tape equals linCmtB's amounts: bolus, infusion, ss", 
       }
       r <- .tpRun(m, ev1, ss)$tape
       expect_gt(nrow(r$rows), 0)
-      # the solve buffer holds the amounts after the row's bolus dose: add it to the replayed interval end
+      # the solve buffer holds the amounts after the row's bolus dose: add it to the replayed interval end (a
+      # steady-state row ends at the steady state, no dose after it)
       rep <- r$replay
       for (k in seq_len(nrow(rep))) {
         i <- r$rows[k, 1] + 1
-        if (ev1$cmt[i] >= 0 && ev1$rate[i] == 0) rep[k, ev1$cmt[i] + 1] <- rep[k, ev1$cmt[i] + 1] + ev1$amt[i]
+        if (r$rows[k, 5] == 0 && ev1$cmt[i] >= 0 && ev1$rate[i] == 0) {
+          rep[k, ev1$cmt[i] + 1] <- rep[k, ev1$cmt[i] + 1] + ev1$amt[i]
+        }
       }
       expect_equal(rep, r$after, tolerance = 1e-13, info = paste(nm, kind))
     }
