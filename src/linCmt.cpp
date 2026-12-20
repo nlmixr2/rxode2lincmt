@@ -377,8 +377,9 @@ typedef struct linCmtBind_s {
   double originPOut[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   int originPSet = 0;
   // The lagged doses' amounts' Jacobian over the full theta (m rows of 7), carried like
-  // originP, for a regimen that doses a lagged and an unlagged compartment (-12 / -13 read it);
-  // lagMixed: -1 not decided yet, 0 no (nothing is carried), 1 yes.
+  // originP, for a regimen that doses a lagged compartment beside an unlagged one or nonzero
+  // initial amounts (the lag reads use it); lagMixed: -1 not decided yet, 0 no (nothing is
+  // carried), 1 yes, decided again at the first advance of each solve.
   double lagJ[RX_LINCMT_ORIGIN_MAX*7] = {0};
   double lagJOut[RX_LINCMT_ORIGIN_MAX*7] = {0};
   int lagMixed = -1;
@@ -1687,11 +1688,15 @@ static inline void linCmtOriginRollForward(rx_solving_options_ind *ind, linCmtBi
 // compartment, and nothing is left of the initial amounts.  Returns the
 // seeded state to record (2 = the compartment could not be identified, so
 // nothing may be attributed).
-// Is an infusion into an unlagged compartment running (`rate` is the rate in force)?
-static inline bool linCmtUnlaggedRate(const double *rate, int lagMask, int m, int oral0) {
+// Is an infusion running (`rate` is the rate in force) into a compartment that is lagged
+// (lagged = true) or unlagged (false)?
+static inline bool linCmtLagRateRunning(const double *rate, int lagMask, int m, int oral0,
+                                        bool lagged) {
   for (int q = 0; q < m; ++q) {
     const int ri = linCmtOriginRateIdx(q, oral0);
-    if (ri >= 0 && rate != NULL && !(lagMask & (1 << q)) && rate[ri] != 0.0) return true;
+    if (ri >= 0 && rate != NULL && ((lagMask & (1 << q)) != 0) == lagged && rate[ri] != 0.0) {
+      return true;
+    }
   }
   return false;
 }
@@ -1713,9 +1718,10 @@ static inline int linCmtOriginSeedSs(rx_solving_options_ind *ind,
     for (int j = 0; j < m; ++j) {
       for (int k = 0; k < 7; ++k) lj[j*7 + k] = (lagged && k < J.cols()) ? J(j, k) : 0.0;
     }
-    // An unlagged infusion running through the reset restarts with it, so what it adds from then
-    // on moves with the lag too, which the lagged rows do not hold: the reads are NA from here.
-    if (linCmtUnlaggedRate(rate, OPT(op, linCmtLagMask), m, oral0)) {
+    // An infusion running through the reset restarts with it: an unlagged one after a lagged
+    // reset then adds what moves with the lag, a lagged one after an unlagged reset what does
+    // not (the reset time is fixed), and the lagged rows hold neither: the reads are NA from here.
+    if (linCmtLagRateRunning(rate, OPT(op, linCmtLagMask), m, oral0, !lagged)) {
       lj[0] = NA_REAL;
     }
   }
@@ -1844,7 +1850,8 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
   linCmtBind &b = linCmtBindGet(ind);
   linCmtOriginRollForward(ind, b, idx);
-  if (b.lagMixed < 0) b.lagMixed = linCmtLagMixed(ind, op, m);
+  // decided again at the first advance of each solve: the initial amounts can change with theta
+  if (b.lagMixed < 0 || IND(ind, linCmtOriginSeeded) == 0) b.lagMixed = linCmtLagMixed(ind, op, m);
   double *lj = b.lagMixed == 1 ? b.lagJOut : NULL;
   memcpy(b.lagJOut, b.lagJ, sizeof(b.lagJOut));
   double *O = IND(ind, linCmtOriginOut);

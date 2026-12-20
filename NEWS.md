@@ -91,7 +91,8 @@
   regimen that doses a lagged and an unlagged compartment, and one with
   nonzero initial amounts beside lagged doses, from the lagged doses' own
   amounts and Jacobian; before, they were `NA` or included the initial
-  amounts, which do not move with the lag (#58).
+  amounts, which do not move with the lag (#58).  A steady-state reset while
+  an infusion of the other lag status runs makes them `NA` from the reset on.
 - The lagged-dose Jacobian now starts at zero with each solve instead of
   carrying the previous solve's final one into the next solve of the same
   subject (#58).

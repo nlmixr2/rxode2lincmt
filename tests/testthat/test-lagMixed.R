@@ -105,69 +105,122 @@ test_that("lag reads of a lagged depot with an unlagged central dose match diffe
   }
 })
 
+# a regimen of depot (lagged, cmt 0) and central records, observations at `obs`
+.lmEv <- function(doses, obs) {
+  .e <- rbind(doses, data.frame(time = obs, cmt = -1L, amt = 0, rate = 0))
+  .e <- .e[order(.e$time, -.e$cmt), ]
+  rownames(.e) <- NULL
+  .e
+}
+
+# -3, -12, -13 and -14 against Richardson differences, shifting only the depot records by L
+.lmCheck <- function(ev, p, ncmt, lab, inits = numeric(0), ss = NULL) {
+  .m <- ncmt + 1L
+  .n <- 2L * ncmt + 1L
+  .col <- c(seq_len(2L * ncmt), 7L)
+  .obs <- which(ev$cmt == -1L)
+  .dose <- which(ev$cmt == 0L)
+  .run <- function(.q, .calls, lag = 0) {
+    .e <- ev
+    .e$time[.dose] <- .e$time[.dose] + lag
+    .hsRun(.e, .q, ncmt, 1L, useB = TRUE, calls = .calls, lagMask = 1L, originMask = 1L, inits = inits, ss = ss)
+  }
+  .ref <- rbind(cbind(-3L, -3L), cbind(-3L, seq_len(.m) - 1L))
+  .new <- rbind(
+    cbind(-12L, seq_len(.n) - 1L),
+    cbind(-13L, as.vector(outer(seq_len(.m) - 1L, seq_len(.n) - 1L, function(r, k) r * 7L + k))),
+    cbind(-14L, c(-3L, seq_len(.m) - 1L))
+  )
+  .got <- .run(p, .new)$calls[.obs, , drop = FALSE]
+  .g3 <- .run(p, .ref)$calls[.obs, , drop = FALSE]
+  expect_false(anyNA(.got), label = lab)
+  .fv <- .lmRich(function(h) .run(p, cbind(-1L, -1L), lag = h)$val[.obs], 1e-2)
+  .ok <- !is.na(.fv)
+  expect_equal(.g3[.ok, 1], .fv[.ok], tolerance = 1e-6, label = paste(lab, "-3 conc"))
+  for (.k in seq_len(.n)) {
+    .fd <- .lmRich(
+      function(h) {
+        .q <- p
+        .q[.col[.k]] <- .q[.col[.k]] + h
+        .run(.q, .ref)$calls[.obs, , drop = FALSE]
+      },
+      1e-2 * abs(p[.col[.k]])
+    )
+    expect_equal(.got[, .k], .fd[, 1], tolerance = 1e-6, label = paste(lab, "-12 theta", .k))
+    for (.r in seq_len(.m)) {
+      expect_equal(
+        .got[, .n + (.k - 1L) * .m + .r],
+        .fd[, 1L + .r],
+        tolerance = 1e-6,
+        label = paste(lab, "-13 row", .r, "theta", .k)
+      )
+    }
+  }
+  .fl <- .lmRich(function(h) .run(p, .ref, lag = h)$calls[.obs, , drop = FALSE], 1e-2)
+  expect_equal(
+    .got[, .n + .m * .n + seq_len(.m + 1L)],
+    .fl[, c(1L, 1L + seq_len(.m))],
+    tolerance = 1e-6,
+    ignore_attr = TRUE,
+    label = paste(lab, "-14")
+  )
+  invisible(list(g3 = .g3, got = .got, time = ev$time[.obs]))
+}
+
 test_that("lag reads of lagged doses beside initial amounts exclude the initial amounts", {
   skip_on_cran()
-  for (.ncmt in 1:2) {
-    .m <- .ncmt + 1L
-    .n <- 2L * .ncmt + 1L
-    .col <- c(seq_len(2L * .ncmt), 7L)
-    .p <- .hsPar(.ncmt, 1L)
-    .ev <- rbind(
+  for (.ncmt in 1:3) {
+    .ev <- .lmEv(
       data.frame(time = c(2, 12), cmt = 0L, amt = 100, rate = 0),
-      data.frame(time = c(0.5, 1, 3, 6, 13, 20), cmt = -1L, amt = 0, rate = 0)
+      c(0.5, 1, 3, 6, 13, 20)
     )
-    .ev <- .ev[order(.ev$time, -.ev$cmt), ]
-    rownames(.ev) <- NULL
-    .obs <- which(.ev$cmt == -1L)
-    .dose <- which(.ev$cmt == 0L)
-    .ini <- c(10, 50, if (.ncmt == 2L) 20)
-    .run <- function(.q, .calls, lag = 0) {
-      .e <- .ev
-      .e$time[.dose] <- .e$time[.dose] + lag
-      .hsRun(.e, .q, .ncmt, 1L, useB = TRUE, calls = .calls, lagMask = 1L, originMask = 1L, inits = .ini)
-    }
-    .lab <- sprintf("ncmt %d", .ncmt)
-    .ref <- rbind(cbind(-3L, -3L), cbind(-3L, seq_len(.m) - 1L))
-    .new <- rbind(
-      cbind(-12L, seq_len(.n) - 1L),
-      cbind(-13L, as.vector(outer(seq_len(.m) - 1L, seq_len(.n) - 1L, function(r, k) r * 7L + k))),
-      cbind(-14L, c(-3L, seq_len(.m) - 1L))
-    )
-    .got <- .run(.p, .new)$calls[.obs, , drop = FALSE]
-    .g3 <- .run(.p, .ref)$calls[.obs, , drop = FALSE]
-    expect_false(anyNA(.got), label = .lab)
+    .ini <- c(10, 50, 20, 5)[seq_len(.ncmt + 1L)]
+    .r <- .lmCheck(.ev, .hsPar(.ncmt, 1L), .ncmt, sprintf("ncmt %d", .ncmt), inits = .ini)
     # before the first lagged dose nothing depends on the lag
-    expect_equal(sum(abs(.g3[.ev$time[.obs] < 2, ])), 0, label = .lab)
-    expect_equal(sum(abs(.got[.ev$time[.obs] < 2, ])), 0, label = .lab)
-    .fl <- .lmRich(function(h) .run(.p, .ref, lag = h)$calls[.obs, , drop = FALSE], 1e-2)
-    .fv <- .lmRich(function(h) .run(.p, cbind(-1L, -1L), lag = h)$val[.obs], 1e-2)
-    .ok <- !is.na(.fv)
-    expect_equal(.g3[.ok, 1], .fv[.ok], tolerance = 1e-6, label = paste(.lab, "-3 conc"))
-    for (.k in seq_len(.n)) {
-      .fd <- .lmRich(
-        function(h) {
-          .q <- .p
-          .q[.col[.k]] <- .q[.col[.k]] + h
-          .run(.q, .ref)$calls[.obs, , drop = FALSE]
-        },
-        1e-2 * abs(.p[.col[.k]])
-      )
-      expect_equal(.got[, .k], .fd[, 1], tolerance = 1e-6, label = paste(.lab, "-12 theta", .k))
-      for (.r in seq_len(.m)) {
-        expect_equal(
-          .got[, .n + (.k - 1L) * .m + .r],
-          .fd[, 1L + .r],
-          tolerance = 1e-6,
-          label = paste(.lab, "-13 row", .r, "theta", .k)
-        )
-      }
-    }
-    expect_equal(
-      .got[, .n + .m * .n + seq_len(.m + 1L)],
-      .fl[, c(1L, 1L + seq_len(.m))],
-      tolerance = 1e-6,
-      ignore_attr = TRUE,
-      label = paste(.lab, "-14")
-    )
+    expect_equal(sum(abs(.r$g3[.r$time < 2, ])), 0)
+    expect_equal(sum(abs(.r$got[.r$time < 2, ])), 0)
   }
+})
+
+test_that("lag reads of a lagged depot infusion with an unlagged central bolus match differences", {
+  skip_on_cran()
+  for (.ncmt in 1:2) {
+    .ev <- .lmEv(
+      rbind(
+        data.frame(time = c(1, 5), cmt = 0L, amt = 0, rate = c(50, -50)),
+        data.frame(time = 3, cmt = 1L, amt = 60, rate = 0)
+      ),
+      c(0.5, 2, 3.5, 4, 6, 8, 12)
+    )
+    .lmCheck(.ev, .hsPar(.ncmt, 1L), .ncmt, sprintf("ncmt %d", .ncmt))
+  }
+})
+
+test_that("a steady-state reset into central inside a lagged infusion makes the lag reads NA", {
+  .ev <- .lmEv(
+    rbind(
+      data.frame(time = c(1, 5), cmt = 0L, amt = 0, rate = c(50, -50)),
+      data.frame(time = 3, cmt = 1L, amt = 100, rate = 0)
+    ),
+    c(0.5, 2, 3.5, 4, 6, 8)
+  )
+  .ss <- data.frame(type = 0L, tau = 0, var = 0, cmt = 0L)[rep(1L, nrow(.ev)), ]
+  .b <- which(.ev$cmt == 1L)
+  .ss[.b, ] <- data.frame(type = 3L, tau = 12, var = 100, cmt = 1L)
+  .obs <- which(.ev$cmt == -1L)
+  .calls <- rbind(cbind(-3L, -3L), cbind(-12L, 0L), cbind(-13L, 7L), cbind(-14L, -3L))
+  .got <- .hsRun(
+    .ev,
+    .hsPar(1L, 1L),
+    1L,
+    1L,
+    useB = TRUE,
+    calls = .calls,
+    lagMask = 1L,
+    originMask = 1L,
+    ss = .ss
+  )$calls[.obs, , drop = FALSE]
+  .after <- .ev$time[.obs] > 3
+  expect_true(all(is.na(.got[.after, ])))
+  expect_false(anyNA(.got[!.after, ]))
 })
