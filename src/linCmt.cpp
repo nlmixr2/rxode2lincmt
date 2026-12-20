@@ -171,13 +171,15 @@ static inline double *linCmtBRateSlot(rx_solving_options_ind *ind, int idx, int 
 // RX_LINCMT_ORIGIN_SLOTW(m) wide: the m*RX_LINCMT_ORIGIN_MAX decomposition,
 // the `seeded` state that produced it, then the m*RX_LINCMT_ORIGIN_MAX
 // propagator of the initial amounts (linCmtBind::originP), then the m*7 Jacobian of the
-// lagged doses' amounts (linCmtBind::lagJ).  That state has to travel
+// lagged doses' amounts (linCmtBind::lagJ), then whether that Jacobian was carried
+// (linCmtBind::lagMixed, -1 not decided).  That state has to travel
 // WITH the row rather than be read off ind->linCmtOriginSeeded, because the
 // output pass runs after iniSubject() has cleared the live flag -- which is
 // the very reason this cache exists.
-#define RX_LINCMT_ORIGIN_SLOTW(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 1 + 7*(m))
+#define RX_LINCMT_ORIGIN_SLOTW(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 2 + 7*(m))
 #define RX_LINCMT_ORIGIN_SLOTP(m) ((m)*RX_LINCMT_ORIGIN_MAX + 1)
 #define RX_LINCMT_ORIGIN_SLOTJ(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 1)
+#define RX_LINCMT_ORIGIN_SLOTF(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 1 + 7*(m))
 static inline double *linCmtOriginSlot(rx_solving_options_ind *ind, int idx, int width, int grow) {
   if (idx < 0 || width <= 0) return NULL;
   if (IND(ind, linCmtOriginHistW) != width) {
@@ -1616,11 +1618,12 @@ static inline double linCmtOriginIniAmt(rx_solving_options_ind *ind,
 // yet", which the first real advance needs.
 static inline void linCmtOriginCacheRow(rx_solving_options_ind *ind, int idx, int m,
                                        const double *O, const double *P, int seeded,
-                                       const double *lj) {
+                                       const double *lj, int lagMixed) {
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
   double *slot = linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(m), 1);
   if (slot == NULL) return;
   std::copy(lj, lj + m*7, slot + RX_LINCMT_ORIGIN_SLOTJ(m));
+  slot[RX_LINCMT_ORIGIN_SLOTF(m)] = (double)lagMixed;
   std::copy(O, O + m*RX_LINCMT_ORIGIN_MAX, slot);
   slot[m*RX_LINCMT_ORIGIN_MAX] = (seeded == 2) ? 2.0 : 1.0;
   std::copy(P, P + m*RX_LINCMT_ORIGIN_MAX, slot + RX_LINCMT_ORIGIN_SLOTP(m));
@@ -1894,7 +1897,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
     sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn, lj);
   }
   IND(ind, linCmtOriginOutSeeded) = sOut;
-  linCmtOriginCacheRow(ind, idx, m, O, P, sOut, b.lagJOut);
+  linCmtOriginCacheRow(ind, idx, m, O, P, sOut, b.lagJOut, b.lagMixed);
 }
 
 // linCmtB's which1 = -9 / -10 cases: the PER-COMPARTMENT dose-time and
@@ -2787,10 +2790,11 @@ static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int ste
 // this time's events (-1: none); returns the seeded state (0 or 2: NA).
 static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_options *op,
                                        int idx, int m, double *O, double *P,
-                                       int *rateIdx, double *LJ) {
+                                       int *rateIdx, double *LJ, int *lagMixed) {
   const int st = RX_LINCMT_ORIGIN_MAX;
   const int w = RX_LINCMT_ORIGIN_SLOTW(m);
   *rateIdx = -1;
+  *lagMixed = -1;
   if (OPT(op, linCmtOriginMask) == 0) return 0;
   const int from = linCmtOriginCached(ind, idx, -1, -1, w, m*st);
   const double *slot = linCmtOriginSlot(ind, from, w, 0);
@@ -2806,6 +2810,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   if (slot != NULL) {
     std::copy(slot, slot + m*st, O);
     std::copy(slot + RX_LINCMT_ORIGIN_SLOTJ(m), slot + RX_LINCMT_ORIGIN_SLOTJ(m) + m*7, LJ);
+    *lagMixed = (int)slot[RX_LINCMT_ORIGIN_SLOTF(m)];
     std::fill(P, P + st*st, 0.0);
     std::copy(slot + RX_LINCMT_ORIGIN_SLOTP(m), slot + RX_LINCMT_ORIGIN_SLOTP(m) + m*st, P);
   }
@@ -2823,7 +2828,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
 // the per-idx caches; the buffers back the pointers of a row the solve never advanced.
 struct linCmtOriginView {
   const double *O, *P, *LJ, *rate;
-  int seeded;
+  int seeded, lagMixed;  // lagMixed: the row's decision (-1 not known)
   double uO[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
   double uP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
   double uJ[RX_LINCMT_ORIGIN_MAX*7];
@@ -2836,9 +2841,10 @@ static inline void linCmtOriginViewCached(rx_solving_options_ind *ind, rx_solvin
   v.seeded = (v.O == NULL) ? 0 : (int)v.O[m*RX_LINCMT_ORIGIN_MAX];
   v.P = v.O == NULL ? NULL : v.O + RX_LINCMT_ORIGIN_SLOTP(m);
   v.LJ = v.O == NULL ? NULL : v.O + RX_LINCMT_ORIGIN_SLOTJ(m);
+  v.lagMixed = v.O == NULL ? -1 : (int)v.O[RX_LINCMT_ORIGIN_SLOTF(m)];
   if (v.seeded != 0 || m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
   int rateIdx = -1;
-  v.seeded = linCmtOriginUnsolved(ind, op, idx, m, v.uO, v.uP, &rateIdx, v.uJ);
+  v.seeded = linCmtOriginUnsolved(ind, op, idx, m, v.uO, v.uP, &rateIdx, v.uJ, &v.lagMixed);
   v.O = v.uO;
   v.P = v.uP;
   v.LJ = v.uJ;
@@ -2857,6 +2863,8 @@ static inline void linCmtOriginViewFill(rx_solving_options_ind *ind, rx_solving_
   v.seeded = IND(ind, linCmtOriginOutSeeded);
   v.P = linCmtBindGet(ind).originPOut;
   v.LJ = linCmtBindGet(ind).lagJOut;
+  // nothing advanced yet in this solve: the kept bind's decision may be the previous solve's
+  v.lagMixed = IND(ind, linCmtOriginSeeded) == 0 ? -1 : linCmtBindGet(ind).lagMixed;
 }
 
 // which1 = -9/-10 dispatch: find this row's decomposition and rate, then read
@@ -2888,13 +2896,12 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
 static inline const linCmtLagView *linCmtLagViewGet(linB_t &lcb, rx_solving_options_ind *ind,
                                                     rx_solving_options *op, int idx,
                                                     int ncmt, int oral0, linCmtLagView &lv) {
-  linCmtBind &b = linCmtBindGet(ind);
   const int m = ncmt + oral0;
-  // nothing advanced yet (a solve's first record): decide for this solve's initial amounts
-  if (b.lagMixed < 0 || IND(ind, linCmtOriginSeeded) == 0) b.lagMixed = linCmtLagMixed(ind, op, m);
-  if (b.lagMixed != 1) return NULL;
   linCmtOriginView v;
   linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
+  // the decision the row was solved with; undecided (a first record): this solve's
+  const int lm = v.lagMixed >= 0 ? v.lagMixed : linCmtLagMixed(ind, op, m);
+  if (lm != 1) return NULL;
   lv.ok = m > 0 && m <= RX_LINCMT_ORIGIN_MAX && v.seeded == 1 && v.LJ != NULL &&
     linCmtOriginFollows(ind, op, 0, NULL);
   for (int i = 0; lv.ok && i < m*7; ++i) lv.ok = std::isfinite(v.LJ[i]);
@@ -3465,8 +3472,10 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
         memcpy(P, b.originP, sizeof(P));
         memcpy(lj, b.lagJ, sizeof(lj));
       }
+      // nothing advanced yet: decide for the initial amounts this solve starts from
+      const int lm = IND(ind, linCmtOriginSeeded) == 0 ? linCmtLagMixed(ind, op, mOrig) : b.lagMixed;
       linCmtOriginCacheRow(ind, idx, mOrig, IND(ind, linCmtOrigin), P,
-                           IND(ind, linCmtOriginSeeded), lj);
+                           IND(ind, linCmtOriginSeeded), lj, lm);
     }
   }
 }
