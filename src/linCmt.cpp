@@ -1533,7 +1533,8 @@ static inline double linCmtBlagSecond(stan::math::linCmtStan &lc,
 //   -13  d2 A_row / dL dth_k                            (which2 = row*7 + k)
 //   -14  d2 conc / dL2      = (A dA/dt)_c / Vc          (which2 = -3; a row: (A dA/dt)_row)
 // The theta direction k is the kernel's slot (p1, v1, p2, p3, p4, p5, ka); a column the caller did
-// not ask the Jacobian for (numDiff) carries a zero J_k and gives only the A_k x part.
+// not ask the Jacobian for (numDiff) carries a zero J_k and gives only the A_k x part; the lagged
+// doses' own state of a mixed regimen carries every direction.
 // `rate` is either the live ind->InfusionRate slice (while genuinely solving) or the
 // linCmtBRateSlot() cache for that idx (a re-query, e.g. the output pass); see the caller in
 // linCmtB().  NA_REAL where linCmtBlagGate() says so, or for an out of range `which2`.
@@ -1701,11 +1702,36 @@ static inline bool linCmtLagRateRunning(const double *rate, int lagMask, int m, 
   return false;
 }
 
-static inline int linCmtOriginSeedSs(rx_solving_options_ind *ind,
+// The steady state's Jacobian (m rows of 7) from the kernel on theta as jets, with the steady
+// state the row's kernel is set up for; NA in row 0 when its value is not `fx` (the row's).
+static inline void linCmtOriginSsJac(stan::math::linCmtStan &lc,
+                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
+                                     int trans, const Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
+                                     int m, double *lj) {
+  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> thJ, ret(m);
+  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 2> g;
+  linCmtLagJet ka;
+  linCmtBlagTheta(lc, th, trans, thJ, g, ka);
+  lck::Disp<linCmtLagJet> dp;
+  lc.linCmtDisp<linCmtLagJet>(g, ka, dp);
+  lc.linCmtSteady<linCmtLagJet>(dp, ret);
+  const int n = (int)th.size();
+  bool same = true;
+  for (int j = 0; j < m; ++j) {
+    const double v = ret(j).val();
+    same = same && std::fabs(v - fx(j, 0)) <= 1e-8*(1.0 + std::fabs(fx(j, 0)));
+    for (int k = 0; k < 7; ++k) lj[j*7 + k] = k < n ? ret(j).g_[k] : 0.0;
+  }
+  if (!same) lj[0] = NA_REAL;
+}
+
+static inline int linCmtOriginSeedSs(stan::math::linCmtStan &lc,
+                                     rx_solving_options_ind *ind,
                                      rx_solving_options *op, double *O, double *P,
                                      const Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
                                      int m, int oral0, double *lj, const double *rate,
-                                     const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J) {
+                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
+                                     int trans) {
   int cmt = (IND(ind, linSS) == linCmtSsBolus) ? IND(ind, linSSbolusCmt) : IND(ind, cmt);
   int q0 = cmt - OPT(op, linOffset);
   memset(O, 0, sizeof(IND(ind, linCmtOriginOut)));
@@ -1714,10 +1740,10 @@ static inline int linCmtOriginSeedSs(rx_solving_options_ind *ind,
   for (int j = 0; j < m; ++j) O[q0*RX_LINCMT_ORIGIN_MAX + j] = fx(j, 0);
   if (lj != NULL) {
     // the steady state's Jacobian is the whole state's: it belongs to the lagged doses or not
+    // (from the kernel on jets: the row's J is not computed on every row, nor in every direction)
     const bool lagged = (OPT(op, linCmtLagMask) & (1 << q0)) != 0;
-    for (int j = 0; j < m; ++j) {
-      for (int k = 0; k < 7; ++k) lj[j*7 + k] = (lagged && k < J.cols()) ? J(j, k) : 0.0;
-    }
+    std::fill(lj, lj + m*7, 0.0);
+    if (lagged) linCmtOriginSsJac(lc, th, trans, fx, m, lj);
     // An infusion running through the reset restarts with it: an unlagged one after a lagged
     // reset then adds what moves with the lag, a lagged one after an unlagged reset what does
     // not (the reset time is fixed), and the lagged rows hold neither: the reads are NA from here.
@@ -1844,8 +1870,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
                                        const Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
                                        const double *rate,
                                        const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                       int ncmt, int oral0, int trans, int idx,
-                                       const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J) {
+                                       int ncmt, int oral0, int trans, int idx) {
   const int m = ncmt + oral0;
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
   linCmtBind &b = linCmtBindGet(ind);
@@ -1861,7 +1886,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   b.originPSet = 1;
   int sIn = IND(ind, linCmtOriginSeeded), sOut;
   if (IND(ind, linSS) != 0) {
-    sOut = linCmtOriginSeedSs(ind, op, O, P, fx, m, oral0, lj, rate, J);
+    sOut = linCmtOriginSeedSs(lc, ind, op, O, P, fx, m, oral0, lj, rate, th, trans);
   } else if (sIn == 2) {
     // Poisoned by an earlier record whose origin could not be identified;
     // there is nothing to attribute the amounts to any more.
@@ -2866,7 +2891,8 @@ static inline const linCmtLagView *linCmtLagViewGet(linB_t &lcb, rx_solving_opti
                                                     int ncmt, int oral0, linCmtLagView &lv) {
   linCmtBind &b = linCmtBindGet(ind);
   const int m = ncmt + oral0;
-  if (b.lagMixed < 0) b.lagMixed = linCmtLagMixed(ind, op, m);
+  // nothing advanced yet (a solve's first record): decide for this solve's initial amounts
+  if (b.lagMixed < 0 || IND(ind, linCmtOriginSeeded) == 0) b.lagMixed = linCmtLagMixed(ind, op, m);
   if (b.lagMixed != 1) return NULL;
   linCmtOriginView v;
   linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
@@ -3393,7 +3419,7 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
     // trueTheta() takes a Matrix, and thetaSens is a Map over lcb's buffer.
     Eigen::Matrix<double, Eigen::Dynamic, 1> tsOrig = thetaSens;
     linCmtOriginAdvance(lcb.lc, ind, op, a, lcb.fx, r,
-                        lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans, idx, lcb.J);
+                        lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans, idx);
   } else {
     // A restored row advances nothing, but the FIRST record of a subject
     // only ever restores -- its amounts are still the initial conditions --

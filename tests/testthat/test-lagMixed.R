@@ -196,7 +196,9 @@ test_that("lag reads of a lagged depot infusion with an unlagged central bolus m
   }
 })
 
-test_that("a steady-state reset into central inside a lagged infusion makes the lag reads NA", {
+# rxode2 stops running infusions at an ss = 1 reset; the host simulator keeps them, which is the
+# guard this checks
+test_that("a steady-state reset into central inside a running lagged infusion makes the lag reads NA", {
   .ev <- .lmEv(
     rbind(
       data.frame(time = c(1, 5), cmt = 0L, amt = 0, rate = c(50, -50)),
@@ -223,4 +225,29 @@ test_that("a steady-state reset into central inside a lagged infusion makes the 
   .after <- .ev$time[.obs] > 3
   expect_true(all(is.na(.got[.after, ])))
   expect_false(anyNA(.got[!.after, ]))
+})
+
+test_that("lag reads after a lagged steady state do not depend on the ndiff mask", {
+  for (.ncmt in 1:2) {
+    .c <- .lmCase("bolus", TRUE)
+    .n <- 2L * .ncmt + 1L
+    .calls <- rbind(cbind(-3L, -3L), cbind(-12L, seq_len(.n) - 1L), cbind(-13L, 7L), cbind(-14L, -3L))
+    .rd <- function(.nd) {
+      .hsRun(
+        .c$ev,
+        .hsPar(.ncmt, 1L),
+        .ncmt,
+        1L,
+        useB = TRUE,
+        ndiff = .nd,
+        calls = .calls,
+        lagMask = 1L,
+        originMask = 1L,
+        ss = .c$ss
+      )$calls[.c$obs, , drop = FALSE]
+    }
+    .full <- .rd(127L)
+    expect_false(anyNA(.full))
+    expect_equal(.rd(1L), .full, tolerance = 1e-12)
+  }
 })
