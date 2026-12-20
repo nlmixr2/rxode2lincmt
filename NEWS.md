@@ -87,6 +87,14 @@
   The dose-time reads (`which1 = -3`, `-9`) of two records at one time are
   right too when the next record starts or stops an infusion.
 
+- The lag reads (`linCmtB()` `which1 = -3`, `-12`, `-13`, `-14`) now serve a
+  regimen that doses a lagged and an unlagged compartment, and one with
+  nonzero initial amounts beside lagged doses, from the lagged doses' own
+  amounts and Jacobian; before, they were `NA` or included the initial
+  amounts, which do not move with the lag (#58).
+- The lagged-dose Jacobian now starts at zero with each solve instead of
+  carrying the previous solve's final one into the next solve of the same
+  subject (#58).
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at

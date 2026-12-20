@@ -1424,10 +1424,12 @@ static inline bool linCmtBlagGate(stan::math::linCmtStan &lc, int nAmt,
       *val = 0.0;
       return true;
     }
-    // Some doses are delayed and some are not: the total amounts are not a single delay's
-    // (nlmixr2/rxode2#1237), so the reads use the lagged doses' own state `lv` alone -- the
-    // undelayed doses contribute nothing -- and are NA where that state is not readable.
-    if ((dosed & ~OPT(op, linCmtLagMask)) != 0 && (lv == NULL || !lv->ok)) return true;
+    // Some doses are delayed and some are not, or initial amounts sit beside the delayed doses:
+    // the total amounts are not a single delay's (nlmixr2/rxode2#1237), so the reads use the
+    // lagged doses' own state `lv` alone -- the undelayed doses and the initial amounts
+    // contribute nothing -- and are NA where that state is not readable.
+    if (lv != NULL && !lv->ok) return true;
+    if ((dosed & ~OPT(op, linCmtLagMask)) != 0 && lv == NULL) return true;
   }
   return rate == NULL || ssInf;
 }
@@ -1735,13 +1737,19 @@ static inline void linCmtOriginCarryRow(stan::math::linCmtStan &lc,
   for (int j = 0; j < m; ++j) row[j] = outv(j, 0);
 }
 
-// Does this individual dose a lagged and an unlagged linCmt() compartment (the regimen whose
-// lag reads need the lagged doses' own amounts and Jacobian)?
-static inline int linCmtLagMixed(rx_solving_options_ind *ind, rx_solving_options *op) {
+// Does this individual dose a lagged linCmt() compartment alongside an unlagged dose or a
+// nonzero initial amount (neither moves with the lag, so the lag reads need the lagged doses'
+// own amounts and Jacobian)?
+static inline int linCmtLagMixed(rx_solving_options_ind *ind, rx_solving_options *op, int m) {
   int dosed, ssInf;
   linCmtDoseScan(ind, op, &dosed, &ssInf);
   const int lm = OPT(op, linCmtLagMask);
-  return lm != 0 && (dosed & lm) != 0 && (dosed & ~lm) != 0;
+  if (lm == 0 || (dosed & lm) == 0) return 0;
+  if ((dosed & ~lm) != 0) return 1;
+  for (int j = 0; j < m; ++j) {
+    if (linCmtOriginIni0(ind, op, j) != 0.0) return 1;
+  }
+  return 0;
 }
 
 // The rate vector seen by the lagged compartments alone (those of `lagMask`).
@@ -1836,7 +1844,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
   linCmtBind &b = linCmtBindGet(ind);
   linCmtOriginRollForward(ind, b, idx);
-  if (b.lagMixed < 0) b.lagMixed = linCmtLagMixed(ind, op);
+  if (b.lagMixed < 0) b.lagMixed = linCmtLagMixed(ind, op, m);
   double *lj = b.lagMixed == 1 ? b.lagJOut : NULL;
   memcpy(b.lagJOut, b.lagJ, sizeof(b.lagJOut));
   double *O = IND(ind, linCmtOriginOut);
@@ -2843,15 +2851,16 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
                        which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
 }
 
-// The lagged doses' state of a mixed regimen (NULL for any other: the shared-delay reads use the
-// total amounts there).  ok stays false where the decomposition cannot answer.
+// The lagged doses' state of a mixed regimen, lagged doses beside unlagged ones or initial
+// amounts (NULL for any other: the shared-delay reads use the total amounts there).  ok stays
+// false where the decomposition cannot answer.
 static inline const linCmtLagView *linCmtLagViewGet(linB_t &lcb, rx_solving_options_ind *ind,
                                                     rx_solving_options *op, int idx,
                                                     int ncmt, int oral0, linCmtLagView &lv) {
   linCmtBind &b = linCmtBindGet(ind);
-  if (b.lagMixed < 0) b.lagMixed = linCmtLagMixed(ind, op);
-  if (b.lagMixed != 1) return NULL;
   const int m = ncmt + oral0;
+  if (b.lagMixed < 0) b.lagMixed = linCmtLagMixed(ind, op, m);
+  if (b.lagMixed != 1) return NULL;
   linCmtOriginView v;
   linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
   lv.ok = m > 0 && m <= RX_LINCMT_ORIGIN_MAX && v.seeded == 1 && v.LJ != NULL &&
