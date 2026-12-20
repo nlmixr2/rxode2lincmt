@@ -506,8 +506,10 @@ namespace lck {
       } else {
       czero(bar.rc); czero(bar.rd); czero(bar.stop); czero(bar.ssStop);
       sw.interval(rc.dt, rc.rd, rc.rc, &w[k * S], &bar);
-      eigStartBars<NC>(s, rc, &w[k * S], sw.u, sw.ud, bar);
-      if (rc.ss != 0) eigSsRecAdj<NC>(rc, rc.carry ? &ws[k * S] : &w[k * S], sw, &bar);
+      // a carried steady state: its lag moves only the steady state added, not the amounts it was added to
+      const T *wk = rc.ss != 0 && rc.carry ? &ws[k * S] : &w[k * S];
+      eigStartBars<NC>(s, rc, wk, sw.u, sw.ud, bar);
+      if (rc.ss != 0) eigSsRecAdj<NC>(rc, wk, sw, &bar);
       barFn(k, bar, rc.ss != 0 || rc.amt != 0.0, rc.rd != 0.0 || rc.rc != 0.0);
       }
     }

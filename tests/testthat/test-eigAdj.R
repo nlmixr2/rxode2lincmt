@@ -203,3 +203,32 @@ test_that("the FOCEi contractions of the central amount equal the second-order f
     }
   }
 })
+
+# a carried steady state (rxode2 ss = 2, column 9) is added to the amounts the record starts from: the slot bars equal
+# the forward lanes, and its lag shifts only the added steady state
+test_that("a carried steady state: slot bars and lag bar", {
+  for (nm in c("P1", "P2", "P3", "IV2")) {
+    m <- .eaTheta[[nm]]
+    nA <- m$ncmt + m$oral
+    for (sc in c("ss1", "ss2")) {
+      rec <- cbind(.eaRec(sc, m$oral), 0)
+      rec[9, 9] <- 1
+      seed <- .eaSeed(rec, nA, length(m$lane))
+      o <- .eaRun(m, rec, seed)
+      info <- paste(nm, sc)
+      expect_equal(o$pbar, o$ref, tolerance = 1e-9, info = info)
+      rec0 <- rec
+      rec0[9, 9] <- 0
+      expect_false(isTRUE(all.equal(o$S, .eaObj(m, rec0, seed))), info = info)
+      nr <- nrow(rec)
+      b <- o$rbar[(seq_len(2) - 1) * nr + 9, , drop = FALSE]
+      h <- 1e-4
+      recU <- recD <- rec
+      recU[8, 1] <- recU[8, 1] + h
+      recU[9, 1] <- recU[9, 1] - h
+      recD[8, 1] <- recD[8, 1] - h
+      recD[9, 1] <- recD[9, 1] + h
+      expect_equal(b[, 2], (.eaObj(m, recU, seed) - .eaObj(m, recD, seed)) / (2 * h), tolerance = 1e-7, info = info)
+    }
+  }
+})
