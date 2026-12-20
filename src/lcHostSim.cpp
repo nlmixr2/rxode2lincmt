@@ -5,6 +5,7 @@
 // offsets and host functions are restored after.
 #define R_NO_REMAP
 #include <Rcpp.h>
+#include <algorithm>
 #include <functional>
 #include <vector>
 #include <cstring>
@@ -355,32 +356,45 @@ struct lcSim {
     }
   }
 
-  // the tape rows (idx, dt, rd, rc, ss, tau, tinf, amt, cmt, amounts before) and the replay of each row through
-  // the kernel's own step (dose of the ss kind, then the interval): to compare with the solve's amounts
-  List replayTape() {
+  // the tape rows and their replay through the kernel's own step (dose of the ss kind, then the interval), copied
+  // while bound: unbind() frees the tape
+  struct TapeCopy {
+    std::vector<lck::TapeRow> rows;
+    std::vector<double> rep;
+  };
+  TapeCopy copyTape() {
     int nt = 0;
     const lck::TapeRow *tr = (const lck::TapeRow*)linCmtAdjTapeRows((rx_solving_options_ind*)&ind, &nt);
-    NumericMatrix rows(nt, 9), bef(nt, m), rep(nt, m), aft(nt, m), tafter(nt, m);
-    std::vector<double> th(7 * (size_t)n), rp((size_t)nt * m);
+    TapeCopy c;
+    c.rows.assign(tr, tr + nt);
+    c.rep.resize((size_t)nt * m);
+    std::vector<double> th(7 * (size_t)n);
     for (int i = 0; i < n; i++) {
       for (int l = 0; l < 2 * ncmt; l++) th[7 * (size_t)i + l] = theta(i, l);
       th[7 * (size_t)i + 2 * ncmt] = theta(i, 6);
     }
-    linCmtTapeReplay(tr, nt, ncmt, oral0, trans, th.data(), n, rp.data());
+    linCmtTapeReplay(c.rows.data(), nt, ncmt, oral0, trans, th.data(), n, c.rep.data());
+    return c;
+  }
+  // the copy as R matrices (rows: idx, dt, rd, rc, ss, tau, tinf, amt, cmt), to compare with the solve's amounts;
+  // after unbind()
+  List tapeList(const TapeCopy &c) const {
+    const int nt = (int)c.rows.size();
+    NumericMatrix rows(nt, 9), bef(nt, m), rep(nt, m), aft(nt, m), tafter(nt, m);
     for (int k = 0; k < nt; k++) {
-      const lck::Rec &r = tr[k].rec;
-      const int i = tr[k].idx;
+      const lck::Rec &r = c.rows[k].rec;
+      const int i = c.rows[k].idx;
       const double v[9] = {(double)i, r.dt, r.rd, r.rc, (double)r.ss, r.tau, r.tinf, r.amt, (double)r.cmt};
       for (int j = 0; j < 9; j++) rows(k, j) = v[j];
       for (int j = 0; j < m; j++) {
-        bef(k, j) = tr[k].before[j];
-        rep(k, j) = rp[(size_t)k * m + j];
+        bef(k, j) = c.rows[k].before[j];
+        rep(k, j) = c.rep[(size_t)k * m + j];
         aft(k, j) = solve[(size_t)i * neq + j];
-        tafter(k, j) = tr[k].after[j];
+        tafter(k, j) = c.rows[k].after[j];
       }
     }
     return List::create(_["rows"] = rows, _["before"] = bef, _["replay"] = rep, _["after"] = aft,
-                       _["tapeAfter"] = tafter);
+                        _["tapeAfter"] = tafter);
   }
 
   void state(NumericMatrix &out) const {
@@ -420,7 +434,20 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
   }
 }
 
-static List lcSimAdj(lcSim& sim, List adj);
+// the costate sweep request (read from R before bind()) and its result (made into R objects after unbind())
+struct lcSimAdjReq {
+  std::vector<double> th, seed;
+  std::vector<int> lane, obsRow;
+  int nSet = 0;
+};
+struct lcSimAdjRes {
+  std::vector<double> pb, rb;
+  std::vector<int> ti;
+  int nt = 0, why = 0, ok = 0, N = 0, nSet = 0;
+};
+static lcSimAdjReq lcSimAdjRead(List adj, int ncmt, int oral0);
+static lcSimAdjRes lcSimAdj(lcSim& sim, const lcSimAdjReq& q);
+static List lcSimAdjList(const lcSimAdjRes& r);
 
 //' Solve one synthetic subject through linCmtA()/linCmtB() (test hook)
 //'
@@ -508,6 +535,9 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.setupStructs(sensType, ndiff, sensPhi, lagMask, originMask);
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
   NumericMatrix callOut(n, calls.nrow()), state(n, sim.neq);
+  const bool doAdj = tape && adj.size() > 0;
+  lcSimAdjReq aq;
+  if (doAdj) aq = lcSimAdjRead(adj, ncmt, oral0);
   sim.bind();
   if (useB && !linCmtSensIsAD(sensType)) {
     // rxode2's step-size setup starts with a base solve with linH zeroed,
@@ -522,37 +552,67 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.solvePass(val);
   sim.outputPass(calls, callVal, lhs, callOut);
   sim.state(state);
-  List tp = tape ? sim.replayTape() : List();
-  List ad = (tape && adj.size() > 0) ? lcSimAdj(sim, adj) : List();
+  lcSim::TapeCopy tc;
+  lcSimAdjRes ar;
+  if (tape) tc = sim.copyTape();
+  if (doAdj) ar = lcSimAdj(sim, aq);
   if (tape) linCmtAdjTape((rx_solving_options_ind*)&sim.ind, 0);
   sim.unbind();
+  List tp = tape ? sim.tapeList(tc) : List();
+  List ad = doAdj ? lcSimAdjList(ar) : List();
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
                       _["calls"] = callOut, _["tape"] = tp, _["adj"] = ad);
 }
 
-// The entry linCmtAdjSweep on the simulated subject's tape.  adj: th, lane, nSet, obsRow (record indices), seed
-// (the layout of linCmtAdjApi.h); returns pbar [nSet x slot], rbar [(nSet * nTape) x 7], nTape, why, ok
-static List lcSimAdj(lcSim& sim, List adj) {
+// adj: th, lane, nSet, obsRow (record indices), seed (the layout of linCmtAdjApi.h); lengths are checked here, the
+// values (counts, lanes, rows) by the entry
+static lcSimAdjReq lcSimAdjRead(List adj, int ncmt, int oral0) {
+  lcSimAdjReq q;
   NumericVector th = adj["th"], seed = adj["seed"];
   IntegerVector lane = adj["lane"], obsRow = adj["obsRow"];
-  const int nSet = as<int>(adj["nSet"]), N = 2 * sim.ncmt + sim.oral0;
-  int nt = 0;
-  linCmtAdjTapeRows((rx_solving_options_ind*)&sim.ind, &nt);
-  linCmtAdjArgs a;
-  std::vector<double> pb((size_t)nSet * N), rb((size_t)nSet * nt * 7);
-  std::vector<int> ti(nt);
-  a.ncmt = sim.ncmt; a.oral = sim.oral0; a.trans = sim.trans; a.th = th.begin();
-  a.nLane = lane.size(); a.lane = lane.begin(); a.nSet = nSet; a.nObs = obsRow.size();
-  a.obsRow = obsRow.begin(); a.seed = seed.begin(); a.pbar = pb.data(); a.rbar = rb.data(); a.tapeIdx = ti.data();
-  const int ok = linCmtAdjSweep((rx_solving_options_ind*)&sim.ind, &a);
-  NumericMatrix P(nSet, N), Rb(nSet * nt, 7);
-  for (int s = 0; s < nSet; s++) {
-    for (int l = 0; l < N; l++) P(s, l) = pb[(size_t)s * N + l];
-    for (int k = 0; k < nt; k++)
-      for (int j = 0; j < 7; j++) Rb(s * nt + k, j) = rb[((size_t)s * nt + k) * 7 + j];
+  q.nSet = as<int>(adj["nSet"]);
+  const size_t nA = ncmt + oral0;
+  // too short would be read past; nSet < 1 is left to the entry, which refuses it
+  if (th.size() < 2 * ncmt + oral0 ||
+      (size_t)seed.size() < (size_t)std::max(q.nSet, 0) * obsRow.size() * nA * (1 + lane.size())) {
+    Rcpp::stop("linCmtHostSim: adj inputs too short");
   }
-  return List::create(_["pbar"] = P, _["rbar"] = Rb, _["nTape"] = nt,
-                       _["tapeIdx"] = IntegerVector(ti.begin(), ti.end()), _["why"] = a.why, _["ok"] = ok);
+  q.th.assign(th.begin(), th.end());
+  q.seed.assign(seed.begin(), seed.end());
+  q.lane.assign(lane.begin(), lane.end());
+  q.obsRow.assign(obsRow.begin(), obsRow.end());
+  return q;
+}
+
+// The entry linCmtAdjSweep on the simulated subject's tape (bound; no R allocation)
+static lcSimAdjRes lcSimAdj(lcSim& sim, const lcSimAdjReq& q) {
+  lcSimAdjRes r;
+  r.N = 2 * sim.ncmt + sim.oral0;
+  r.nSet = q.nSet;
+  linCmtAdjTapeRows((rx_solving_options_ind*)&sim.ind, &r.nt);
+  linCmtAdjArgs a;
+  r.pb.assign((size_t)q.nSet * r.N, 0.0);
+  r.rb.assign((size_t)q.nSet * r.nt * 7, 0.0);
+  r.ti.assign(r.nt, 0);
+  a.ncmt = sim.ncmt; a.oral = sim.oral0; a.trans = sim.trans; a.th = q.th.data();
+  a.nLane = (int)q.lane.size(); a.lane = q.lane.data(); a.nSet = q.nSet; a.nObs = (int)q.obsRow.size();
+  a.obsRow = q.obsRow.data(); a.seed = q.seed.data(); a.pbar = r.pb.data(); a.rbar = r.rb.data();
+  a.tapeIdx = r.ti.data();
+  r.ok = linCmtAdjSweep((rx_solving_options_ind*)&sim.ind, &a);
+  r.why = a.why;
+  return r;
+}
+
+// pbar [nSet x slot], rbar [(nSet * nTape) x 7], nTape, tapeIdx, why, ok
+static List lcSimAdjList(const lcSimAdjRes& r) {
+  NumericMatrix P(r.nSet, r.N), Rb(r.nSet * r.nt, 7);
+  for (int s = 0; s < r.nSet; s++) {
+    for (int l = 0; l < r.N; l++) P(s, l) = r.pb[(size_t)s * r.N + l];
+    for (int k = 0; k < r.nt; k++)
+      for (int j = 0; j < 7; j++) Rb(s * r.nt + k, j) = r.rb[((size_t)s * r.nt + k) * 7 + j];
+  }
+  return List::create(_["pbar"] = P, _["rbar"] = Rb, _["nTape"] = r.nt,
+                      _["tapeIdx"] = IntegerVector(r.ti.begin(), r.ti.end()), _["why"] = r.why, _["ok"] = r.ok);
 }
 
 // linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's default stride (no -39)
