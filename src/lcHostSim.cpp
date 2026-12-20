@@ -449,6 +449,29 @@ static lcSimAdjReq lcSimAdjRead(List adj, int ncmt, int oral0);
 static lcSimAdjRes lcSimAdj(lcSim& sim, const lcSimAdjReq& q);
 static List lcSimAdjList(const lcSimAdjRes& r);
 
+// The adjoint tape of one simulated solve: the request is read before bind(), start() and finish() run bound, the
+// R lists are made after unbind()
+struct lcSimTapeRun {
+  bool on, adj;
+  lcSimAdjReq req;
+  lcSim::TapeCopy copy;
+  lcSimAdjRes res;
+  lcSimTapeRun(bool tape, List a, int ncmt, int oral0) : on(tape), adj(tape && a.size() > 0) {
+    if (adj) req = lcSimAdjRead(a, ncmt, oral0);
+  }
+  void start(lcSim& sim) {
+    if (on) linCmtAdjTape((rx_solving_options_ind*)&sim.ind, 1);
+  }
+  void finish(lcSim& sim) {
+    if (!on) return;
+    copy = sim.copyTape();
+    if (adj) res = lcSimAdj(sim, req);
+    linCmtAdjTape((rx_solving_options_ind*)&sim.ind, 0);
+  }
+  List tapeList(const lcSim& sim) const { return on ? sim.tapeList(copy) : List(); }
+  List adjList() const { return adj ? lcSimAdjList(res) : List(); }
+};
+
 //' Solve one synthetic subject through linCmtA()/linCmtB() (test hook)
 //'
 //' Replays rxode2's linear-only solve loop on local stand-ins for its solver
@@ -535,9 +558,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.setupStructs(sensType, ndiff, sensPhi, lagMask, originMask);
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
   NumericMatrix callOut(n, calls.nrow()), state(n, sim.neq);
-  const bool doAdj = tape && adj.size() > 0;
-  lcSimAdjReq aq;
-  if (doAdj) aq = lcSimAdjRead(adj, ncmt, oral0);
+  lcSimTapeRun tr(tape, adj, ncmt, oral0);
   sim.bind();
   if (useB && !linCmtSensIsAD(sensType)) {
     // rxode2's step-size setup starts with a base solve with linH zeroed,
@@ -548,20 +569,14 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
     sim.h = hKeep;
     sim.freeInd();
   }
-  if (tape) linCmtAdjTape((rx_solving_options_ind*)&sim.ind, 1);
+  tr.start(sim);
   sim.solvePass(val);
   sim.outputPass(calls, callVal, lhs, callOut);
   sim.state(state);
-  lcSim::TapeCopy tc;
-  lcSimAdjRes ar;
-  if (tape) tc = sim.copyTape();
-  if (doAdj) ar = lcSimAdj(sim, aq);
-  if (tape) linCmtAdjTape((rx_solving_options_ind*)&sim.ind, 0);
+  tr.finish(sim);
   sim.unbind();
-  List tp = tape ? sim.tapeList(tc) : List();
-  List ad = doAdj ? lcSimAdjList(ar) : List();
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
-                      _["calls"] = callOut, _["tape"] = tp, _["adj"] = ad);
+                      _["calls"] = callOut, _["tape"] = tr.tapeList(sim), _["adj"] = tr.adjList());
 }
 
 // adj: th, lane, nSet, obsRow (record indices), seed (the layout of linCmtAdjApi.h); lengths are checked here, the

@@ -27,14 +27,22 @@ namespace {
     std::vector<lck::Rec> rec;
     std::vector<double> seed;
   };
+  // model shape, lane and set counts, slots and the record matrix
+  bool hookShapeOk(int nc, int o, int ns, int nl, SEXP th, SEXP rec) {
+    const bool model = nc >= 1 && nc <= 3 && (o == 0 || o == 1);
+    const bool counts = ns >= 1 && nl <= lck::ADJ_MAXQ;
+    return model && counts && Rf_length(th) == 2 * nc + o && Rf_isMatrix(rec) && Rf_ncols(rec) == 8;
+  }
+  bool hookLanesOk(SEXP lane, int nSlot) {
+    for (int e = 0; e < Rf_length(lane); ++e)
+      if (INTEGER(lane)[e] < 0 || INTEGER(lane)[e] >= nSlot) return false;
+    return true;
+  }
   // the R inputs, checked before anything is allocated ((Rf_error) would skip the destructors)
   void hookCheck(SEXP ncmt, SEXP oral, SEXP th, SEXP lane, SEXP rec, SEXP nSet, SEXP seed) {
     const int nc = INTEGER(ncmt)[0], o = INTEGER(oral)[0], ns = INTEGER(nSet)[0], nl = Rf_length(lane);
-    if (nc < 1 || nc > 3 || (o != 0 && o != 1) || ns < 1 || nl > lck::ADJ_MAXQ || Rf_length(th) != 2 * nc + o ||
-        !Rf_isMatrix(rec) || Rf_ncols(rec) != 8)
-      (Rf_error)("lcAdjEig: bad model, lanes, sets or records");
-    for (int e = 0; e < nl; ++e)
-      if (INTEGER(lane)[e] < 0 || INTEGER(lane)[e] >= 2 * nc + o) (Rf_error)("lcAdjEig: lane out of range");
+    if (!hookShapeOk(nc, o, ns, nl, th, rec)) (Rf_error)("lcAdjEig: bad model, lanes, sets or records");
+    if (!hookLanesOk(lane, 2 * nc + o)) (Rf_error)("lcAdjEig: lane out of range");
     if ((double)Rf_length(seed) != (double)ns * Rf_nrows(rec) * (nc + o) * (1 + nl))
       (Rf_error)("lcAdjEig: seed of the wrong length");
   }
@@ -137,21 +145,27 @@ namespace {
   // with a steady-state start keeps the dose of its own record); 0 ok, 1 a bad record index, 2 a dose into more
   // than one compartment, 4 a row the sweep does not follow: a dose into a peripheral compartment, or a depot
   // steady-state infusion next to a central rate (the forward steady state drops the central rate)
+  // the dose entering row k into r (amt, cmt); returns the number of compartments it enters
+  int rowDose(const lck::TapeRow *tr, int k, int m, lck::Rec& r) {
+    if (k > 0 && std::memcmp(tr[k].before, tr[k - 1].after, sizeof(double) * m) == 0) return 0;
+    int nz = 0;
+    for (int j = 0; j < m; ++j) {
+      const double p = k > 0 ? tr[k - 1].after[j] : 0.0, d = tr[k].before[j] - p;
+      if (d == 0.0 || std::fabs(d) <= 1e-9 * std::max(std::fabs(tr[k].before[j]), std::fabs(p))) continue;
+      r.amt = d;
+      r.cmt = j;
+      ++nz;
+    }
+    return nz;
+  }
   int tapeRecs(const lck::TapeRow *tr, int nt, int m, int oral, std::vector<lck::Rec>& rec) {
     for (int k = 0; k < nt; ++k) {
       if (tr[k].idx < 0 || (k > 0 && tr[k].idx <= tr[k - 1].idx)) return 1;
       rec[k] = tr[k].rec;
-      if (rec[k].ss >= 2 && oral && rec[k].rd != 0.0 && rec[k].rc != 0.0) return 4;
+      const bool ssDepotAndCentral = rec[k].ss >= 2 && oral && rec[k].rd != 0.0 && rec[k].rc != 0.0;
+      if (ssDepotAndCentral) return 4;
       if (rec[k].ss != 0) continue;
-      if (k > 0 && std::memcmp(tr[k].before, tr[k - 1].after, sizeof(double) * m) == 0) continue;  // no dose
-      int nz = 0;
-      for (int j = 0; j < m; ++j) {
-        const double p = k > 0 ? tr[k - 1].after[j] : 0.0, d = tr[k].before[j] - p;
-        if (d == 0.0 || std::fabs(d) <= 1e-9 * std::max(std::fabs(tr[k].before[j]), std::fabs(p))) continue;
-        rec[k].amt = d;
-        rec[k].cmt = j;
-        ++nz;
-      }
+      const int nz = rowDose(tr, k, m, rec[k]);
       if (nz > 1) return 2;
       if (nz == 1 && rec[k].cmt > oral) return 4;
     }
