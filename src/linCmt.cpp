@@ -1533,8 +1533,7 @@ static inline double linCmtBlagSecond(stan::math::linCmtStan &lc,
 //   -13  d2 A_row / dL dth_k                            (which2 = row*7 + k)
 //   -14  d2 conc / dL2      = (A dA/dt)_c / Vc          (which2 = -3; a row: (A dA/dt)_row)
 // The theta direction k is the kernel's slot (p1, v1, p2, p3, p4, p5, ka); a column the caller did
-// not ask the Jacobian for (numDiff) carries a zero J_k and gives only the A_k x part; the lagged
-// doses' own state of a mixed regimen carries every direction.
+// not ask the Jacobian for (numDiff) is NA (linCmtBlagSlotDiffed()).
 // `rate` is either the live ind->InfusionRate slice (while genuinely solving) or the
 // linCmtBRateSlot() cache for that idx (a re-query, e.g. the output pass); see the caller in
 // linCmtB().  NA_REAL where linCmtBlagGate() says so, or for an out of range `which2`.
@@ -2906,6 +2905,32 @@ static inline const linCmtLagView *linCmtLagViewGet(linB_t &lcb, rx_solving_opti
   return &lv;
 }
 
+// Is the theta slot of a -12 / -13 read one the ndiff mask differentiates (0: every slot)?  A
+// masked slot has a zero column in the row's Jacobian, so the read would be partial: NA instead.
+static inline bool linCmtBlagSlotDiffed(int ndiff, int ncmt, int oral0, int which1, int which2) {
+  if (which1 != -12 && which1 != -13) return true;
+  const int nd = ndiff & ~diffHess;
+  if (nd == 0) return true;
+  const int k = which1 == -13 ? (which2 >= 0 ? which2 % 7 : -1) : which2;
+  if (k < 0) return true;  // out of range: linCmtBdoseTime() answers NA
+  if (k < 2*ncmt) return (nd & (diffP1 << k)) != 0;
+  return !(oral0 && k == 2*ncmt) || (nd & diffKa) != 0;
+}
+
+// The rate for a lag read: the live one while solving; on a re-query (idx already solved, e.g.
+// the output pass) the cached one, which the decomposition resolves for a record the solve did
+// not advance (its own slot was never written).
+static inline const double *linCmtBlagRate(rx_solving_options_ind *ind, rx_solving_options *op,
+                                           int idx, int ncmt, int oral0) {
+  if (IND(ind, doSS) || IND(ind, solvedIdx) < idx) return getLinRate;
+  if (OPT(op, linCmtOriginMask) != 0) {
+    linCmtOriginView v;
+    linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
+    return v.rate;
+  }
+  return linCmtBRateSlot(ind, idx, OPT(op, numLin), 0);
+}
+
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
 // the -1,-1 solve for this row has already run.  Returns false for a
 // combination no sentinel handles, in which case linCmtB() falls through
@@ -2922,10 +2947,11 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // correctness over a lost short-circuit.
   wsp.memoIdx = -1;
   if (linCmtBisLagRead(which1)) {
-    // idx already solved -> a re-query (e.g. the output pass) where
-    // ind->InfusionRate has since been cleared/moved on; use the cached rate.
-    const double *rate = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) ?
-      linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
+    if (!linCmtBlagSlotDiffed(RXS(rx, ndiff), ncmt, oral0, which1, which2)) {
+      *out = NA_REAL;
+      return true;
+    }
+    const double *rate = linCmtBlagRate(ind, op, idx, ncmt, oral0);
     linCmtLagView lagView;
     const linCmtLagView *lv = linCmtLagViewGet(lcb, ind, op, idx, ncmt, oral0, lagView);
     *out = linCmtBdoseTime(lcb.lc, lcb.fx, lcb.J, ind, op, rate, ncmt, oral0, which1, which2,

@@ -93,6 +93,9 @@
   amounts and Jacobian; before, they were `NA` or included the initial
   amounts, which do not move with the lag (#58).  A steady-state reset while
   an infusion of the other lag status runs makes them `NA` from the reset on.
+  At a record the solve did not advance they read the rate in force, not 0,
+  and `-12`/`-13` are `NA` for a parameter outside the `ndiff` mask rather
+  than a partial derivative.
 - The lagged-dose Jacobian now starts at zero with each solve instead of
   carrying the previous solve's final one into the next solve of the same
   subject (#58).
