@@ -3625,6 +3625,12 @@ static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
   }
 }
 
+// The row's inputs are used: the next row sets its own (an input it leaves out is 0)
+static inline void linCmtBetaInputsDone(linCmtBind &wsp) {
+  wsp.etaNrow = 0;
+  for (std::vector<double> *v : {&wsp.etaG, &wsp.etaGG, &wsp.etaF1, &wsp.etaF2}) std::fill(v->begin(), v->end(), 0.0);
+}
+
 // The -32 advance: one step of the carry from the previous record.
 static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_options *op,
                                      linCmtBind &wsp, double _t, int ncmt, int oral0,
@@ -3641,12 +3647,13 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   // parameters and inputs the second advance would restart the carry and lose the
   // first one's values.  It gives the same values, so it is skipped.
   std::vector<double> &sig = wsp.etaScratch;
-  sig.assign({(double)idx, _t, p1, v1, p2, p3, p4, p5, ka});
+  sig.assign({(double)idx, _t, p1, v1, p2, p3, p4, p5, ka, (double)wsp.etaOrder, (double)E});
   for (const std::vector<double> *v : {&wsp.etaG, &wsp.etaGG, &wsp.etaF1, &wsp.etaF2}) {
     sig.insert(sig.end(), v->begin(), v->end());
   }
   if (wsp.etaSig.size() == sig.size() && wsp.etaPrevIdx >= 0 &&
       memcmp(wsp.etaSig.data(), sig.data(), sig.size()*sizeof(double)) == 0) {
+    linCmtBetaInputsDone(wsp);
     return;
   }
   wsp.etaSig.swap(sig);
@@ -3692,8 +3699,7 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   wsp.etaGG.swap(GGcur);
   wsp.etaG.assign((size_t)7*E, 0.0);
   wsp.etaGG.assign((size_t)7*E*E, 0.0);
-  std::fill(wsp.etaF1.begin(), wsp.etaF1.end(), 0.0);
-  std::fill(wsp.etaF2.begin(), wsp.etaF2.end(), 0.0);
+  linCmtBetaInputsDone(wsp);
 }
 
 // which1 = -39: the direction stride.  A new stride drops the carry and its
