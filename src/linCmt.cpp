@@ -3093,7 +3093,15 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
                                   double _t, const double *a, const double *r, int n, int oral0) {
   (void)op;
   const bool oral = oral0 != 0;
-  if (wsp.tapeSs.on && wsp.tapeSs.idx != idx) linCmtTapeSsRow(wsp, a, r, n, oral);
+  if (wsp.tapeSs.on && wsp.tapeSs.idx != idx) {
+    // the records between are at the steady state's time: a dose there is already in a, which then does not hold
+    // the steady state alone (refused); observations (evid 0, 2) read it
+    for (int j = wsp.tapeSs.idx + 1; j < idx; ++j) {
+      const int ev = getEvid(ind, IND(ind, ix)[j]);
+      if (ev != 0 && ev != 2) wsp.tapeBad = 1;
+    }
+    linCmtTapeSsRow(wsp, a, r, n, oral);
+  }
   if (linCmtTapeSkip(wsp, ind, idx, r, oral0)) return;
   if (wsp.tapeIter) { wsp.tapeBad = 1; wsp.tapeIter = 0; }
   lck::TapeRow w;
