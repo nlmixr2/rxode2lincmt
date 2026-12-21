@@ -147,8 +147,17 @@ namespace {
   // with a steady-state start keeps the dose of its own record); 0 ok, 1 a bad record index, 2 a dose into more
   // than one compartment, 4 a row the sweep does not follow: a dose into a peripheral compartment, or a depot
   // steady-state infusion next to a central rate (the forward steady state drops the central rate)
+  // false when row k is not a valid record in order (a record has one row, or its own row then its zero-length
+  // carried steady state)
+  bool tapeRowOrdered(const lck::TapeRow *tr, int k) {
+    if (tr[k].idx < 0) return false;
+    if (k > 0 && tr[k].idx < tr[k - 1].idx) return false;
+    if (k > 0 && tr[k].idx == tr[k - 1].idx && !(tr[k].rec.ss != 0 && tr[k].rec.carry && tr[k].rec.dt == 0.0))
+      return false;
+    return true;
+  }
   // the dose entering row k into r (amt, cmt); returns the number of compartments it enters
-  int rowDose(const lck::TapeRow *tr, int k, int m, lck::Rec& r) {
+  int tapeRecDose(const lck::TapeRow *tr, int k, int m, lck::Rec& r) {
     if (k > 0 && std::memcmp(tr[k].before, tr[k - 1].after, sizeof(double) * m) == 0) return 0;
     int nz = 0;
     for (int j = 0; j < m; ++j) {
@@ -162,16 +171,12 @@ namespace {
   }
   int tapeRecs(const lck::TapeRow *tr, int nt, int m, int oral, std::vector<lck::Rec>& rec) {
     for (int k = 0; k < nt; ++k) {
-      // a record has one row, or its own row then its zero-length carried steady state
-      if (tr[k].idx < 0) return 1;
-      if (k > 0 && tr[k].idx < tr[k - 1].idx) return 1;
-      if (k > 0 && tr[k].idx == tr[k - 1].idx && !(tr[k].rec.ss != 0 && tr[k].rec.carry && tr[k].rec.dt == 0.0))
-        return 1;
+      if (!tapeRowOrdered(tr, k)) return 1;
       rec[k] = tr[k].rec;
       const bool ssDepotAndCentral = rec[k].ss >= 2 && oral && rec[k].rd != 0.0 && rec[k].rc != 0.0;
       if (ssDepotAndCentral) return 4;
       if (rec[k].ss != 0) continue;
-      const int nz = rowDose(tr, k, m, rec[k]);
+      const int nz = tapeRecDose(tr, k, m, rec[k]);
       if (nz > 1) return 2;
       if (nz == 1 && rec[k].cmt > oral) return 4;
     }
