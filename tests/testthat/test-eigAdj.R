@@ -62,7 +62,7 @@
       if (ev[k]) {
         next
       }
-      a[, , k, s] <- outer(seq_len(1 + Q), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s))
+      a[,, k, s] <- outer(seq_len(1 + Q), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s))
     }
   }
   a
