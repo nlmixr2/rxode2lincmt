@@ -51,8 +51,8 @@
     function(k) {
       k < nr &&
         (R[k + 1, 7] != 0 ||
-           R[k + 1, 4] != 0 ||
-           ((R[k + 1, 2] + R[k + 1, 3] != 0) != (R[k, 2] + R[k, 3] != 0)))
+          R[k + 1, 4] != 0 ||
+          ((R[k + 1, 2] + R[k + 1, 3] != 0) != (R[k, 2] + R[k, 3] != 0)))
     },
     logical(1)
   )
@@ -62,7 +62,7 @@
       if (ev[k]) {
         next
       }
-      a[, , k, s] <- outer(seq_len(1 + Q), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s))
+      a[seq_len(1 + Q), seq_len(nA), k, s] <- outer(seq_len(1 + Q), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s))
     }
   }
   a
