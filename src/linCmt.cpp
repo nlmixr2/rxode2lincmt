@@ -3011,6 +3011,17 @@ static inline bool linCmtTapeEvt(rx_solving_options_ind *ind, int from, int to) 
   return false;
 }
 
+// The steady-state kind and its fields of a tape row (none for a plain row).
+static inline void linCmtTapeSs(lck::TapeRow &w, rx_solving_options_ind *ind) {
+  if (IND(ind, linSS) == linCmtSsInf8) {
+    w.rec.ss = 3;
+  } else if (IND(ind, linSS) == linCmtSsInf) {
+    w.rec.ss = 2; w.rec.tau = IND(ind, linSStau); w.rec.tinf = IND(ind, linSSvar);
+  } else if (IND(ind, linSS) == linCmtSsBolus) {
+    w.rec.ss = 1; w.rec.tau = IND(ind, linSStau); w.rec.amt = IND(ind, linSSvar); w.rec.cmt = IND(ind, linSSbolusCmt);
+  }
+}
+
 // One tape row of the solve: the amounts on entry, the interval, the rates and the steady-state kind.
 static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
                                   double _t, const double *a, const double *r, int n, int oral0) {
@@ -3022,13 +3033,7 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
   w.rec.rd = oral ? r[0] : 0.0;
   w.rec.rc = oral ? r[1] : r[0];
   w.rec.ss = 0; w.rec.tau = 0.0; w.rec.tinf = 0.0; w.rec.amt = 0.0; w.rec.cmt = 0;
-  if (IND(ind, linSS) == linCmtSsInf8) {
-    w.rec.ss = 3;
-  } else if (IND(ind, linSS) == linCmtSsInf) {
-    w.rec.ss = 2; w.rec.tau = IND(ind, linSStau); w.rec.tinf = IND(ind, linSSvar);
-  } else if (IND(ind, linSS) == linCmtSsBolus) {
-    w.rec.ss = 1; w.rec.tau = IND(ind, linSStau); w.rec.amt = IND(ind, linSSvar); w.rec.cmt = IND(ind, linSSbolusCmt);
-  }
+  linCmtTapeSs(w, ind);
   for (int i = 0; i < lck::TAPE_N; ++i) w.before[i] = i < n ? a[i] : 0.0;
   for (int i = 0; i < lck::TAPE_N; ++i) w.after[i] = 0.0;
   if (wsp.tapeScan >= 0 && idx > wsp.tapeScan && linCmtTapeEvt(ind, wsp.tapeScan, idx)) wsp.tapeEvt = 1;
@@ -3651,16 +3656,27 @@ static inline void linCmtBetaInputsDone(linCmtBind &wsp) {
   for (std::vector<double> *v : {&wsp.etaG, &wsp.etaGG, &wsp.etaF1, &wsp.etaF2}) std::fill(v->begin(), v->end(), 0.0);
 }
 
+// The subject's second-order support, scanned once per solve.
+static inline void linCmtBetaScan(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op) {
+  if (wsp.etaScan < 0) {
+    wsp.etaScan = linCmtSecondOrderUnsupported(ind, op, 1);
+    if (wsp.etaScan) wsp.etaValid = 0;
+  }
+}
+
+// The advance's inputs equal the previous advance's (see linCmtBetaAdvance).
+static inline bool linCmtBetaRepeat(const linCmtBind &wsp, const std::vector<double> &sig) {
+  return wsp.etaSig.size() == sig.size() && wsp.etaPrevIdx >= 0 &&
+         memcmp(wsp.etaSig.data(), sig.data(), sig.size()*sizeof(double)) == 0;
+}
+
 // The -32 advance: one step of the carry from the previous record.
 static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_options *op,
                                      linCmtBind &wsp, double _t, int ncmt, int oral0,
                                      int trans, double p1, double v1, double p2, double p3,
                                      double p4, double p5, double ka) {
   const int E = wsp.etaE;
-  if (wsp.etaScan < 0) {
-    wsp.etaScan = linCmtSecondOrderUnsupported(ind, op, 1);
-    if (wsp.etaScan) wsp.etaValid = 0;
-  }
+  linCmtBetaScan(wsp, ind, op);
   int idx = IND(ind, idx);
   // The solve's dydt() and the output function both run this advance for a record
   // (and so does a read-back pass of a one-record subject): with the same row, time,
@@ -3671,8 +3687,7 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   for (const std::vector<double> *v : {&wsp.etaG, &wsp.etaGG, &wsp.etaF1, &wsp.etaF2}) {
     sig.insert(sig.end(), v->begin(), v->end());
   }
-  if (wsp.etaSig.size() == sig.size() && wsp.etaPrevIdx >= 0 &&
-      memcmp(wsp.etaSig.data(), sig.data(), sig.size()*sizeof(double)) == 0) {
+  if (linCmtBetaRepeat(wsp, sig)) {
     linCmtBetaInputsDone(wsp);
     return;
   }
