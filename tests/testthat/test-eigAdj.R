@@ -51,7 +51,7 @@
     function(k) {
       k < nr &&
         (rec[k + 1, 7] != 0 ||
-           rec[k + 1, 4] != 0 ||
+          rec[k + 1, 4] != 0 ||
           ((rec[k + 1, 2] + rec[k + 1, 3] != 0) != (rec[k, 2] + rec[k, 3] != 0)))
     },
     logical(1)
