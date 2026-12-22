@@ -11,8 +11,9 @@
   PK slots and to each dose record's bioavailability, lag time, rate and duration, in one backward pass.  Bolus and
   infusion doses, oral, one to three compartments, steady-state records in the kernel.  The entries are registered
   with `R_RegisterCCallable()`; nothing in the forward solve changes.  Values agree with the forward sensitivity
-  lanes to 1e-12.  The sweep refuses (`why = 4`) a reset, replace or multiply record after the first row, a dose
-  into a peripheral compartment and a depot steady-state infusion next to a central rate.
+  lanes to 1e-12.  Reset, replace, multiply and compartment-off records, doses
+  into any compartment and (in `linCmtAdjObs()`) several doses on one record are transposed.  Refused (`why = 4`):
+  a depot steady-state infusion next to a central rate.
 
 ## Performance
 

@@ -298,25 +298,32 @@ namespace {
 }  // namespace
 
 namespace {
-  // both runs over the records in.rec; row: the record of every observation (-1: none)
-  template <int n> bool obsRunN(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {
+  // both runs over the records in.rec; row: the record of every observation (-1: none); keep (NULL: 1): what the
+  // events between that row and the observation leave of the central amount, so also of its derivatives
+  template <int n> bool obsRunN(const lck::AdjIn& in, const std::vector<int>& row, const double *keep,
+                                linCmtAdjObsArgs *a) {
     static thread_local lck::ObsScratch w;
     static thread_local std::vector<typename lck::ObsSweep<n>::St> start;
     lck::ObsSweep<n> k(in, w, start);
     const size_t nw = row.size() * in.nLane;
     w.g.assign(nw, 0.0); w.wA.assign(nw, 0.0); w.wH.assign(row.size(), 0.0);
     k.run(row, w.g.data());
+    for (size_t i = 0; i < nw && keep; ++i) w.g[i] *= keep[i / in.nLane];
     if (!a->seed(a->ctx, w.g.data(), w.wH.data(), w.wA.data())) return false;
+    for (size_t o = 0; o < row.size() && keep; ++o) {
+      w.wH[o] *= keep[o];
+      for (int e = 0; e < in.nLane; ++e) w.wA[o * in.nLane + e] *= keep[o];
+    }
     k.sweep(row, w.wH.data(), w.wA.data(), a->H, a->p);
     return true;
   }
-  bool obsRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {
-    if (in.ncmt == 1) return obsRunN<1>(in, row, a);
-    return in.ncmt == 2 ? obsRunN<2>(in, row, a) : obsRunN<3>(in, row, a);
+  bool obsRun(const lck::AdjIn& in, const std::vector<int>& row, const double *keep, linCmtAdjObsArgs *a) {
+    if (in.ncmt == 1) return obsRunN<1>(in, row, keep, a);
+    return in.ncmt == 2 ? obsRunN<2>(in, row, keep, a) : obsRunN<3>(in, row, keep, a);
   }
 }  // namespace
 
-extern "C" int linCmtAdjObsRows(const void *rows, int nt, linCmtAdjObsArgs *a) {
+extern "C" int linCmtAdjObsRows(const void *rows, int nt, const double *keep, linCmtAdjObsArgs *a) {
   a->why = 1;
   if (nt < 1 || !obsArgsOk(a)) return 0;
   const lck::TapeRow *tr = (const lck::TapeRow*)rows;
@@ -329,7 +336,7 @@ extern "C" int linCmtAdjObsRows(const void *rows, int nt, linCmtAdjObsArgs *a) {
   in.ncmt = a->ncmt; in.oral = a->oral; in.trans = a->trans; in.nLane = a->nLane; in.rec = &rec;
   std::copy(a->th, a->th + 2 * a->ncmt + a->oral, in.th);
   std::copy(a->lane, a->lane + a->nLane, in.lane);
-  a->why = obsRun(in, row, a) ? 0 : 5;
+  a->why = obsRun(in, row, keep, a) ? 0 : 5;
   return a->why == 0;
 }
 
@@ -362,7 +369,7 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   ObsHook o{REAL(wH), REAL(wA), std::vector<double>(), n, nL};
   linCmtAdjObsArgs a = linCmtAdjObsArgs();
   a.seed = obsHookSeed; a.ctx = &o; a.H = H.data(); a.p = p.data();
-  obsRun(h.in, row, &a);
+  obsRun(h.in, row, nullptr, &a);
   lck::Disp<lck::AdjJet2> dp;
   lck::makeDisp(dp, lck::adjSlotMicro(h.in));
   lck::Amts<lck::AdjJet2> yp, yk;
