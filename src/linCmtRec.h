@@ -11,6 +11,7 @@ namespace lck {
 
   template <class T> void recStart(const Disp<T>& dp, const Rec& r, T *y) {
     const int n = dp.mc.oral + dp.mc.ncmt;
+    for (int i = 0; i < n; ++i) if (r.drop[i] != 0.0) y[i] = y[i] * (1.0 - r.drop[i]);
     T d[MS];
     for (int i = 0; i < n; ++i) d[i] = i == r.cmt ? r.amt : 0.0;
     T z[MS];

@@ -73,6 +73,10 @@ namespace lck {
   template <int Q> inline void cmul(Co<Q>& r, const Co<Q>& c, const stan::math::jet<Q, 1>& o) { coMul(r, c, o); }
   template <class T> inline void cmadd(T& r, const T& c, const T& o) { r += c * o; }
   template <int Q> inline void cmadd(Co<Q>& r, const Co<Q>& c, const stan::math::jet<Q, 1>& o) { coMadd(r, c, o); }
+  // costate arithmetic with a minus: r -= c * o
+  template <class T> inline void cmsub(T& r, const T& c, const T& o) { r -= c * o; }
+  template <int Q> inline void cmsub(Co<Q>& r, const Co<Q>& c, const stan::math::jet<Q, 1>& o) { coMsub(r, c, o); }
+
   template <class C> inline void cneg(C& r, const C& a) { C z; czero(z); csub(r, z, a); }
 
   // NC (1 to 3) is the number of central modes: the loops below have a compile-time length, and for NC < 3 the
@@ -218,10 +222,33 @@ namespace lck {
     eigStep<NC>(s, t, rd + rc, cur);
     cur[0] += sh;
   }
-  template <class T> LCK_FORCE_INLINE void eigDose(const EigSys<T>& s, double amt, int cmt, T *cur) {
-    if (amt == 0.0) return;
+  template <class T, class A> LCK_FORCE_INLINE void eigDose(const EigSys<T>& s, const A& amt, int cmt, T *cur) {
+    if (isZero(amt)) return;
     if (s.oral && cmt == 0) cur[0] += amt;
-    else for (int j = 0; j < s.nc; ++j) cur[1 + j] += s.r[j] * amt;
+    else for (int j = 0; j < s.nc; ++j) cur[1 + j] += s.L[j][cmt - s.oral] * amt;
+  }
+  inline bool hasDrop(const Rec& r) { return r.drop[0] != 0.0 || r.drop[1] != 0.0 || r.drop[2] != 0.0 || r.drop[3] != 0.0; }
+  // remove the dropped share of each physical amount (depot cur[0], modes cur[1..])
+  template <int NC, class T> void eigDrop(const EigSys<T>& s, const Rec& r, T *cur) {
+    if (s.oral && r.drop[0] != 0.0) cur[0] = cur[0] * (1.0 - r.drop[0]);
+    T d[NC];
+    for (int c = 0; c < NC; ++c) {
+      T y = 0.0;
+      for (int j = 0; j < NC; ++j) y += s.V[c][j] * cur[1 + j];
+      d[c] = y * r.drop[s.oral + c];
+    }
+    for (int c = 0; c < NC; ++c) if (r.drop[s.oral + c] != 0.0) eigDose(s, T(-d[c]), s.oral + c, cur);
+  }
+  // the transpose: the costate of the amounts before the drop
+  template <int NC, class T, class C> void eigDropAdj(const EigSys<T>& s, const Rec& r, C *u, C& ud) {
+    if (s.oral && r.drop[0] != 0.0) cmsub(ud, ud, T(r.drop[0]));
+    C g[NC];  // costate of the physical central amounts
+    for (int c = 0; c < NC; ++c) {
+      czero(g[c]);
+      for (int i = 0; i < NC; ++i) cmadd(g[c], u[i], s.L[i][c]);
+    }
+    for (int c = 0; c < NC; ++c)
+      for (int j = 0; j < NC; ++j) cmsub(u[j], g[c], T(s.V[c][j] * r.drop[s.oral + c]));
   }
   // 1 - exp(x) (negated): em[j] = expm1(mu_j tau), edm = expm1(-ka tau)
   // steady state: y = (I - Phi(tau))^-1 z, diagonal in the modes (depot first: Phi is triangular)
@@ -270,6 +297,7 @@ namespace lck {
     for (int i = 0; i < S; ++i) cur[i] = 0.0;
     for (size_t k = 0; k < R.size(); ++k) {
       const Rec& rc = R[k];
+      if (hasDrop(rc)) eigDrop<NC>(s, rc, cur);
       eigStart<NC>(s, ch, rc, cur, carry ? &ws[k * S] : nullptr);
       for (int i = 0; i < S; ++i) w[k * S + i] = cur[i];
       eigAdvance<NC>(s, ch, cur, rc.dt, rc.rd, rc.rc);
@@ -289,10 +317,6 @@ namespace lck {
     else if (s.nc == 2) eigForwardN<2>(s, ch, R, w, ws, yc);
     else eigForwardN<3>(s, ch, R, w, ws, yc);
   }
-
-  // costate arithmetic with a minus: r -= c * o
-  template <class T> inline void cmsub(T& r, const T& c, const T& o) { r -= c * o; }
-  template <int Q> inline void cmsub(Co<Q>& r, const Co<Q>& c, const stan::math::jet<Q, 1>& o) { coMsub(r, c, o); }
 
   // the depot of one interval (amount d before it): bar of ka (bka), costate ud before it
   template <int NC, class T, class C> inline void eigDepot(const EigSys<T>& s, const EigTab<T>& t, const T& d,
@@ -400,16 +424,20 @@ namespace lck {
   // dose and event-time bars from the costate (u, ud) at the start of a record, after its dose
   template <int NC, class T, class C> void eigStartBars(const EigSys<T>& s, const Rec& rc, const T *wk, const C *u,
                                                         const C& ud, EigRecBar<T, C>& b) {
-    C y;
+    C y, yc;
     eigDot<NC>(y, u, s.r);
     const bool dep = s.oral && rc.cmt == 0;
-    if (dep) b.dose = ud; else b.dose = y;
+    const int cc = dep ? 0 : rc.cmt - s.oral;  // the dosed central-block compartment
+    T col[NC];
+    for (int j = 0; j < NC; ++j) col[j] = s.L[j][cc];
+    eigDot<NC>(yc, u, col);
+    if (dep) b.dose = ud; else b.dose = yc;
     if (rc.ss != 0) eigLagState<NC>(s, rc, wk, u, ud, b.lag);
     else if (rc.amt != 0.0) {  // -u'(A d) for a bolus at a parameter-dependent time
       if (dep) { csub(b.lag, y, ud); cmul(b.lag, b.lag, T(-s.ka * rc.amt)); }
       else {
         T c[3];
-        for (int j = 0; j < NC; ++j) c[j] = -(s.mu[j] * s.r[j]) * rc.amt;
+        for (int j = 0; j < NC; ++j) c[j] = -(s.mu[j] * col[j]) * rc.amt;
         eigDot<NC>(b.lag, u, c);
       }
     }
@@ -512,6 +540,7 @@ namespace lck {
       if (rc.ss != 0) eigSsRecAdj<NC>(rc, wk, sw, &bar);
       barFn(k, bar, rc.ss != 0 || rc.amt != 0.0, rc.rd != 0.0 || rc.rc != 0.0);
       }
+      if (hasDrop(rc)) eigDropAdj<NC>(s, rc, sw.u, sw.ud);
     }
     eigMapBars<NC>(s, sw.M, Ab);
     b.ka = sw.bka;

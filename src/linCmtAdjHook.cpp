@@ -33,7 +33,7 @@ namespace {
   bool hookShapeOk(int nc, int o, int ns, int nl, SEXP th, SEXP rec) {
     const bool model = nc >= 1 && nc <= 3 && (o == 0 || o == 1);
     const bool counts = ns >= 1 && nl <= lck::ADJ_MAXQ;
-    const bool cols = Rf_isMatrix(rec) && (Rf_ncols(rec) == 8 || Rf_ncols(rec) == 9);  // 9th: carried
+    const bool cols = Rf_isMatrix(rec) && (Rf_ncols(rec) == 8 || Rf_ncols(rec) == 9 || Rf_ncols(rec) == 13);
     return model && counts && cols && Rf_length(th) == 2 * nc + o;
   }
   bool hookLanesOk(SEXP lane, int nSlot) {
@@ -62,6 +62,8 @@ namespace {
     for (int k = 0; k < nr; ++k)
       h.rec.push_back(lck::Rec{m[k], m[nr + k], m[2 * nr + k], (int)m[3 * nr + k], m[4 * nr + k], m[5 * nr + k],
                                m[6 * nr + k], (int)m[7 * nr + k], nc > 8 ? (int)m[8 * nr + k] : 0});
+    for (int k = 0; k < nr && nc > 9; ++k)
+      for (int i = 0; i < 4; ++i) h.rec[k].drop[i] = m[(size_t)(9 + i) * nr + k];
     h.in.rec = &h.rec;
     h.in.nSet = INTEGER(nSet)[0];
     h.seed.assign(REAL(seed), REAL(seed) + Rf_length(seed));
@@ -137,7 +139,9 @@ extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, i
     lck::makeDisp(dp, lck::adjMicroD(ncmt, oral, trans, th + 7 * (size_t)tr[k].idx));
     double y[lck::MS], z[lck::MS];
     for (int j = 0; j < m; ++j) y[j] = tr[k].before[j];
-    lck::recStart(dp, tr[k].rec, y);
+    lck::Rec r = tr[k].rec;
+    std::fill(r.drop, r.drop + lck::TAPE_N, 0.0);  // before already is without them
+    lck::recStart(dp, r, y);
     lck::propagate(dp, y, tr[k].rec.rd, tr[k].rec.rc, tr[k].rec.dt, z);
     for (int j = 0; j < m; ++j) rep[(size_t)k * m + j] = z[j];
   }
@@ -146,7 +150,7 @@ extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, i
 namespace {
   // the dose that enters each interval: the amounts on entry minus the amounts the previous row ended with (a row
   // with a steady-state start keeps the dose of its own record); 0 ok, 1 a bad record index, 2 a dose into more
-  // than one compartment, 4 a row the sweep does not follow: a dose into a peripheral compartment, or a depot
+  // than one compartment, 4 a row the sweep does not follow: a depot
   // steady-state infusion next to a central rate (the forward steady state drops the central rate)
   // false when row k is not a valid record in order (a record has one row, or its own row then its zero-length
   // carried steady state)
@@ -159,10 +163,10 @@ namespace {
   }
   // the dose entering row k into r (amt, cmt); returns the number of compartments it enters
   int tapeRecDose(const lck::TapeRow *tr, int k, int m, lck::Rec& r) {
-    if (k > 0 && std::memcmp(tr[k].before, tr[k - 1].after, sizeof(double) * m) == 0) return 0;
+    if (k > 0 && !lck::hasDrop(r) && std::memcmp(tr[k].before, tr[k - 1].after, sizeof(double) * m) == 0) return 0;
     int nz = 0;
     for (int j = 0; j < m; ++j) {
-      const double p = k > 0 ? tr[k - 1].after[j] : 0.0, d = tr[k].before[j] - p;
+      const double p = k > 0 ? tr[k - 1].after[j] * (1.0 - r.drop[j]) : 0.0, d = tr[k].before[j] - p;
       if (d == 0.0 || std::fabs(d) <= 1e-9 * std::max(std::fabs(tr[k].before[j]), std::fabs(p))) continue;
       r.amt = d;
       r.cmt = j;
@@ -179,7 +183,6 @@ namespace {
       if (rec[k].ss != 0) continue;
       const int nz = tapeRecDose(tr, k, m, rec[k]);
       if (nz > 1) return 2;
-      if (nz == 1 && rec[k].cmt > oral) return 4;
     }
     return 0;
   }
