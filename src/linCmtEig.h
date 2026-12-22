@@ -7,6 +7,7 @@
 // (divided differences of exp, smooth at coinciding rates), and maps ONCE: Abar = V^-T M V^T.
 #include "linCmtCo.h"
 #include "linCmtRec.h"
+#include <deque>
 
 namespace lck {
 
@@ -181,11 +182,15 @@ namespace lck {
   }
 
   template <class T> struct EigCache {
-    std::vector<EigTab<T> > tab;
+    std::vector<double> key;  // dt, negative for the table with the infusion part: the search reads only these
+    std::deque<EigTab<T> > tab;  // references stay valid
+    size_t last = 0;
     const EigTab<T>& get(const EigSys<T>& s, double dt, bool inf) {
-      for (size_t i = 0; i < tab.size(); ++i)
-        if (tab[i].dt == dt && tab[i].inf == inf) return tab[i];
-      if (tab.capacity() < 32) tab.reserve(32);  // references stay valid: at most 32 distinct dt
+      const double k = inf ? -dt : dt;
+      if (last < key.size() && key[last] == k && tab[last].inf == inf) return tab[last];
+      for (last = 0; last < key.size(); ++last)
+        if (key[last] == k && tab[last].inf == inf) return tab[last];
+      key.push_back(k);
       tab.emplace_back();
       eigTab(s, dt, inf, tab.back());
       return tab.back();
@@ -297,15 +302,16 @@ namespace lck {
 
   // Abar = V^-T M V^T once, then the bars of the micro constants (A's structure)
   template <int NC, class T, class C> void eigMapBars(const EigSys<T>& s, const C (*M)[3], C (*Ab)[3]) {
+    C mv[3][3];  // M V^T, once for every row a
+    for (int i = 0; i < NC; ++i)
+      for (int c = 0; c < NC; ++c) {
+        cmul(mv[i][c], M[i][0], s.V[c][0]);
+        for (int j = 1; j < NC; ++j) cmadd(mv[i][c], M[i][j], s.V[c][j]);
+      }
     for (int a = 0; a < NC; ++a)
       for (int c = 0; c < NC; ++c) {
-        czero(Ab[a][c]);
-        for (int i = 0; i < NC; ++i) {
-          C inner;
-          czero(inner);
-          for (int j = 0; j < NC; ++j) cmadd(inner, M[i][j], s.V[c][j]);
-          cmadd(Ab[a][c], inner, s.L[i][a]);
-        }
+        cmul(Ab[a][c], mv[0][c], s.L[0][a]);
+        for (int i = 1; i < NC; ++i) cmadd(Ab[a][c], mv[i][c], s.L[i][a]);
       }
   }
 
