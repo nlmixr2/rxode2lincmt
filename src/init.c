@@ -25,7 +25,6 @@ SEXP _rxode2lincmt_hostFieldNames(void);
 SEXP _rxode2lincmt_solComp2(SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_solComp3(SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_macros2micros(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
-SEXP _rxode2lincmt_lcAdjEig(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_lcAdjObs(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_lcAdjObsDose(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_calcDerived(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
@@ -68,7 +67,6 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_solComp2", (DL_FUNC) &_rxode2lincmt_solComp2, 3},
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},
   {"_rxode2lincmt_macros2micros", (DL_FUNC) &_rxode2lincmt_macros2micros, 8},
-  {"_rxode2lincmt_lcAdjEig", (DL_FUNC) &_rxode2lincmt_lcAdjEig, 8},
   {"_rxode2lincmt_lcAdjObs", (DL_FUNC) &_rxode2lincmt_lcAdjObs, 8},
   {"_rxode2lincmt_lcAdjObsDose", (DL_FUNC) &_rxode2lincmt_lcAdjObsDose, 10},
   {"_rxode2lincmt_calcDerived", (DL_FUNC) &_rxode2lincmt_calcDerived, 6},
@@ -93,7 +91,6 @@ static const R_CallMethodDef callMethods[] = {
 extern void linCmtSetHessThread(int on);
 extern void linCmtAdjTape(void *ind, int on);
 extern const void *linCmtAdjTapeRows(void *ind, int *n);
-extern int linCmtAdjSweep(void *ind, void *args);
 extern int linCmtAdjObs(void *ind, void *args);
 extern int linCmtAdjObsLayout(void);
 extern void linCmtAdjValueOnly(int on);
@@ -103,7 +100,6 @@ void R_init_rxode2lincmt(DllInfo *info) {
   R_RegisterCCallable("rxode2lincmt", "linCmtSetHessThread", (DL_FUNC) &linCmtSetHessThread);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjTape", (DL_FUNC) &linCmtAdjTape);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjTapeRows", (DL_FUNC) &linCmtAdjTapeRows);
-  R_RegisterCCallable("rxode2lincmt", "linCmtAdjSweep", (DL_FUNC) &linCmtAdjSweep);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjObs", (DL_FUNC) &linCmtAdjObs);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjObsLanes", (DL_FUNC) &linCmtAdjObs);  // it knows the dose lanes
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjObsLayout", (DL_FUNC) &linCmtAdjObsLayout);

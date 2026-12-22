@@ -7,18 +7,14 @@
 ## New features
 
 - A costate-sweep (adjoint) kernel on the one-kernel `linCmt()` solve: `linCmtAdjTape()` records one row per solved
-  interval, `linCmtAdjSweep()` returns the derivatives of a weighted sum of the central amounts with respect to the
-  PK slots and to each dose record's bioavailability, lag time, rate and duration, in one backward pass.  Bolus and
-  infusion doses, oral, one to three compartments, steady-state records in the kernel.  The entries are registered
-  with `R_RegisterCCallable()`; nothing in the forward solve changes.  Values agree with the forward sensitivity
-  lanes to 1e-12.  Reset, replace, multiply and compartment-off records, doses
-  into any compartment and (in `linCmtAdjObs()`) several doses on one record are transposed.  A multiply
-  record scales by `f()` times its amount, as rxode2 applies it (from rxode2's `rxode2LinCmtDoseRec()`; without it
-  such a subject is refused).  Refused (`why = 4`):
+  interval, `linCmtAdjObs()` returns the first and the contracted second derivatives of the central amounts with
+  respect to the PK slots that carry an eta (what a FOCEi gradient needs) from one forward and one backward pass.
+  One to three compartments, with or without a depot, bolus and infusion doses, steady state.  The entries are
+  registered with `R_RegisterCCallable()`; nothing in the forward solve changes.  Reset, replace, multiply and
+  compartment-off records, doses
+  into any compartment and several doses on one record are transposed.  Refused (`why = 4`):
   a depot steady-state infusion next to a central rate.  Zero, equal and nearly equal rates (for example
   `q = 0`) are served in double-double arithmetic by the same sweep.
-- `linCmtAdjObs()` takes bioavailability, lag time, rate and duration of a dose as more parameters next to the slots
-  (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).
 
 ## Performance
 
@@ -30,10 +26,9 @@
   model is several times cheaper than before and the value pass about 1.4
   times.  The solution is a sum of positive terms: an amount keeps its relative
   accuracy (about 1e-15) however late the time and however far apart the
-  rates, and never turns negative (non-negative constants).  Gradients and Hessians stay accurate where
+  rates, and never turns negative.  Gradients and Hessians stay accurate where
   rates coincide, nearly coincide or are 0 (no distribution, `q = 0`; equal
-  `alpha` and `beta`) and in any time unit, and negative micro constants are
-  served as well, checked against 90-digit references.  The pointer list
+  `alpha` and `beta`), checked against 90-digit references.  The pointer list
   carries `RXLC_LAYOUT_VERSION` (1), read by `rxode2lincmtLayoutVersion()`; a
   consumer checks it where it needs that layout, never at load.  Values are no
   longer bitwise identical to rxode2 5.1.7.
@@ -91,17 +86,6 @@
   keeps) uses the interval's rate too.
   The dose-time reads (`which1 = -3`, `-9`) of two records at one time are
   right too when the next record starts or stops an infusion.
-
-- The closed-form steady states serve a peripheral compartment without exchange
-  (`q = 0`, `q2 = 0`): it is empty, as when the doses are repeated from empty
-  compartments.  They were `NaN`, so rxode2 repeated the dose up to `maxSS`
-  times, the second derivatives of a steady-state bolus stayed `NaN`, and a
-  continuous infusion at steady state could not be solved.
-  The derivative with respect to `q` at exactly `q = 0` is that of an empty
-  compartment and differs from the limit `q -> 0` (for example -1.850 against
-  +0.233 for a repeated bolus), so estimate `q` on the log scale or with a
-  lower bound above 0.  Where an amount has no steady state (`cl = q = 0`, or a
-  compartment that only takes up) every amount is `NaN`.
 
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
