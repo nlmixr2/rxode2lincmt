@@ -3904,8 +3904,6 @@ extern "C" void linCmtAdjTape(rx_solving_options_ind *ind, int on) {
   wsp.tapeOn = on;
   wsp.memoIdx = -1;  // a memo hit would skip the row's push
 }
-// the bytes of one tape row: a caller that reads the rows itself checks its layout against it
-extern "C" int linCmtAdjTapeRowSize(void) { return (int)sizeof(lck::TapeRow); }
 extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n) {
   linCmtBind &wsp = linCmtBindGet(ind);
   // tapeSs.on: a last steady-state dose no solve started from has no row (an observation at its time would miss it)
