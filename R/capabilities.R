@@ -7,7 +7,6 @@
 #'   no second-order carry value, so a first-order pass is run.
 #' * `"sameTimeObs"`: an observation at the time of a dose record (or at an infusion stop), with no tape row of its
 #'   own, is seeded on the last row at or before it.
-#' * `"adjObs"`: the entry point `linCmtAdjObs`, the FOCEi contractions of the central amount in one sweep.
 #'
 #' @return character vector of capability names
 #' @examples
@@ -15,5 +14,5 @@
 #' @export
 #' @keywords internal
 .linCmtCapabilities <- function() {
-  c("etaOrder1", "sameTimeObs", "adjObs")
+  c("etaOrder1", "sameTimeObs")
 }
