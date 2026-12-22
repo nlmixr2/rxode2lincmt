@@ -232,3 +232,19 @@ test_that("a carried steady state: slot bars and lag bar", {
     }
   }
 })
+
+test_that("the FOCEi contractions follow a carried steady state", {
+  for (nm in c("P1", "P2", "P3", "IV2")) {
+    m <- .eaTheta[[nm]]
+    for (sc in c("ss1", "ss2")) {
+      rec <- cbind(.eaRec(sc, m$oral), 0)
+      rec[9, 9] <- 1
+      n <- nrow(rec)
+      o <- .lcAdjObs(m$ncmt, m$oral, 1L, m$th, m$lane, rec, sin(seq_len(n)), cos(seq_len(n * length(m$lane))))
+      info <- paste(nm, sc)
+      expect_equal(o$g, o$g0, tolerance = 1e-10, info = info)
+      expect_equal(o$H, o$H0, tolerance = 1e-9, info = info)
+      expect_equal(o$p, o$p0, tolerance = 1e-9, info = info)
+    }
+  }
+})

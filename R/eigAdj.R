@@ -26,7 +26,7 @@
     as.integer(trans),
     as.double(th),
     as.integer(lane),
-    matrix(as.double(rec), ncol = 8),
+    matrix(as.double(rec), nrow = NROW(rec)),
     as.double(wH),
     as.double(wA)
   )
