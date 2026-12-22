@@ -1,8 +1,8 @@
 #ifndef __LINCMTADJDOSE_H__
 #define __LINCMTADJDOSE_H__
-// The dosing records of one subject as a list of events and steps, for the one jump rule of linCmtAdjObs.h; nothing here
-// is about a backward run.  An estimated f(), alag(), rate() or dur() is a lane next to the slots of the kernel (its kind
-// and compartment, laneDose()).
+// The dosing records of one subject as a list of events and steps, for the one jump rule of linCmtAdjObs.h; nothing
+// here is about a backward run.  An estimated f(), alag(), rate() or dur() is a lane next to the slots of the kernel
+// (its kind and compartment, laneDose()).
 // One event moves the amounts and the infusion rates b at the time t:
 //   x+ = (1 - drop) x- + d e_cmt,   b+ = b- + r,   with d, drop, r and t functions of the lanes of its compartment;
 // between two events the amounts follow x' = K x + b, so a lane also enters through b while an infusion runs.
