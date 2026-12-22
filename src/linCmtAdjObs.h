@@ -73,9 +73,9 @@ namespace lck {
       x[j] = nu; use[j] = node;
       for (int i = 0; i < n; ++i) pos[use[i]] = i;
     }
-    void fill(int modes, const double *mu, double dep) {  // dep: 0 without a depot
+    void fill(int modes, const double *mu, bool oral, double ka) {
       for (int j = 0; j < modes; ++j) add(j, mu[j]);
-      if (dep != 0.0) add(DEP, dep);
+      if (oral) add(DEP, -ka);
       add(ONE, 0.0);
       for (int i = 1; i < n; ++i) for (int j = 0; j < i; ++j) inv[i][j] = 1.0 / (x[i] - x[j]);
     }
@@ -188,17 +188,20 @@ namespace lck {
       tab.used = rows.used = 0;
       makeEig(adjMicroD(in.ncmt, in.oral, in.trans, in.th), s);
       for (int j = 0; j < n; ++j) c[j] = in.oral ? s.ka * s.L[j][0] : 0.0;
-      nodes.fill(n, s.mu, in.oral ? -s.ka : 0.0);
+      nodes.fill(n, s.mu, in.oral, s.ka);
       for (int e = 0; e < m; ++e) {
         const int l = in.lane[e];
         if (in.oral && l == 2 * n) dl = e;
         double K[3][3];
         dK(m2.k10.g_[l], n > 1 ? m2.k12.g_[l] : 0.0, n > 1 ? m2.k21.g_[l] : 0.0, n > 2 ? m2.k13.g_[l] : 0.0,
            n > 2 ? m2.k31.g_[l] : 0.0, K);
-        for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
-          B[e][i][j] = 0.0;
-          for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b) B[e][i][j] += s.L[i][a] * K[a][b] * s.V[b][j];
-        }
+        toModes(K, B[e]);
+      }
+    }
+    void toModes(const double (*K)[3], double (*Y)[3]) const {  // L K V
+      for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
+        Y[i][j] = 0.0;
+        for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b) Y[i][j] += s.L[i][a] * K[a][b] * s.V[b][j];
       }
     }
     // the slot map of the micro constants; clearances and volumes (trans 1) in closed form
