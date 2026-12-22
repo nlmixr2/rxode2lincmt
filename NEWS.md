@@ -14,6 +14,8 @@
   lanes to 1e-12.  Reset, replace, multiply and compartment-off records, doses
   into any compartment and (in `linCmtAdjObs()`) several doses on one record are transposed.  Refused (`why = 4`):
   a depot steady-state infusion next to a central rate.
+- `linCmtAdjObs()` takes bioavailability, lag time, rate and duration of a dose as more parameters next to the slots
+  (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).
 
 ## Performance
 
