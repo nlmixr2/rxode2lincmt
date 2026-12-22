@@ -20,7 +20,7 @@
 \item{t}{record times (sorted)}
 
 \item{doseCmt}{linCmt state receiving the record's dose (0 = depot when
-oral, else central), or -1 for an observation}
+oral, else central), -1 for an observation, or -3 for a reset (EVID 3)}
 
 \item{doseAmt}{bolus amount (0 for none)}
 

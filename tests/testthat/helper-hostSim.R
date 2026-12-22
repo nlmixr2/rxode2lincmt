@@ -33,8 +33,7 @@
   inits = numeric(0),
   opInits = numeric(0),
   hostIni = TRUE,
-  tape = FALSE,
-  adj = list()
+  steps = matrix(0, 0, 11)
 ) {
   .n <- nrow(ev)
   if (is.null(ss)) {
@@ -68,8 +67,7 @@
     as.double(inits),
     as.double(opInits),
     hostIni,
-    tape,
-    adj
+    matrix(as.double(steps), ncol = 11)
   )
 }
 

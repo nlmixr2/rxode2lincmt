@@ -105,6 +105,17 @@
 - The lagged-dose Jacobian now starts at zero with each solve instead of
   carrying the previous solve's final one into the next solve of the same
   subject (#58).
+- The lag reads and the Hessian (`which1 = -20`, `-21`) follow the extra steps
+  rxode2 takes at a record: the passes that place a lagged steady state and the
+  doses it pushes into an interval.  Before, the Hessian of a lagged
+  steady-state infusion, or of a steady-state bolus with a lag longer than
+  `ii`, started again from zero there, and the per-compartment amounts were
+  booked to the wrong compartment (#58).
+- At records that share a time, and at the first record, the lag reads take the
+  infusion rate in force after the record's own events, not the one after the
+  next record's (#58).
+- At the time of a reset (`evid = 3`) the lag reads and the Hessian no longer
+  use the doses from before it (#58).
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at

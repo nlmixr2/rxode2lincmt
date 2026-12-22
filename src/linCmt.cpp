@@ -315,6 +315,19 @@ typedef struct linCmtBind_s {
   int tapeOff = 0, tapeN = 0;  // compartment number of the first linCmt() amount, number of amounts
   lck::TapeSs tapeSs;
   std::vector<lck::TapeRow> tape;
+  // where the running advance starts from: a record's block, -1 zeros, -2 hessEntry (the block
+  // the advance itself overwrites)
+  int hessFrom = -1;
+  std::vector<double> hessEntry;
+  // Where rxode2 is in this subject's solve (linCmtBseqNote()): ind->solvedIdx at the last call,
+  // then the advance being taken.  One record can take several: the pieces between doses rxode2
+  // pushed into its interval, and the passes of a steady state.
+  int seqSolved = -1, seqRec = -1, seqSs = 0;
+  bool seqFresh = false; // this call starts an advance (false: repeats the one it started)
+  double seqPrior = NAN, seqA[RX_LINCMT_ORIGIN_MAX] = {0};
+  // the infusion rates in force after each record's own events (linCmtBrateAfter())
+  std::vector<double> rateAfter;
+  std::vector<unsigned char> rateAfterHave;
   // Set by linCmtFreeInd(): the subject is being released, not reset.
   int finalFree = 0;
   // The parameters of the last second-order step: the quadratic carry
@@ -411,13 +424,20 @@ static inline __attribute__((always_inline)) linCmtBind &linCmtBindGet(rx_solvin
 extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
   if (IND(ind, linCmtBind) != NULL) {
     linCmtBind *b = (linCmtBind*)(IND(ind, linCmtBind));
-    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet)) {
+    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet ||
+                          b->seqSolved >= 0)) {
       linCmtBind keep;
       keep.hessHist.swap(b->hessHist);
       keep.hessHave.swap(b->hessHave);
       keep.hessStride = b->hessStride;
       keep.hessCur = b->hessCur;
       keep.hessLast = b->hessLast;
+      keep.hessFrom = b->hessFrom;
+      keep.hessEntry.swap(b->hessEntry);
+      keep.seqSolved = b->seqSolved; keep.seqRec = b->seqRec; keep.seqSs = b->seqSs;
+      keep.seqPrior = b->seqPrior;
+      memcpy(keep.seqA, b->seqA, sizeof(keep.seqA));
+      keep.rateAfter.swap(b->rateAfter); keep.rateAfterHave.swap(b->rateAfterHave);
       keep.hessUnsupported = b->hessUnsupported;
       memcpy(keep.hessTheta, b->hessTheta, sizeof(keep.hessTheta));
       keep.etaN = b->etaN; keep.etaNrow = b->etaNrow;
@@ -1635,30 +1655,28 @@ static inline void linCmtOriginCacheRow(rx_solving_options_ind *ind, int idx, in
 // perturbed one of them, and wherever rx->ndiff masks a parameter out of the
 // sensitivity set.  Advancing the rows with anything else would let the
 // mismatch reappear as a phantom dose on the next interval.
-// Roll the row-entry state forward the first time a NEW row is advanced.
-// Every later call for the same row recomputes from that same entry, so the
-// many re-entries a mixed linCmt()+ODE model makes within one row (dydt fires
-// at every internal solver step) cannot accumulate; the last call wins, which
-// is where copyLinCmt() takes the amounts from too.
+// Roll the entry state forward when a new advance starts (linCmtBseqNote()).
+// Every later call of the same advance recomputes from that same entry, so the
+// many re-entries a mixed linCmt()+ODE model makes within one interval (dydt
+// fires at every internal solver step) cannot accumulate; the last call wins,
+// which is where copyLinCmt() takes the amounts from too.
 //
 // Recomputing (rather than stepping) is what the surrounding machinery already
-// does: ind->tprior is set once per event interval by preSolve(), never per
+// does: ind->tprior is set once per interval by preSolve(), never per
 // internal step, so linCmtBsolveRow()'s dt = _t - ind->tprior spans the whole
 // interval on every call and `aPrev` stays the interval's starting amounts
 // until copyLinCmt() writes at the end of it.  Advancing incrementally instead
-// read ~16% off on a mixed linCmt()+ODE model.  A steady-state record runs its
-// SS solve and the normal advance that follows it at the SAME idx, so
-// ind->linSS is part of the row's identity.
+// read ~16% off on a mixed linCmt()+ODE model.
 static inline void linCmtOriginRollForward(rx_solving_options_ind *ind, linCmtBind &b,
-                                           int idx) {
-  if (IND(ind, linCmtOriginIdx) == idx && IND(ind, linCmtOriginSS) == IND(ind, linSS)) return;
+                                           int rec) {
+  if (!b.seqFresh) return;
   if (IND(ind, linCmtOriginIdx) >= 0) {
     memcpy(IND(ind, linCmtOrigin), IND(ind, linCmtOriginOut), sizeof(IND(ind, linCmtOrigin)));
     IND(ind, linCmtOriginSeeded) = IND(ind, linCmtOriginOutSeeded);
     memcpy(b.originP, b.originPOut, sizeof(b.originP));
     memcpy(b.lagJ, b.lagJOut, sizeof(b.lagJ));
   }
-  IND(ind, linCmtOriginIdx) = idx;
+  IND(ind, linCmtOriginIdx) = rec;
   IND(ind, linCmtOriginSS) = IND(ind, linSS);
 }
 
@@ -1848,10 +1866,11 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
                                        const Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
                                        const double *rate,
                                        const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                       int ncmt, int oral0, int trans, int idx) {
+                                       int ncmt, int oral0, int trans) {
   const int m = ncmt + oral0;
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
   linCmtBind &b = linCmtBindGet(ind);
+  const int idx = b.seqRec;  // the record, which a steady-state pass's ind->idx need not be
   linCmtOriginRollForward(ind, b, idx);
   // decided again at the first advance of each solve: the initial amounts can change with theta
   if (b.lagMixed < 0 || IND(ind, linCmtOriginSeeded) == 0) b.lagMixed = linCmtLagMixed(ind, op, m);
@@ -2725,17 +2744,22 @@ static inline bool linCmtBread(linB_t &lcb, int which1, int which2, double *out)
   return false;
 }
 
-// The first record from `i` stepping by `step` (-1 or 1, stopping before
-// `end`) with a cached decomposition, or -1.  Past the cache's end (a NULL
-// slot) nothing later is cached; earlier records may be.
-static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int step,
-                                     int end, int w, int flag) {
-  for (; i != end; i += step) {
+// Did a reset (EVID 3) start the linear system over at record i?
+static inline bool linCmtResetAt(rx_solving_options_ind *ind, int i) {
+  return getEvid(ind, IND(ind, ix)[i]) == 3;
+}
+
+// The latest record up to `i` with a cached decomposition, or -1; a reset
+// record ends the search (*reset): nothing before it is left in the amounts.
+static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int w, int flag,
+                                     bool *reset) {
+  *reset = false;
+  for (; i >= 0; --i) {
     const double *s = linCmtOriginSlot(ind, i, w, 0);
-    if (s == NULL) {
-      if (step > 0) return -1;
-    } else if (s[flag] != 0.0) {
-      return i;
+    if (s != NULL && s[flag] != 0.0) return i;
+    if (linCmtResetAt(ind, i)) {
+      *reset = true;
+      return -1;
     }
   }
   return -1;
@@ -2751,30 +2775,25 @@ static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int ste
 // the attribution the next advance would make (linCmtOriginStep()): the
 // difference between the amounts here and the rows' sum, initial-condition
 // row included, which a bolus only puts in its own compartment.  Before the
-// first advance (a record at the first record's time, no cached slot yet) the
-// initial-condition row is the initial amounts.  A model tracking no origin, or a later record with no
+// first advance (a record at the first record's time or at a reset's, no
+// cached slot yet) the initial-condition row is the initial amounts.  A model tracking no origin, or a later record with no
 // cached decomposition to build on, stays NA.  Writes the decomposition to O
 // and the initial-amount propagator to P (each RX_LINCMT_ORIGIN_MAX squared;
-// no advance since the cached record leaves the propagator as it was) and
-// *rateIdx the record whose cached rate
-// applies here: the next advanced one, whose rate is the one in force after
-// this time's events (-1: none); returns the seeded state (0 or 2: NA).
+// no advance since the cached record leaves the propagator as it was);
+// returns the seeded state (0 or 2: NA).
 static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_options *op,
                                        int idx, int m, double *O, double *P,
-                                       int *rateIdx, double *LJ, int *lagMixed) {
+                                       double *LJ, int *lagMixed) {
   const int st = RX_LINCMT_ORIGIN_MAX;
   const int w = RX_LINCMT_ORIGIN_SLOTW(m);
-  *rateIdx = -1;
   *lagMixed = -1;
   if (OPT(op, linCmtOriginMask) == 0) return 0;
-  const int from = linCmtOriginCached(ind, idx, -1, -1, w, m*st);
+  bool reset;
+  const int from = linCmtOriginCached(ind, idx, w, m*st, &reset);
   const double *slot = linCmtOriginSlot(ind, from, w, 0);
-  const bool first = getTime(IND(ind, ix)[idx], ind) == getTime(IND(ind, ix)[0], ind);
+  const bool first = reset || getTime(IND(ind, ix)[idx], ind) == getTime(IND(ind, ix)[0], ind);
   if (slot == NULL && !first) return 0;
   if (slot != NULL && slot[m*st] == 2.0) return 2;
-  const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : INT_MAX;
-  *rateIdx = linCmtOriginCached(ind, idx + 1, 1, n, w, m*st);
-  if (*rateIdx < 0) *rateIdx = from;
   std::fill(O, O + st*st, 0.0);
   std::fill(LJ, LJ + st*7, 0.0);
   linCmtOriginPident(P);
@@ -2792,6 +2811,32 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
     O[j*st + j] += A[j] - sum;
   }
   return 1;
+}
+
+// The infusion rates the lag reads take at a re-queried record: those in force
+// after its own events, which the solve left in rateAfter.  They are not the
+// rates of the interval that ends at the record (linCmtBRateSlot(), the
+// carry's) at an infusion's start or stop.  Only the subject's first record can
+// lack an entry (its calc_lhs pass looks like a re-query): the rates are 0
+// there until it doses, else the next record's.
+static inline const double *linCmtBrateAfter(linCmtBind &b, rx_solving_options_ind *ind,
+                                             rx_solving_options *op, int idx) {
+  static const double none[RX_LINCMT_ORIGIN_MAX] = {0};
+  const int w = OPT(op, numLin), n = (int)b.rateAfterHave.size();
+  if (idx < n && b.rateAfterHave[idx]) return &b.rateAfter[(size_t)idx*w];
+  if (idx == 0 && getEvid(ind, IND(ind, ix)[0]) < 100) return none;
+  for (int i = idx + 1; i < n; ++i) {
+    if (b.rateAfterHave[i]) return &b.rateAfter[(size_t)i*w];
+  }
+  return linCmtBRateSlot(ind, idx, w, 0);
+}
+
+// The rate for a lag read: the live one while solving, else the record's.
+static inline const double *linCmtBlagRate(rx_solving_options_ind *ind, rx_solving_options *op,
+                                           int idx) {
+  if (IND(ind, doSS) || IND(ind, solvedIdx) < idx) return getLinRate;
+  if (OPT(op, linCmtOriginMask) == 0) return linCmtBRateSlot(ind, idx, OPT(op, numLin), 0);
+  return linCmtBrateAfter(linCmtBindGet(ind), ind, op, idx);
 }
 
 // What the decomposition holds for this row: the rows O, the initial-amount propagator P, the
@@ -2814,18 +2859,16 @@ static inline void linCmtOriginViewCached(rx_solving_options_ind *ind, rx_solvin
   v.LJ = v.O == NULL ? NULL : v.O + RX_LINCMT_ORIGIN_SLOTJ(m);
   v.lagMixed = v.O == NULL ? -1 : (int)v.O[RX_LINCMT_ORIGIN_SLOTF(m)];
   if (v.seeded != 0 || m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
-  int rateIdx = -1;
-  v.seeded = linCmtOriginUnsolved(ind, op, idx, m, v.uO, v.uP, &rateIdx, v.uJ, &v.lagMixed);
+  v.seeded = linCmtOriginUnsolved(ind, op, idx, m, v.uO, v.uP, v.uJ, &v.lagMixed);
   v.O = v.uO;
   v.P = v.uP;
   v.LJ = v.uJ;
-  if (rateIdx >= 0) v.rate = linCmtBRateSlot(ind, rateIdx, OPT(op, numLin), 0);
 }
 
 static inline void linCmtOriginViewFill(rx_solving_options_ind *ind, rx_solving_options *op,
                                         int idx, int ncmt, int oral0, linCmtOriginView &v) {
   const bool reQuery = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
-  v.rate = reQuery ? linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
+  v.rate = linCmtBlagRate(ind, op, idx);
   if (reQuery) {
     linCmtOriginViewCached(ind, op, idx, ncmt + oral0, v);
     return;
@@ -2895,20 +2938,6 @@ static inline bool linCmtBlagSlotDiffed(int ndiff, int ncmt, int oral0, int whic
   return !(oral0 && k == 2*ncmt) || (nd & diffKa) != 0;
 }
 
-// The rate for a lag read: the live one while solving; on a re-query (idx already solved, e.g.
-// the output pass) the cached one, which the decomposition resolves for a record the solve did
-// not advance (its own slot was never written).
-static inline const double *linCmtBlagRate(rx_solving_options_ind *ind, rx_solving_options *op,
-                                           int idx, int ncmt, int oral0) {
-  if (IND(ind, doSS) || IND(ind, solvedIdx) < idx) return getLinRate;
-  if (OPT(op, linCmtOriginMask) != 0) {
-    linCmtOriginView v;
-    linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
-    return v.rate;
-  }
-  return linCmtBRateSlot(ind, idx, OPT(op, numLin), 0);
-}
-
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
 // the -1,-1 solve for this row has already run.  Returns false for a
 // combination no sentinel handles, in which case linCmtB() falls through
@@ -2929,7 +2958,7 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
       *out = NA_REAL;
       return true;
     }
-    const double *rate = linCmtBlagRate(ind, op, idx, ncmt, oral0);
+    const double *rate = linCmtBlagRate(ind, op, idx);
     linCmtLagView lagView;
     const linCmtLagView *lv = linCmtLagViewGet(lcb, ind, op, idx, ncmt, oral0, lagView);
     *out = linCmtBdoseTime(lcb.lc, lcb.fx, lcb.J, ind, op, rate, ncmt, oral0, which1, which2,
@@ -3143,11 +3172,11 @@ static inline double *linCmtBhessSlot(linCmtBind &wsp, int idx, int ncmt, int or
 // otherwise the latest earlier solved record -- a record rxode2 does not
 // solve (one at the same time as the previous) carries that record's state
 // forward unchanged, Jacobian included, and doses add parameter-free amounts.
-// -1: nothing solved yet, the parameter-free initial conditions.
-static inline int linCmtBhessFrom(linCmtBind &wsp, int idx) {
-  for (int i = idx < (int)wsp.hessHave.size() ? idx : (int)wsp.hessHave.size() - 1;
-       i >= 0; --i) {
-    if (wsp.hessHave[i]) return i;
+// -1: nothing solved yet, or not since a reset: the parameter-free initial conditions.
+static inline int linCmtBhessFrom(linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
+  for (int i = idx; i >= 0; --i) {
+    if (i < (int)wsp.hessHave.size() && wsp.hessHave[i]) return i;
+    if (linCmtResetAt(ind, i)) return -1;
   }
   return -1;
 }
@@ -3159,11 +3188,12 @@ static inline int linCmtBhessFrom(linCmtBind &wsp, int idx) {
 // same time as it (an observation at the dose time): every step that
 // advances the amounts goes through linCmtBhessStep, which marks it -- so its
 // amount Hessians are zero.
-static inline void linCmtBhessRestore(const linB_t &lcb, rx_solve *rx, linCmtBind &wsp, int idx,
+static inline void linCmtBhessRestore(const linB_t &lcb, rx_solve *rx, linCmtBind &wsp,
+                                      rx_solving_options_ind *ind, int idx,
                                       int ncmt, int oral0) {
   if (!linCmtHessOn(lcb, rx)) return;
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
-  int from = linCmtBhessFrom(wsp, idx);
+  int from = linCmtBhessFrom(wsp, ind, idx);
   if (from < 0) {
     std::fill(slot, slot + wsp.hessStride, 0.0);
     from = idx; // zeros, served from this slot but not marked solved
@@ -3174,23 +3204,110 @@ static inline void linCmtBhessRestore(const linB_t &lcb, rx_solve *rx, linCmtBin
   wsp.hessCur = from;
 }
 
-// A step at a record before the last one taken is a new solve of the
-// subject (an estimator re-solves the same subject at new etas: its solver
-// starts again from the first record).  The history belongs to the previous
-// solve -- its parameters, its last record -- so it starts over -- also when
-// it starts at the record the last one ended on (a subject with one solved
-// record).  A steady-state solve repeats its record (doSS) and keeps it.
-static inline void linCmtBhessNewSolve(linCmtBind &wsp, rx_solving_options_ind *ind,
-                                       rx_solving_options *op, int idx) {
-  if (wsp.hessLast >= 0 &&
-      (idx < wsp.hessLast || (idx == wsp.hessLast && !IND(ind, doSS)))) {
-    std::fill(wsp.hessHave.begin(), wsp.hessHave.end(), (char)0);
-    wsp.hessLast = -1;
-    wsp.hessCur = -1;
-    wsp.hessUnsupported = -1;
+// Is record idx one of rxode2's steady-state dosing records?
+static inline bool linCmtSsAt(rx_solving_options_ind *ind, int idx) {
+  int wh, cmt, wh100, whI, wh0;
+  getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
+  return wh0 == EVID0_SS || wh0 == EVID0_SS0 || wh0 == EVID0_SS2 || wh0 == EVID0_SS20 ||
+    wh0 == EVID0_SSINF;
+}
+
+// The record being solved.  A steady-state pass runs with ind->idx at the
+// infusion's start or stop record; its result belongs to the dosing record.
+static inline int linCmtBrecord(rx_solving_options_ind *ind, int idx) {
+  if (!IND(ind, doSS)) return idx;
+  const int solved = IND(ind, solvedIdx);
+  return solved > 0 ? solved + 1 : (linCmtSsAt(ind, 0) ? 0 : 1);
+}
+
+// The history of the solve before belongs to its parameters: start over.
+static inline void linCmtBseqClear(linCmtBind &wsp, rx_solving_options_ind *ind) {
+  std::fill(wsp.hessHave.begin(), wsp.hessHave.end(), (unsigned char)0);
+  std::fill(wsp.rateAfterHave.begin(), wsp.rateAfterHave.end(), (unsigned char)0);
+  wsp.hessCur = -1;
+  wsp.hessLast = -1;
+  wsp.hessUnsupported = -1;
+  const int w = IND(ind, linCmtOriginHistW);
+  if (w <= 0) return;
+  const int m = (w - 2)/(2*RX_LINCMT_ORIGIN_MAX + 7);
+  for (int i = 0; i < IND(ind, linCmtOriginHistCap); ++i) {
+    IND(ind, linCmtOriginHist)[(size_t)i*w + m*RX_LINCMT_ORIGIN_MAX] = 0.0;
   }
-  if (wsp.hessUnsupported < 0) {
-    wsp.hessUnsupported = linCmtSecondOrderUnsupported(ind, op, 0);
+}
+
+// Has rxode2 started a new solve of the subject since the last call?  It marks
+// the start of one, and an EVID 3 reset, with ind->linCmtOriginIdx = -1
+// (`start`).  ind->solvedIdx never decreases within a solve, and a reset
+// always comes with a later one.
+static inline bool linCmtBnewSolve(const linCmtBind &wsp, rx_solving_options_ind *ind,
+                                   int idx, bool start) {
+  const int solved = IND(ind, solvedIdx);
+  if (wsp.seqSolved < 0 || solved < wsp.seqSolved) return true;
+  if (!start) return false;
+  if (solved == wsp.seqSolved) return true;
+  for (int i = wsp.seqSolved + 1; i <= idx; ++i) {
+    if (linCmtResetAt(ind, i)) return false;
+  }
+  return true;
+}
+
+// Does this call start a new advance?  One is known by its record, its
+// steady-state stage and its start time; steady-state passes all start on the
+// 0..ii clock, so there by the amounts it starts from too.
+static inline bool linCmtBseqStep(linCmtBind &wsp, rx_solving_options_ind *ind, int rec,
+                                  const double *a, int m) {
+  bool same = rec == wsp.seqRec && IND(ind, linSS) == wsp.seqSs &&
+    linCmtSameBits(IND(ind, tprior), wsp.seqPrior);
+  for (int j = 0; same && IND(ind, doSS) && j < m; ++j) same = linCmtSameBits(a[j], wsp.seqA[j]);
+  wsp.seqRec = rec;
+  wsp.seqSs = IND(ind, linSS);
+  wsp.seqPrior = IND(ind, tprior);
+  std::copy(a, a + m, wsp.seqA);
+  return !same;
+}
+
+static inline void linCmtBrateAfterSet(linCmtBind &wsp, rx_solving_options_ind *ind,
+                                       rx_solving_options *op, int idx) {
+  const int w = OPT(op, numLin);
+  if (w <= 0 || OPT(op, linCmtOriginMask) == 0) return;
+  if ((int)wsp.rateAfterHave.size() <= idx) {
+    const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
+    wsp.rateAfterHave.resize(max2(n, idx + 1), 0);
+  }
+  if (wsp.rateAfter.size() < wsp.rateAfterHave.size()*w) {
+    wsp.rateAfter.resize(wsp.rateAfterHave.size()*w, 0.0);
+  }
+  const double *r = getLinRate;
+  std::copy(r, r + w, &wsp.rateAfter[(size_t)idx*w]);
+  wsp.rateAfterHave[idx] = 1;
+}
+
+// Follow rxode2 through the subject's solve, at every value call of a record
+// it has not finished: an advance, or the calc_lhs pass after the record's own
+// events (_rxFlag 11), whose rates the lag reads need later.  A record without
+// that pass has the rates the next one's first advance sees.  Only for a model
+// that reads one of these: it moves or scales a linCmt() dose, or has a Hessian.
+static inline void linCmtBseqNote(linCmtBind &wsp, rx_solving_options_ind *ind,
+                                  rx_solving_options *op, int idx, int m) {
+  const int solved = IND(ind, solvedIdx);
+  if (!IND(ind, doSS) && solved >= idx) return;
+  const bool start = IND(ind, linCmtOriginIdx) == -1;
+  if (linCmtBnewSolve(wsp, ind, idx, start)) linCmtBseqClear(wsp, ind);
+  if (start) {
+    IND(ind, linCmtOriginIdx) = -2;
+    wsp.seqRec = -1;
+    wsp.hessLast = -1;
+  }
+  wsp.seqSolved = solved;
+  if (IND(ind, _rxFlag) == 11) {
+    linCmtBrateAfterSet(wsp, ind, op, idx);
+    return;
+  }
+  const double *a = IND(ind, linCmtAlast) == NULL ? getAdvan(solved) : IND(ind, linCmtAlast);
+  wsp.seqFresh = linCmtBseqStep(wsp, ind, linCmtBrecord(ind, idx), a, m);
+  if (wsp.seqFresh && !IND(ind, doSS) &&
+      !(solved < (int)wsp.rateAfterHave.size() && wsp.rateAfterHave[solved])) {
+    linCmtBrateAfterSet(wsp, ind, op, solved);
   }
 }
 
@@ -3220,7 +3337,10 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                    int ncmt, int oral0, bool ad,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   if (!linCmtHessOn(lcb, rx)) return false;
-  linCmtBhessNewSolve(wsp, ind, op, idx);
+  idx = wsp.seqRec;  // the record, which a steady-state pass's ind->idx need not be
+  if (wsp.hessUnsupported < 0) {
+    wsp.hessUnsupported = linCmtSecondOrderUnsupported(ind, op, 0);
+  }
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   linCmtBhessTheta(wsp, theta);
   if (!ad || !linCmtSensIsAD(RXS(rx, sensType)) || wsp.hessUnsupported) {
@@ -3234,20 +3354,21 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // the buffer pointer does not say which step wrote it), through same-time
   // records it copies forward, through steady-state iterations on one
   // record, and from a steady-state bolus's closed-form pass into its
-  // advance -- exactly as the Jacobian it carries.  None yet in this solve:
-  // the parameter-free initial conditions.  It can be this record's own
-  // slot, which the step overwrites, so that is copied first.
-  int from = (wsp.hessLast >= 0 && wsp.hessLast < (int)wsp.hessHave.size() &&
-              wsp.hessHave[wsp.hessLast] == 1) ? wsp.hessLast : -1;
-  std::vector<double> HprevCopy;
-  const double *Hprev = NULL;
-  if (from >= 0) {
-    Hprev = &wsp.hessHist[(size_t)from*wsp.hessStride];
-    if (from == idx) {
-      HprevCopy.assign(Hprev, Hprev + wsp.hessStride);
-      Hprev = HprevCopy.data();
+  // advance -- exactly as the Jacobian it carries.  None yet in this solve or
+  // since a reset: the parameter-free initial conditions.  It can be this
+  // record's own slot, which the step overwrites, so that is copied first; a
+  // repeated call of one advance starts from the same Hessians.
+  if (wsp.seqFresh) {
+    wsp.hessFrom = (wsp.hessLast >= 0 && wsp.hessLast < (int)wsp.hessHave.size() &&
+                    wsp.hessHave[wsp.hessLast] == 1) ? wsp.hessLast : -1;
+    if (wsp.hessFrom == idx) {
+      wsp.hessEntry.assign(slot, slot + wsp.hessStride);
+      wsp.hessFrom = -2;
     }
   }
+  const double *Hprev = NULL;
+  if (wsp.hessFrom == -2) Hprev = wsp.hessEntry.data();
+  if (wsp.hessFrom >= 0) Hprev = &wsp.hessHist[(size_t)wsp.hessFrom*wsp.hessStride];
   Eigen::Matrix<double, Eigen::Dynamic, 1> th0 = theta;
   // the pass's value and Jacobian land in the row's fx / J: the first-order pass reads them
   lcb.lc.linCmtFwdHess(th0, Hprev, true, lcb.fx, lcb.J, slot, slot + (size_t)m*n*n);
@@ -3272,7 +3393,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     double *acur = getAdvan(idx);
     lcb.lc.restoreJacTo(acur, lcb.J);
     lcb.lc.restoreFxTo(acur, lcb.fx);
-    linCmtBhessRestore(lcb, rx, wsp, idx, ncmt, oral0);
+    linCmtBhessRestore(lcb, rx, wsp, ind, idx, ncmt, oral0);
     return;
   }
   lcBump(linCmtValCompN);
@@ -3397,7 +3518,7 @@ static double linCmtBlite(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                     IND(ind, linCmtAlast));
   }
   lcb.lc.restoreFxTo(getAdvan(idx), lcb.fx);
-  linCmtBhessRestore(lcb, rx, wsp, idx, ncmt, oral0);
+  linCmtBhessRestore(lcb, rx, wsp, ind, idx, ncmt, oral0);
   double val = lcb.lc.adjustF(lcb.fx, thetaL, IND(ind, linCmtHV));
   lcBump(linCmtValLiteN);
   wsp.liteIdx = idx;
@@ -3423,7 +3544,7 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
     // trueTheta() takes a Matrix, and thetaSens is a Map over lcb's buffer.
     Eigen::Matrix<double, Eigen::Dynamic, 1> tsOrig = thetaSens;
     linCmtOriginAdvance(lcb.lc, ind, op, a, lcb.fx, r,
-                        lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans, idx);
+                        lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans);
   } else {
     // A restored row advances nothing, but the FIRST record of a subject
     // only ever restores -- its amounts are still the initial conditions --
@@ -3504,6 +3625,9 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
   } else {
     // linCmtB() already missed the value memo
     lcb.lc.setSsType(IND(ind, linSS));
+  }
+  if (OPT(op, linCmtOriginMask) != 0 || linCmtHessOn(lcb, rx)) {
+    linCmtBseqNote(wsp, ind, op, idx, ncmt + oral0);
   }
   if (which1 == -1 && which2 == -1 && linCmtBliteOk(ind, op, idx)) {
     return linCmtBlite(lcb, wsp, rx, ind, op, id, idx, _t, ncmt, oral0,
@@ -3596,6 +3720,11 @@ extern "C" double linCmtB(rx_solve *rx, int id,
     // hold this individual's row.
     if (linCmtBmemoHit(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
       lcBump(linCmtMemoHitN);
+      // the calc_lhs pass of the record just advanced: its events may have changed the rates
+      if (IND(ind, _rxFlag) == 11 && wsp.memoFlag != 11) {
+        rx_solving_options *op = RXS(rx, op);
+        if (OPT(op, linCmtOriginMask) != 0) linCmtBseqNote(wsp, ind, op, idx, ncmt + oral0);
+      }
       return wsp.memoVal;
     }
   }
