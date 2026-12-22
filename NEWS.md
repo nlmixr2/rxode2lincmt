@@ -15,7 +15,8 @@
   into any compartment and (in `linCmtAdjObs()`) several doses on one record are transposed.  A multiply
   record scales by `f()` times its amount, as rxode2 applies it (from rxode2's `rxode2LinCmtDoseRec()`; without it
   such a subject is refused).  Refused (`why = 4`):
-  a depot steady-state infusion next to a central rate.
+  a depot steady-state infusion next to a central rate.  Zero, equal and nearly equal rates (for example
+  `q = 0`) are served in double-double arithmetic by the same sweep.
 - `linCmtAdjObs()` takes bioavailability, lag time, rate and duration of a dose as more parameters next to the slots
   (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).
 
