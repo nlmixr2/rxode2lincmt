@@ -397,6 +397,7 @@ typedef struct linCmtBind_s {
   std::vector<double> hessHist;
   std::vector<double> hessEv; // a restored row's Hessians at its own amounts
   std::vector<unsigned char> hessHave;
+  std::vector<double> hessCen; // central amount each step ended with, before the record's dose
   int hessStride = 0, hessCur = -1;
   // -1 not yet checked; 1 when this subject's doses take carry paths the
   // Hessian does not follow (origin redistribution, added steady state).
@@ -506,6 +507,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.hessHist.swap(b->hessHist);
       keep.hessEv.swap(b->hessEv);
       keep.hessHave.swap(b->hessHave);
+      keep.hessCen.swap(b->hessCen);
       keep.hessStride = b->hessStride;
       keep.hessCur = b->hessCur;
       keep.hessLast = b->hessLast;
@@ -4053,11 +4055,13 @@ static inline double *linCmtBhessSlot(linCmtBind &wsp, int idx, int ncmt, int or
   if (wsp.hessStride != stride) {
     wsp.hessHist.clear();
     wsp.hessHave.clear();
+    wsp.hessCen.clear();
     wsp.hessStride = stride;
   }
   if ((int)wsp.hessHave.size() <= idx) {
     wsp.hessHist.resize((size_t)(idx + 1)*stride, 0.0);
     wsp.hessHave.resize(idx + 1, 0);
+    wsp.hessCen.resize(idx + 1, 0.0);
   }
   return &wsp.hessHist[(size_t)idx*stride];
 }
@@ -4131,7 +4135,9 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
     wsp.hessCur = -1;
     return;
   }
-  double central = from < 0 ? 0.0 : (getAdvan(from))[oral0];
+  // rxode2 adds a dose to the row of the record it stepped to, so the amount the
+  // step ended with is the kept one, not getAdvan(from)
+  double central = from < 0 ? 0.0 : wsp.hessCen[from];
   if ((copy.empty() && (getAdvan(idx))[oral0] == central) ||
       !linCmtSensIsAD(RXS(rx, sensType))) {
     wsp.hessCur = from < 0 ? idx : from;
@@ -4275,6 +4281,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
   if (adRow) {
     linCmtBjac(lcb, wsp, rx, ind, RXS(rx, sensType), id, idx, theta, thetaSens);
+    if (wsp.hessCur == idx) wsp.hessCen[idx] = lcb.fx(oral0);
     return;
   }
   if (RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) >= 0) {
