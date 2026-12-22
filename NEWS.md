@@ -18,28 +18,6 @@
 
 ## Performance
 
-- The lag reads of `linCmtB()` (`which1 = -3`, `-9`, `-12` to `-14`) are no
-  longer `NA` for a regimen with a steady-state infusion (`ss = 1` or `2` with
-  a rate or duration, or a constant infusion): rxode2 keeps the infusion rate
-  in force there, so the reads are exact.  Before, the sensitivity to an
-  estimated lag was `NaN` in such a model.  With `ss = 2`, `-9` is still `NA`,
-  and so are the others where unlagged doses sit beside the lagged ones.
-
-- One templated modal-form kernel with divided differences now solves every
-  `linCmt()` model (1, 2 and 3 compartments, oral and IV, infusions, steady
-  states, time-varying parameters).  It replaces the closed-form families, the
-  steady-state routes, the generic matrix-exponential routes and the window,
-  tail, phi and delta-memo machinery.  The gradient pass of a two-compartment
-  model is several times cheaper than before and the value pass about 1.4
-  times.  The solution is a sum of positive terms: an amount keeps its relative
-  accuracy (about 1e-15) however late the time and however far apart the
-  rates, and never turns negative.  Gradients and Hessians stay accurate where
-  rates coincide, nearly coincide or are 0 (no distribution, `q = 0`; equal
-  `alpha` and `beta`), checked against 90-digit references.  The pointer list
-  carries `RXLC_LAYOUT_VERSION` (1), read by `rxode2lincmtLayoutVersion()`; a
-  consumer checks it where it needs that layout, never at load.  Values are no
-  longer bitwise identical to rxode2 5.1.7.
-
 - The second-order (Hessian) and eta-space nested passes build the carried
   amounts in closed form.  Each pass differentiates along one inner and one
   outer direction, so the carry `A + J d + 1/2 d' H d` reduces to
@@ -128,6 +106,9 @@
 - At a dose into the central compartment the concentration Hessian (`-21`) is
   that of the amounts after the dose, as the value is; at a record tied with one
   of another volume it is that of the record's own volume (#58).
+- Second-order `linCmt()` sensitivities follow reset, replace and multiply
+  records.  After a reset they were inherited from before it (a silently wrong
+  FOCEi gradient); after a replace or multiply they were `NA`.
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at

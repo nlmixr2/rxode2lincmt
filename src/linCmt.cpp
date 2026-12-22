@@ -24,7 +24,6 @@ stan::math::ChainableStack rxode2MainThreadAdTape;
 }
 #endif
 
-
 extern "C" double linCmtB(rx_solve *rx, int id,
                           double _t, int linCmt,
                           int ncmt, int oral0,
@@ -46,12 +45,20 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 //
 // The dose-time sensitivity (linCmtB which1 = -3) needs dA/dt, which includes
 // the infusion rate feeding the LINEAR system (ind->InfusionRate +
-// op->linOffset).  rxode2 keeps that rate in force at every record, at a
-// steady-state infusion too (the running infusion, the ones overlapping it
-// and a constant one), and the linCmtRateHist cache returns it on a re-query
-// (see linCmtBRateSlot() / linCmtBdoseTime() below, nlmixr2/rxode2#1236).  So
-// a steady state needs no case of its own: the periodic solution moves with
-// the delay like any other.
+// op->linOffset), so only a steady-state infusion into a linCmt() compartment
+// matters -- one into a mixed model's ODE compartment never touches that
+// slice and must not refuse the answer.  A regular (non-SS) infusion's rate is recovered at
+// output time via the linCmtRateHist cache (see linCmtBRateSlot() /
+// linCmtBdoseTime() below, nlmixr2/rxode2#1236).  A steady-state infusion
+// establishes its amounts analytically (handleSSinf8()/solveSSinf(), setting
+// ind->linSS only transiently around that single call) and, for a one-shot
+// SS dose with no following schedule, deliberately leaves ind->InfusionRate
+// at 0 afterward -- the closed-form amount is exact but is not the limit of
+// an ongoing rate, so -dA/dt is not well defined by the cache at the SS
+// dose's own index; report NA there instead of a value that depends on
+// solve-order happenstance.  A steady-state BOLUS (linCmtSsBolus) never
+// touches InfusionRate and is unaffected -- it stays exact (see
+// test-lincmt-dose-time-sens.R).
 //
 // Dosed compartments:
 //
@@ -78,11 +85,24 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 // direction (a loud NA, not a wrong number).
 //
 // Both answers come out of ONE pass over ind->idose.
+// `ssInfMask` (optional, may be NULL) narrows the steady-state-infusion
+// answer to the compartments it actually reaches, which the PER-COMPARTMENT
+// modes (which1 = -9/-10) can use to refuse only the affected origin instead
+// of the whole model.  `unsplit` (optional) reports whether the regimen
+// carries a record the decomposition cannot follow at all -- one that changes
+// a compartment holding several origins' mass in a way the amounts alone
+// cannot divide among them, so the whole decomposition, not just one row of
+// it, stops being recoverable (see linCmtBorigin()):
+//
+//   REPLACE / MULTIPLY  rewrites or rescales a compartment outright.
+//   ss = 2 (EVID0_SS2 / EVID0_SS20)  ADDS a steady state to whatever was
+//     already there, so the result is neither a fresh SS solution to
+//     attribute to the SS compartment nor a dose the amounts reveal.
 static inline void linCmtDoseScan(rx_solving_options_ind *ind,
                                   rx_solving_options *op,
                                   int *dosedMask, int *ssInf,
-                                  int *unsplit = NULL) {
-  int mask = 0, ss = 0, rm = 0;
+                                  int *ssInfMask = NULL, int *unsplit = NULL) {
+  int mask = 0, ss = 0, ssMask = 0, rm = 0;
   int nLin = OPT(op, numLin) < 31 ? OPT(op, numLin) : 31;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     int wh, cmt, wh100, whI, wh0;
@@ -93,6 +113,7 @@ static inline void linCmtDoseScan(rx_solving_options_ind *ind,
          wh0 == EVID0_SS2 || wh0 == EVID0_SSINF) &&
         whI != EVIDF_NORMAL && whI != EVIDF_REPLACE && whI != EVIDF_MULT) {
       ss = 1;
+      ssMask |= (1 << c);
     }
     if (whI == EVIDF_REPLACE || whI == EVIDF_MULT ||
         wh0 == EVID0_SS2 || wh0 == EVID0_SS20) {
@@ -105,6 +126,7 @@ static inline void linCmtDoseScan(rx_solving_options_ind *ind,
   }
   *dosedMask = mask;
   *ssInf = ss;
+  if (ssInfMask != NULL) *ssInfMask = ssMask;
   if (unsplit != NULL) *unsplit = rm;
 }
 
@@ -141,36 +163,18 @@ static inline double *linCmtBRateSlot(rx_solving_options_ind *ind, int idx, int 
   return IND(ind, linCmtRateHist) + (size_t)idx * width;
 }
 
-// What the dose-time derivative of each decomposition row has beside -dA/dt
-// once a parameter changed between records.  With K1 before the change and K2
-// after it, the derivative stays -(K1 A + r) there while -dA/dt becomes
-// -(K2 A + r): e takes the difference (K2 - K1) A and decays like the amounts
-// (linCmtVaryTo()).  A plain array of doubles: a cache slot holds one.
-struct linCmtVary {
-  double e[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
-  double rows = 0.0;  // bit q: row q held an amount at a change
-  double have = 0.0;  // th is set
-  double th[7] = {0}; // the parameters of the last advance
-};
-#define RX_LINCMT_VARY_N ((int)(sizeof(linCmtVary)/sizeof(double)))
-
 // Per-idx cache of the per-origin decomposition of the linCmt() amounts
 // (ind->linCmtOrigin), keyed and grown exactly like linCmtBRateSlot() above
 // and read back for the same reason: the output pass re-queries an index the
 // live state has already moved past.  A slot is
 // RX_LINCMT_ORIGIN_SLOTW(m) wide: the m*RX_LINCMT_ORIGIN_MAX decomposition,
 // the `seeded` state that produced it, then the m*RX_LINCMT_ORIGIN_MAX
-// propagator of the initial amounts (linCmtBind::originP), then the m*7 Jacobian of the
-// lagged doses' amounts (linCmtBind::lagJ), then whether that Jacobian was carried
-// (linCmtBind::lagMixed, -1 not decided).  That state has to travel
+// propagator of the initial amounts (linCmtBind::originP).  That state has to travel
 // WITH the row rather than be read off ind->linCmtOriginSeeded, because the
 // output pass runs after iniSubject() has cleared the live flag -- which is
-// the very reason this cache exists.  Last comes the row's linCmtVary.
-#define RX_LINCMT_ORIGIN_SLOTW(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 2 + 7*(m) + RX_LINCMT_VARY_N)
-#define RX_LINCMT_ORIGIN_SLOTV(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 2 + 7*(m))
+// the very reason this cache exists.
+#define RX_LINCMT_ORIGIN_SLOTW(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 1)
 #define RX_LINCMT_ORIGIN_SLOTP(m) ((m)*RX_LINCMT_ORIGIN_MAX + 1)
-#define RX_LINCMT_ORIGIN_SLOTJ(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 1)
-#define RX_LINCMT_ORIGIN_SLOTF(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 1 + 7*(m))
 static inline double *linCmtOriginSlot(rx_solving_options_ind *ind, int idx, int width, int grow) {
   if (idx < 0 || width <= 0) return NULL;
   if (IND(ind, linCmtOriginHistW) != width) {
@@ -222,8 +226,109 @@ extern "C" void ensureLinCmtA(int nCores) {
   }
 }
 
+#define RX_LINWIN_MAXM 4
+#define RX_LINWIN_MAXP 7
+#define RX_LINWIN_DELTAS 4
+#define RX_LINWIN_MISSRUN 8
+// One slot outside the round-robin, used only while the give-up guard has
+// disarmed the speculative memo: it holds the CURRENT row's gap so that
+// row's own repeat executions are served, without the guard ever reading it
+// as evidence that the design reuses an interval.
+#define RX_LINWIN_SOLO RX_LINWIN_DELTAS
+#define RX_LINWIN_SLOTS (RX_LINWIN_DELTAS + 1)
+
 typedef stan::math::fvar<double> linCmtFv;
 
+// The theta-only constants of the closed form (the elimination constant, or
+// the eigen-decomposition L/C of the 2/3-cmt system, plus ka) and their
+// derivatives in every parameter direction, computed once per theta-keyed
+// window (theta is constant across it) so that each row needs only the
+// dt-dependent tail of the kernel.
+typedef struct {
+  int valid;
+  int ncmt, oral0, trans, npars;
+  double theta[RX_LINWIN_MAXP];
+  double k10, dk10[RX_LINWIN_MAXP];
+  double ka, dka[RX_LINWIN_MAXP];
+  double L[3], dL[RX_LINWIN_MAXP][3];
+  double C[3][3][3], dC[RX_LINWIN_MAXP][3][3][3];
+  // Delta-keyed memo of the tail's dt-dependent exponentials: for a row
+  // gap delta, E_i = exp(-L_i*delta) (k10 plays L for 1-cmt) plus
+  // exp(-ka*delta) when oral, with the tangent in every direction built
+  // with the exact fvar operation order -- a hit is bitwise identical to
+  // recomputation.  Sized from measured gap reuse (uniform designs: 1
+  // distinct delta; interleaved q24h dosing: <= 4).  Round-robin
+  // replacement; reset whenever the window refills.
+  int deltaMemoOn;
+  // Give-up guard: a design with no gap reuse pays the build with no hit
+  // ever -- after RX_LINWIN_MISSRUN consecutive misses the window stops
+  // building INTO THE ROUND-ROBIN (any hit resets the run; a window refill
+  // re-arms).  While disarmed the cache still holds only the gaps of the
+  // stretch that tripped it, so a later regular stretch's gap could never
+  // enter it -- lastDelta re-arms on a row whose gap repeats the previous
+  // row's, which is what a regular stretch produces on its second row and
+  // what a genuinely irregular one never does.
+  //
+  // What the guard must NOT give up is the reuse that is there whatever
+  // the schedule: one row is looked up several times under one theta, and
+  // disarming used to make each of those executions recompute.  The solo
+  // slot (RX_LINWIN_SOLO, outside the round-robin and never reported as
+  // crossRow) holds the current row's gap while disarmed, so an irregular
+  // design builds per ROW rather than per EXECUTION.
+  //
+  // All of that evidence is about the DESIGN, so it has to be gathered
+  // per ROW rather than per call.  One row reaches this code several
+  // times -- the generated model runs the value line from dydt and from
+  // calc_lhs, and a fit's inner problem re-walks a subject many times --
+  // and each of those executions looks the same gap up again.  Counting
+  // a re-execution as a repeat made every design look regular inside a
+  // fit: the guard never disarmed, and a matrix was built for gaps that
+  // never actually recur.  lastIdx gates the bookkeeping to genuinely
+  // new rows, and deltaIdx records which row put a gap into the cache so
+  // a hit from a different row can be told apart from that same row
+  // asking a second time.
+  int missRun;
+  double lastDelta;
+  int lastIdx;
+  int nDelta, deltaNext;
+  double delta[RX_LINWIN_SLOTS];
+  int deltaIdx[RX_LINWIN_SLOTS];
+  double expL[RX_LINWIN_SLOTS][3];
+  double dExpL[RX_LINWIN_SLOTS][RX_LINWIN_MAXP][3];
+  double expKa[RX_LINWIN_SLOTS];
+  double dExpKa[RX_LINWIN_SLOTS][RX_LINWIN_MAXP];
+  // EXPLORATION ONLY (RX_LINCMT_PHI): the interval's state-transition
+  // matrix Phi(delta) and its per-direction tangents, assembled by
+  // probing the tail kernel with unit-basis prior states (so the entries
+  // are exact by construction, no new closed-form algebra) and cached
+  // alongside the exponentials.  A row then propagates with 2*m*m plain
+  // double multiply-adds per direction instead of an fvar tail pass.
+  // Phi is reused only within one subject: the window itself is per
+  // THREAD and outlives a subject, so a matrix carried across subjects
+  // would make "which rows propagate through Phi" depend on how subjects
+  // happened to be handed to threads, and with it the last digits of the
+  // result.  Keying the cache to the current subject keeps a solve
+  // identical whatever the thread count, for one build per subject.
+  int phiId, phiLastIdx;
+  int phiBuilt[RX_LINWIN_SLOTS];
+  // The closed-form assembly (linCmtPhiAnalyticRow) caches into the same
+  // phi/dPhi storage but under its own built flag: a solve never mixes the
+  // two routes, and keeping the flags apart means a later solve at the same
+  // theta cannot pick up the other route's rounding.
+  //
+  // phiANd is the direction mask those cached matrices were built with.  A
+  // built matrix only carries the columns the mask asked for, and the window
+  // key does NOT include the mask -- a fit alternates models (inner, pred)
+  // that share a shape and a theta but request different directions, so
+  // without this a matrix built for the narrower mask would be reused for
+  // the wider one and the extra directions would read whatever was there.
+  // The probe-built route is not exposed to this because it discards its
+  // matrices at the start of every subject of every solve.
+  int phiABuilt[RX_LINWIN_SLOTS];
+  int phiANd;
+  double phi[RX_LINWIN_SLOTS][RX_LINWIN_MAXM][RX_LINWIN_MAXM];
+  double dPhi[RX_LINWIN_SLOTS][RX_LINWIN_MAXP][RX_LINWIN_MAXM][RX_LINWIN_MAXM];
+} linCmtWin;
 
 // Global linear compartment B model object
 // Refactored to per-thread vector for thread safety, matching linCmtA pattern.
@@ -249,11 +354,6 @@ typedef struct linB_s {
   // The individual (linCmtBind) whose row fx/J/Jg above belong to; the
   // value memo lives with the individual, so it may only hit here.
   const void *memoOwner = NULL;
-  // Jg is computed when a read asks for it (a full row leaves it stale)
-  bool jgStale = false;
-  // Whether the solve on this thread slot reads the second-order steps (set
-  // by linCmtSetHessThread()): 1 yes, 0 no, -1 never set (follow ndiff).
-  int hessThread = -1;
 } linB_t;
 
 // linCmtB()'s per-INDIVIDUAL carried state, owned by rx_solving_options_ind.
@@ -276,25 +376,10 @@ typedef struct linB_s {
 #define RX_LINCMT_ETA_MAX 16
 #define RX_LINCMT_ETA_STRIDE_MAX 1024
 
-// The block the model's Hessian reads index (see linCmtBpubHess): NA when no
-// record's Hessians are served.  Big enough for the largest shape (3-cmt oral:
-// 4*7*7 + 7*7 doubles).
-static const double *linCmtNaBlock() {
-  static double blk[256];
-  static bool set = false;
-  if (!set) {
-    for (int i = 0; i < 256; ++i) blk[i] = NA_REAL;
-    set = true;
-  }
-  return blk;
-}
-
 typedef struct linCmtBind_s {
-  // MUST stay the first member: the generated model's second-order reads
-  // (rxode2_model_shared.h, _rxLcBsw) load it through ind->linCmtBind without
-  // a call.  The record block hessCur serves (amount Hessians, then the
-  // concentration Hessian), or the NA block; kept by linCmtBpubHess().
-  const double *hessBlk = linCmtNaBlock();
+  // Theta-keyed window of hoisted constants for the amortized sequential
+  // row Jacobian (linCmtSeqTailJac); refilled on a theta or shape change.
+  linCmtWin win{};
   // Last-row value memo: a repeated (-1,-1) call for the same row (the
   // generated model executes the value line from dydt, calc_lhs and the
   // output pass) returns the cached adjustF() result and leaves J/Jg/fx
@@ -311,17 +396,11 @@ typedef struct linCmtBind_s {
   // concentration Hessian (n*n).  Filled on each solved row, read back on
   // restore rows; hessCur is the record the which1 = -20 reads serve.
   std::vector<double> hessHist;
-  std::vector<double> hessEv; // a restored row's Hessians at its own amounts (hessCur = -2)
+  std::vector<double> hessEv; // a restored row's Hessians at its own amounts
   std::vector<unsigned char> hessHave;
-  std::vector<double> hessCen; // central amount each step ended with, before the record's dose
-  std::vector<double> hessTh; // the parameters of each step (7 per record)
   int hessStride = 0, hessCur = -1;
-  // offsets of the which1 = -20 / -21 reads in the record's Hessian block (-1: out of range), per
-  // model shape key = 2*ncmt + oral0 (the read is the cheapest call a model makes: no divisions)
-  std::vector<int> hessOff, hessOffC;
-  int hessKey = -1, hessKeyStride = 0;
   // -1 not yet checked; 1 when this subject's doses take carry paths the
-  // Hessian does not follow (origin redistribution, replace/multiply).
+  // Hessian does not follow (origin redistribution, added steady state).
   int hessUnsupported = -1;
   int hessLast = -1; // record of the last second-order step taken
   int rateIdx = -1; // record whose interval's rate linCmtBcacheRate() cached last
@@ -386,14 +465,6 @@ typedef struct linCmtBind_s {
   double originP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   double originPOut[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   int originPSet = 0;
-  // The lagged doses' amounts' Jacobian over the full theta (m rows of 7), carried like
-  // originP, for a regimen that doses a lagged compartment beside an unlagged one or nonzero
-  // initial amounts (the lag reads use it); lagMixed: -1 not decided yet, 0 no (nothing is
-  // carried), 1 yes, decided again at the first advance of each solve.
-  double lagJ[RX_LINCMT_ORIGIN_MAX*7] = {0};
-  double lagJOut[RX_LINCMT_ORIGIN_MAX*7] = {0};
-  int lagMixed = -1;
-  linCmtVary vary, varyOut;
 } linCmtBind;
 
 // Allocated on first touch inside the solve; released with the subject in
@@ -413,24 +484,7 @@ static inline bool linCmtSameBits(double a, double b) {
 #define LINCMT_NOINLINE
 #endif
 
-// Point the model's reads at the record block the next which1 = -20 / -21 read serves (the
-// answer of linCmtBhessRead).  Called when a call that may move hessCur or the history returns.
-static inline void linCmtBpubHess(linCmtBind &wsp) {
-  if (wsp.hessCur == -2) {
-    wsp.hessBlk = wsp.hessEv.data();
-    return;
-  }
-  wsp.hessBlk = (wsp.hessCur >= 0 && wsp.hessStride > 0 &&
-                 (size_t)(wsp.hessCur + 1)*wsp.hessStride <= wsp.hessHist.size())
-    ? &wsp.hessHist[(size_t)wsp.hessCur*wsp.hessStride] : linCmtNaBlock();
-}
-
-// the same for a model that reads Hessians (the parser sets diffHess in ndiff); others never do
-static inline void linCmtBpubHessRx(rx_solve *rx, linCmtBind &wsp) {
-  if (RXS(rx, ndiff) & diffHess) linCmtBpubHess(wsp);
-}
-
-static inline __attribute__((always_inline)) linCmtBind &linCmtBindGet(rx_solving_options_ind *ind) {
+static inline linCmtBind &linCmtBindGet(rx_solving_options_ind *ind) {
   if (IND(ind, linCmtBind) == NULL) {
     IND(ind, linCmtBind) = (void*) new linCmtBind();
   }
@@ -447,24 +501,14 @@ static inline __attribute__((always_inline)) linCmtBind &linCmtBindGet(rx_solvin
 extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
   if (IND(ind, linCmtBind) != NULL) {
     linCmtBind *b = (linCmtBind*)(IND(ind, linCmtBind));
-    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet ||
-                          b->seqSolved >= 0)) {
+    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet)) {
       linCmtBind keep;
       keep.hessHist.swap(b->hessHist);
       keep.hessEv.swap(b->hessEv);
       keep.hessHave.swap(b->hessHave);
-      keep.hessCen.swap(b->hessCen);
-      keep.hessTh.swap(b->hessTh);
       keep.hessStride = b->hessStride;
       keep.hessCur = b->hessCur;
       keep.hessLast = b->hessLast;
-      keep.hessFrom = b->hessFrom;
-      keep.hessEntry.swap(b->hessEntry);
-      keep.seqSolved = b->seqSolved; keep.seqRec = b->seqRec; keep.seqSs = b->seqSs;
-      keep.seqFirstDone = b->seqFirstDone;
-      keep.seqPrior = b->seqPrior;
-      memcpy(keep.seqA, b->seqA, sizeof(keep.seqA));
-      keep.rateAfter.swap(b->rateAfter); keep.rateAfterHave.swap(b->rateAfterHave);
       keep.hessUnsupported = b->hessUnsupported;
       memcpy(keep.hessTheta, b->hessTheta, sizeof(keep.hessTheta));
       keep.etaN = b->etaN; keep.etaNrow = b->etaNrow;
@@ -483,13 +527,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       memcpy(keep.originP, b->originP, sizeof(keep.originP));
       memcpy(keep.originPOut, b->originPOut, sizeof(keep.originPOut));
       keep.originPSet = b->originPSet;
-      memcpy(keep.lagJ, b->lagJ, sizeof(keep.lagJ));
-      memcpy(keep.lagJOut, b->lagJOut, sizeof(keep.lagJOut));
-      keep.lagMixed = b->lagMixed;
-      keep.vary = b->vary;
-      keep.varyOut = b->varyOut;
       *b = std::move(keep);
-      linCmtBpubHess(*b);
       return;
     }
     delete b;
@@ -590,44 +628,1133 @@ static inline void linCmtRevTapeInit() {
   (void)_rxLinCmtTape;
 }
 
-// ---- row counters (tests and benchmarks) -------------------------------------
+// ---- amortized sequential row Jacobian ------------------------------------
+//
+// The theta-only constants of the closed form (k10, or the 2/3-cmt
+// eigen-decomposition, and ka) and their derivatives are taken once per
+// theta-keyed window by forward-mode passes (linCmtWinFill) and each
+// ordinary row evaluates only the dt-dependent tail of the kernel
+// (linCmtStanNTail) -- no tape, no allocation -- one forward pass per
+// requested direction (linCmtSeqTailJac).  Steady-state rows and the FD
+// families keep the full evaluator.
 
-static int linCmtSeqFullN = 0;
-// A diagnostic counter bumped on every row: a plain load and store (a racy bump can lose a
-// count, never corrupt one) instead of a locked add
-static inline void lcBump(int &c) {
-  __atomic_store_n(&c, __atomic_load_n(&c, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
-}
-// Rows whose kernel took the single multi-direction (dualN) pass.
+static int linCmtWinN = 0, linCmtSeqTailN = 0, linCmtSeqFullN = 0;
+// Rows whose tail took the single multi-direction (dualN) pass.
 static int linCmtSeqDualN = 0;
 static int linCmtValCompN = 0, linCmtValRestN = 0, linCmtMemoHitN = 0;
 static int linCmtValLiteN = 0;
-//' Read (and optionally reset) the linCmt() row counters
+static int linCmtExpBuildN = 0, linCmtExpHitN = 0, linCmtExpSoloN = 0;
+static int linCmtPhiBuildN = 0;
+static int linCmtPhiRowN = 0;
+// Rows propagated through the closed-form (analytic) transition matrix.
+static int linCmtPhiARowN = 0;
+// -1: follow the per-window RX_LINCMT_DELTA_MEMO latch; 0/1: force.
+static int linCmtDeltaMemoForce = -1;
+
+//' Force the delta-keyed exponential memo on or off (tests/benchmarks)
+//'
+//' @param on integer: 1 forces the memo on, 0 forces it off, -1 (the
+//'   default) follows the RX_LINCMT_DELTA_MEMO environment latch read at
+//'   window-fill time
+//' @return the previous setting, invisibly usable to restore it
+//' @keywords internal
+//' @export
+// [[Rcpp::export(.linCmtDeltaMemo)]]
+int linCmtDeltaMemo(int on = -1) {
+  int prev = linCmtDeltaMemoForce;
+  linCmtDeltaMemoForce = on;
+  return prev;
+}
+
+//' Read (and optionally reset) the amortized linCmt() sequential counters
 //'
 //' @param reset logical; when TRUE zero the counters after reading
-//' @return named integer vector: seqFullRows (gradient rows through the
-//'   kernel), valueCompute (value executions that solved the row),
+//' @return named integer vector: windows (window-constant recomputations),
+//'   seqTailRows (rows evaluated from the window's dt-dependent tail),
+//'   seqFullRows (rows that fell back to the full forward evaluator),
+//'   valueCompute (value executions that solved the row),
 //'   valueRestore (value executions that restored an already-solved row),
 //'   memoHit (value executions short-circuited by the last-row memo),
 //'   valueLite (already-solved value re-executions served by the thin
-//'   fx-plus-scaling path with the Jacobian restore skipped), dualRows
-//'   (gradient rows that took one multi-direction pass)
+//'   fx-plus-scaling path with the Jacobian restore skipped),
+//'   expBuild (delta-keyed exponential-memo builds: one per distinct row
+//'   gap per theta window), expHit (rows whose exponentials came from the
+//'   delta memo; disable with RX_LINCMT_DELTA_MEMO=off), expSolo (of
+//'   those builds, the ones that went to the within-row slot the guard
+//'   keeps serving after it stops speculating), dualRows (rows
+//'   whose tail took one multi-direction pass, linCmtSensType="ADm"),
+//'   phiAnalyticRows (rows propagated through the closed-form transition
+//'   matrix; RX_LINCMT_PHI=2)
 //' @keywords internal
 //' @export
 // [[Rcpp::export(.linCmtSeqStats)]]
 IntegerVector linCmtSeqStats(bool reset = false) {
-  IntegerVector r = IntegerVector::create(_["seqFullRows"] = linCmtSeqFullN,
+  IntegerVector r = IntegerVector::create(_["windows"] = linCmtWinN,
+                                          _["seqTailRows"] = linCmtSeqTailN,
+                                          _["seqFullRows"] = linCmtSeqFullN,
                                           _["valueCompute"] = linCmtValCompN,
                                           _["valueRestore"] = linCmtValRestN,
                                           _["memoHit"] = linCmtMemoHitN,
                                           _["valueLite"] = linCmtValLiteN,
-                                          _["dualRows"] = linCmtSeqDualN);
+                                          _["expBuild"] = linCmtExpBuildN,
+                                          _["expHit"] = linCmtExpHitN,
+                                          _["phiBuild"] = linCmtPhiBuildN,
+                                          _["phiRows"] = linCmtPhiRowN,
+                                          _["dualRows"] = linCmtSeqDualN,
+                                          _["phiAnalyticRows"] = linCmtPhiARowN,
+                                          _["expSolo"] = linCmtExpSoloN);
   if (reset) {
-    linCmtSeqFullN = linCmtSeqDualN = 0;
+    linCmtWinN = linCmtSeqTailN = linCmtSeqFullN = 0;
     linCmtValCompN = linCmtValRestN = linCmtMemoHitN = 0;
     linCmtValLiteN = 0;
+    linCmtExpBuildN = linCmtExpHitN = linCmtExpSoloN = 0;
+    linCmtPhiBuildN = linCmtPhiRowN = 0;
+    linCmtSeqDualN = linCmtPhiARowN = 0;
   }
   return r;
+}
+
+// Window constants and their derivative in each parameter direction, by
+// npars forward-mode passes through macros2micros and the
+// eigen-decomposition (once per window; the per-row cost is in the tail).
+static void linCmtWinFill(stan::math::linCmtStan &lc, linCmtWin &w,
+                             const double *thetaD, int ncmt, int oral0, int trans) {
+  int npars = lc.getNpars();
+  w.ncmt = ncmt; w.oral0 = oral0; w.trans = trans; w.npars = npars;
+  for (int j = 0; j < npars; j++) w.theta[j] = thetaD[j];
+  Eigen::Matrix<linCmtFv, Eigen::Dynamic, 1> thetaF(npars);
+  for (int j = 0; j < npars; j++) {
+    for (int i = 0; i < npars; i++) thetaF(i, 0) = linCmtFv(thetaD[i], i == j ? 1.0 : 0.0);
+    Eigen::Matrix<linCmtFv, Eigen::Dynamic, 2> gF =
+      stan::math::macros2micros(thetaF, ncmt, trans);
+    linCmtFv kaV = oral0 ? thetaF(ncmt*2, 0) : linCmtFv(0.0, 0.0);
+    w.dka[j] = kaV.d_;
+    if (j == 0) w.ka = kaV.val_;
+    if (ncmt == 1) {
+      w.dk10[j] = gF(0, 1).d_;
+      if (j == 0) w.k10 = gF(0, 1).val_;
+    } else if (ncmt == 2) {
+      stan::math::solComp2struct<linCmtFv> s =
+        stan::math::computeSolComp2(gF(0, 1), gF(1, 0), gF(1, 1));
+      for (int i = 0; i < 2; i++) {
+        w.dL[j][i] = s.L(i, 0).d_;
+        if (j == 0) w.L[i] = s.L(i, 0).val_;
+        for (int r = 0; r < 2; r++) {
+          w.dC[j][0][r][i] = s.C1(r, i).d_;
+          w.dC[j][1][r][i] = s.C2(r, i).d_;
+          if (j == 0) {
+            w.C[0][r][i] = s.C1(r, i).val_;
+            w.C[1][r][i] = s.C2(r, i).val_;
+          }
+        }
+      }
+    } else {
+      stan::math::solComp3struct<linCmtFv> s =
+        stan::math::computeSolComp3(gF(0, 1), gF(1, 0), gF(1, 1), gF(2, 0), gF(2, 1));
+      for (int i = 0; i < 3; i++) {
+        w.dL[j][i] = s.L(i, 0).d_;
+        // a failed decomposition leaves L unset: NaN bands the row
+        // (linCmtSeqTailJac) onto the full path, as in linCmtStan3
+        if (j == 0) w.L[i] = s.success ? s.L(i, 0).val_ : NAN;
+        for (int r = 0; r < 3; r++) {
+          w.dC[j][0][r][i] = s.C1(r, i).d_;
+          w.dC[j][1][r][i] = s.C2(r, i).d_;
+          w.dC[j][2][r][i] = s.C3(r, i).d_;
+          if (j == 0) {
+            w.C[0][r][i] = s.C1(r, i).val_;
+            w.C[1][r][i] = s.C2(r, i).val_;
+            w.C[2][r][i] = s.C3(r, i).val_;
+          }
+        }
+      }
+    }
+  }
+  w.valid = 1;
+  // A new window invalidates the delta memo (its tangents embed dL/dka).
+  w.nDelta = 0;
+  w.deltaNext = 0;
+  w.missRun = 0;
+  w.lastDelta = NA_REAL;
+  w.lastIdx = -1;
+  w.delta[RX_LINWIN_SOLO] = NA_REAL;
+  w.phiId = -1;
+  w.phiLastIdx = -1;
+  for (int s = 0; s < RX_LINWIN_SLOTS; s++) w.phiBuilt[s] = w.phiABuilt[s] = 0;
+  w.phiANd = -1;
+  {
+    const char *e = getenv("RX_LINCMT_DELTA_MEMO");
+    w.deltaMemoOn = !(e != NULL && e[0] == 'o' && e[1] == 'f' && e[2] == 'f');
+  }
+#pragma omp atomic
+  linCmtWinN++;
+}
+
+// Find (or build) the delta memo slot for this row's gap.  The build uses
+// the exact operation order of the fvar tail evaluation (u = (-L)*delta;
+// E = exp(u); dE_j = ((-dL_j)*delta)*E), so a memo hit is bitwise
+// identical to recomputing the exponentials inside the tail.
+// crossRow reports a hit from a DIFFERENT row than the one that cached
+// the gap -- the only evidence that the interval actually recurs in the
+// design, and so the only thing allowed to re-arm the guard or engage a
+// transition matrix.  A row asking again (several executions per row in a
+// solve, many more across a fit's inner re-walks) still reuses the cached
+// exponentials, which is free and bitwise identical; it just is not
+// evidence.
+static int linCmtWinDeltaSlot(linCmtWin &w, double delta, int idx, int *hit,
+                              int *crossRow) {
+  *hit = 0;
+  *crossRow = 0;
+  int newRow = (idx != w.lastIdx);
+  for (int s = 0; s < w.nDelta; s++) {
+    if (memcmp(&w.delta[s], &delta, sizeof(double)) == 0) {
+      *hit = 1;
+      if (newRow) {
+        *crossRow = (w.deltaIdx[s] != idx);
+        w.missRun = 0;
+        w.lastDelta = delta; // keep the re-arm detector's "previous gap" exact
+        w.lastIdx = idx;
+      }
+#pragma omp atomic
+      linCmtExpHitN++;
+      return s;
+    }
+  }
+  // Miss.  A row whose gap repeats the previous row's is the signature of
+  // a regular stretch; an irregular one never produces it, so re-arming on
+  // it costs a genuinely irregular design nothing (it keeps building only
+  // where reuse is actually returning).  A stretch that resumes with a
+  // gap PAIR rather than a single repeated gap stays disarmed -- the
+  // cached gaps are stale and no consecutive repeat appears; that residual
+  // case only forgoes hits, it is never wrong.
+  int deltaRepeat = newRow && (memcmp(&w.lastDelta, &delta, sizeof(double)) == 0);
+  int solo = 0;
+  if (newRow) {
+    w.lastDelta = delta;
+    w.lastIdx = idx;
+    if (w.missRun >= RX_LINWIN_MISSRUN) {
+      if (deltaRepeat) w.missRun = 0; // reuse is back: re-arm
+      else solo = 1;                  // no cross-row reuse: stop speculating
+    } else {
+      w.missRun++;
+    }
+  } else if (w.missRun >= RX_LINWIN_MISSRUN) {
+    solo = 1; // disarmed: a re-execution is not evidence to re-arm on
+  }
+  int s;
+  if (solo) {
+    // Disarmed, so nothing here may claim the interval recurs -- but a row
+    // is looked up several times under one theta (once per linCmtB() call
+    // the model generates, and again on a fit's inner re-walks), and those
+    // repeats are reuse that is present whatever the schedule.  The solo
+    // slot serves them, so an irregular design builds its exponentials --
+    // and, under linCmtSensPhi = 2, assembles its transition matrix -- once
+    // per ROW instead of once per EXECUTION.  It stays outside the
+    // round-robin the scan above walks and never reports crossRow, so the
+    // guard's reading of the design, and with it the probe-built route's
+    // engage rule, are exactly as before.
+    if (memcmp(&w.delta[RX_LINWIN_SOLO], &delta, sizeof(double)) == 0) {
+      *hit = 1;
+#pragma omp atomic
+      linCmtExpHitN++;
+      return RX_LINWIN_SOLO;
+    }
+    s = RX_LINWIN_SOLO;
+#pragma omp atomic
+    linCmtExpSoloN++;
+  } else {
+    s = w.deltaNext;
+    w.deltaNext = (w.deltaNext + 1) % RX_LINWIN_DELTAS;
+    if (w.nDelta < RX_LINWIN_DELTAS) w.nDelta++;
+  }
+  w.delta[s] = delta;
+  w.deltaIdx[s] = idx;
+  w.phiBuilt[s] = w.phiABuilt[s] = 0;
+  int nL = (w.ncmt == 1) ? 1 : w.ncmt;
+  for (int i = 0; i < nL; i++) {
+    double Lv = (w.ncmt == 1) ? w.k10 : w.L[i];
+    double E = exp((-Lv)*delta);
+    w.expL[s][i] = E;
+    for (int j = 0; j < w.npars; j++) {
+      double dLv = (w.ncmt == 1) ? w.dk10[j] : w.dL[j][i];
+      w.dExpL[s][j][i] = ((-dLv)*delta)*E;
+    }
+  }
+  if (w.oral0) {
+    double E = exp((-w.ka)*delta);
+    w.expKa[s] = E;
+    for (int j = 0; j < w.npars; j++) {
+      w.dExpKa[s][j] = ((-w.dka[j])*delta)*E;
+    }
+  }
+#pragma omp atomic
+  linCmtExpBuildN++;
+  return s;
+}
+
+// Assemble the interval's state-transition matrix Phi(delta) and its
+// per-direction tangents by probing the tail kernel with unit-basis prior
+// states and a zero rate.  Column c is exactly the tail's response to
+// yp = e_c, so the entries need no new closed-form algebra and inherit the
+// kernel's own arithmetic; a row of the same interval then propagates with
+// plain double multiply-adds instead of an fvar tail pass per direction.
+// Both forms evaluate the same exact closed-form solution -- only the
+// order in which the products are accumulated differs (Phi is summed
+// first, then applied), so the two can disagree in the last few digits
+// with neither being the more correct.  Infusion rows are affine rather
+// than linear in the prior state and keep the tail path.
+// RX_LINCMT_PHI is a benchmarking force only (unset = follow the
+// rxSolve(linCmtSensPhi=) control): -1 unset, 0 off, 1 probe-built matrix,
+// 2 closed-form (analytic) matrix.
+static int linCmtPhiForce() {
+  static int mode = -2;
+  if (mode == -2) {
+    const char *e = getenv("RX_LINCMT_PHI");
+    mode = (e == NULL) ? -1 : atoi(e);
+  }
+  return mode;
+}
+
+static void linCmtPhiBuild(stan::math::linCmtStan &lc, linCmtWin &w, int dSlot,
+                           int ncmt, int oral0, int npars, int nd) {
+  int m = ncmt + oral0;
+  double zeroRate[RX_LINWIN_MAXM] = {0.0, 0.0, 0.0, 0.0};
+  double *origRate = lc.rate_;
+  lc.rate_ = zeroRate;
+  bool haveVal = false;
+  int nL = (ncmt == 1) ? 1 : ncmt;
+  for (int j = 0; j < npars; j++) {
+    int bit = (oral0 && j == 2*ncmt) ? diffKa : (diffP1 << j);
+    if ((nd & bit) == 0) continue;
+    linCmtFv kaV(w.ka, w.dka[j]);
+    linCmtFv k10(w.k10, w.dk10[j]);
+    stan::math::solComp2struct<linCmtFv> s2;
+    stan::math::solComp3struct<linCmtFv> s3;
+    if (ncmt == 2) {
+      for (int i = 0; i < 2; i++) {
+        s2.L(i, 0) = linCmtFv(w.L[i], w.dL[j][i]);
+        for (int r = 0; r < 2; r++) {
+          s2.C1(r, i) = linCmtFv(w.C[0][r][i], w.dC[j][0][r][i]);
+          s2.C2(r, i) = linCmtFv(w.C[1][r][i], w.dC[j][1][r][i]);
+        }
+      }
+    } else if (ncmt == 3) {
+      for (int i = 0; i < 3; i++) {
+        s3.L(i, 0) = linCmtFv(w.L[i], w.dL[j][i]);
+        for (int r = 0; r < 3; r++) {
+          s3.C1(r, i) = linCmtFv(w.C[0][r][i], w.dC[j][0][r][i]);
+          s3.C2(r, i) = linCmtFv(w.C[1][r][i], w.dC[j][1][r][i]);
+          s3.C3(r, i) = linCmtFv(w.C[2][r][i], w.dC[j][2][r][i]);
+        }
+      }
+    }
+    linCmtFv preEv[RX_LINWIN_MAXM];
+    for (int i = 0; i < nL; i++) {
+      preEv[i] = linCmtFv(w.expL[dSlot][i], w.dExpL[dSlot][j][i]);
+    }
+    preEv[nL] = oral0 ? linCmtFv(w.expKa[dSlot], w.dExpKa[dSlot][j]) :
+      linCmtFv(0.0, 0.0);
+    for (int c = 0; c < m; c++) {
+      linCmtFv yp[RX_LINWIN_MAXM], ret[RX_LINWIN_MAXM];
+      for (int r = 0; r < m; r++) yp[r] = linCmtFv(r == c ? 1.0 : 0.0, 0.0);
+      for (int r = 0; r < RX_LINWIN_MAXM; r++) ret[r] = linCmtFv(0.0, 0.0);
+      if (ncmt == 1) lc.linCmtStan1Tail<linCmtFv>(k10, yp, kaV, ret, preEv);
+      else if (ncmt == 2) lc.linCmtStan2Tail<linCmtFv>(s2, yp, kaV, ret, preEv);
+      else lc.linCmtStan3Tail<linCmtFv>(s3, yp, kaV, ret, preEv);
+      for (int r = 0; r < m; r++) {
+        if (!haveVal) w.phi[dSlot][r][c] = ret[r].val_;
+        w.dPhi[dSlot][j][r][c] = ret[r].d_;
+      }
+    }
+    haveVal = true;
+  }
+  lc.rate_ = origRate;
+  w.phiBuilt[dSlot] = 1;
+#pragma omp atomic
+  linCmtPhiBuildN++;
+}
+
+// Closed-form row propagation: the analytic gradient of the tail.
+//
+// The tail is affine in the prior state -- read straight off
+// linCmtStanNTail(): with n = ncmt disposition compartments,
+//
+//   ret = Phi(dt) yp + b(dt)
+//   Phi[r][oral0+c] = sum_i C[c][r][i] E_i          (disposition source c)
+//   Phi[r][0]       = ka * sum_i C[0][r][i] Ea_i    (depot source, oral)
+//   Phi[0][0]       = expa,  Phi[0][c != 0] = 0     (oral)
+//   b[r]            = -rDepot*(C1 Ea)_r + R*(C1 Rm)_r
+//   b[0]            = rDepot*(1 - expa)/ka
+//
+// with Ea_i = (E_i - expa)/(ka - L_i) and Rm_i = (1 - E_i)/L_i.  Every
+// tangent is then one line in quantities the theta-keyed window already
+// holds (dL, dC, dka, dk10) plus the interval exponentials' own tangents:
+//
+//   dEa_i = ((dE_i - dExpa) - Ea_i*(dka - dL_i)) / (ka - L_i)
+//   dRm_i = ((-dE_i)*L_i - (1 - E_i)*dL_i) / (L_i*L_i)
+//
+// linCmtPhiBuild() below gets the same matrices by PROBING the kernel with
+// unit-basis prior states, which costs m kernel evaluations per direction --
+// more than a whole row's tail -- so it may only be paid on an interval
+// that demonstrably recurs, and it has to exclude rate-bearing rows.  The
+// closed form costs about one kernel evaluation, so it can be assembled for
+// an interval that never recurs; measured, the two are complementary and
+// this path uses both facts:
+//
+//   * Phi is rate-free, so it is CACHED in the delta-memo slot exactly as
+//     the probe-built one is.  Where intervals repeat, a row still costs
+//     only the multiply-adds -- that reuse is worth more than any build.
+//   * Where the interval does NOT repeat (or the memo has stopped
+//     building), the matrix is assembled into locals for this row alone,
+//     which the probe could never afford.  That is where the win is.
+//   * b carries the depot and infusion terms.  It depends on the row's
+//     rates rather than on theta, so it is built per row -- only on rows
+//     that actually carry a rate -- and rate-bearing rows need not be
+//     excluded.
+//
+// Whether the matrix came from the cache or was just built, it is the same
+// deterministic function of the window constants and the interval, computed
+// by the same code, so a row's result does not depend on the cache state.
+// That is why this path needs none of the per-subject restart the probe
+// path needs to stay independent of how subjects were handed to threads.
+//
+// This is the same closed form summed in a different order (Phi first, then
+// applied), exactly as the probe-built matrix already shipped is: floating-
+// point addition is not associative, so it can differ from the row-by-row
+// tail in the last few digits, with neither more correct.  The kernels'
+// branch structure is reproduced verbatim -- the one compartment degenerate
+// ka == k10 limit, its sqrt(DBL_EPSILON) infusion test, and the R > 0.0
+// test of the two and three compartment kernels -- because those are
+// behavior, not tidiness.
+// The interval's exponentials and their tangents, indexed by PARAMETER (the
+// window's own layout).  A delta-memo hit supplies them; a miss builds them
+// with the memo's own operation order, so a row's result does not depend on
+// whether the memo happened to hold the gap.
+//
+// Filled LAZILY.  A cached matrix on a row with no rate needs none of this,
+// and that is the common case on a regular design -- computing it eagerly
+// would put three exponentials back on every row the cache exists to spare.
+typedef struct {
+  double E[3], dE[RX_LINWIN_MAXP][3], expa, dexpa[RX_LINWIN_MAXP];
+  int have;
+} linCmtRowExp;
+
+static void linCmtRowExpFill(linCmtRowExp &e, const linCmtWin &w, int ncmt,
+                             int oral0, int nL, int dSlot, const int *jIdx,
+                             int nreq, double dt) {
+  e.have = 1;
+  const int cached = (dSlot >= 0);
+  for (int i = 0; i < nL; i++) {
+    if (cached) {
+      e.E[i] = w.expL[dSlot][i];
+      for (int s = 0; s < nreq; s++) e.dE[jIdx[s]][i] = w.dExpL[dSlot][jIdx[s]][i];
+    } else {
+      double Lv = (ncmt == 1) ? w.k10 : w.L[i];
+      e.E[i] = exp((-Lv)*dt);
+      for (int s = 0; s < nreq; s++) {
+        int j_ = jIdx[s];
+        double dLv = (ncmt == 1) ? w.dk10[j_] : w.dL[j_][i];
+        e.dE[j_][i] = ((-dLv)*dt)*e.E[i];
+      }
+    }
+  }
+  if (oral0) {
+    if (cached) {
+      e.expa = w.expKa[dSlot];
+      for (int s = 0; s < nreq; s++) e.dexpa[jIdx[s]] = w.dExpKa[dSlot][jIdx[s]];
+    } else {
+      e.expa = exp((-w.ka)*dt);
+      for (int s = 0; s < nreq; s++) e.dexpa[jIdx[s]] = ((-w.dka[jIdx[s]])*dt)*e.expa;
+    }
+  }
+}
+
+#define RX_LINCMT_GET_E()                                               \
+  if (!e.have)                                                          \
+    linCmtRowExpFill(e, w, ncmt, oral0, nL, dSlot, jIdx, nreq, dt)
+
+// One compartment: k10 is the only eigenvalue and C is 1, so the disposition
+// block is a scalar.  Oral adds the depot column, which is where the kernel's
+// degenerate ka == k10 limit lives -- reproduced, not tidied, because it is
+// behavior.
+static void linCmtPhiAssemble1(const linCmtWin &w, const linCmtRowExp &e,
+                               int oral0, const int *jIdx, int nreq, double dt,
+                               double (*phi)[RX_LINWIN_MAXM],
+                               double (*dphi)[RX_LINWIN_MAXM][RX_LINWIN_MAXM]) {
+  const double *E = e.E;
+  const double (*dE)[3] = e.dE;
+  const double expa = e.expa;
+  const double *dexpa = e.dexpa;
+  phi[oral0][oral0] = E[0];
+  for (int s = 0; s < nreq; s++) dphi[jIdx[s]][oral0][oral0] = dE[jIdx[s]][0];
+  if (oral0) {
+    phi[0][0] = expa;
+    for (int s = 0; s < nreq; s++) dphi[jIdx[s]][0][0] = dexpa[jIdx[s]];
+    const double ka10 = w.ka - w.k10;
+    if (fabs(ka10) <= sqrt(DBL_EPSILON)) {
+      // the ka == k10 limit: ret[1] += (yp[0]*k10 - rate[0]) * dt * E
+      phi[1][0] = w.k10*dt*E[0];
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        dphi[j][1][0] = (w.dk10[j]*dt)*E[0] + (w.k10*dt)*dE[j][0];
+      }
+    } else {
+      const double T = (E[0] - expa)/ka10;
+      phi[1][0] = w.ka*T;
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        const double dT = ((dE[j][0] - dexpa[j]) - T*(w.dka[j] - w.dk10[j]))/ka10;
+        dphi[j][1][0] = w.dka[j]*T + w.ka*dT;
+      }
+    }
+  }
+}
+
+// Two and three compartments: Phi's disposition block is the spectral sum
+// sum_i C_c[r][i] E_i, and the depot column ka * sum_i C_1[r][i] Ea_i with
+// Ea_i = (E_i - expa)/(ka - L_i).
+static void linCmtPhiAssembleN(const linCmtWin &w, const linCmtRowExp &e,
+                               int ncmt, int oral0, const int *jIdx, int nreq,
+                               double dt, double (*phi)[RX_LINWIN_MAXM],
+                               double (*dphi)[RX_LINWIN_MAXM][RX_LINWIN_MAXM]) {
+  const int n = ncmt;
+  const double *E = e.E;
+  const double (*dE)[3] = e.dE;
+  const double expa = e.expa;
+  const double *dexpa = e.dexpa;
+  for (int r = 0; r < n; r++) {
+    for (int c = 0; c < n; c++) {
+      double v = 0.0;
+      for (int i = 0; i < n; i++) v += w.C[c][r][i]*E[i];
+      phi[oral0 + r][oral0 + c] = v;
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        double dv = 0.0;
+        for (int i = 0; i < n; i++) {
+          dv += w.dC[j][c][r][i]*E[i] + w.C[c][r][i]*dE[j][i];
+        }
+        dphi[j][oral0 + r][oral0 + c] = dv;
+      }
+    }
+  }
+  if (oral0) {
+    double Ea[3], dEa[RX_LINWIN_MAXP][3];
+    for (int i = 0; i < n; i++) {
+      const double den = w.ka - w.L[i];
+      Ea[i] = (E[i] - expa)/den;
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        dEa[j][i] = ((dE[j][i] - dexpa[j]) - Ea[i]*(w.dka[j] - w.dL[j][i]))/den;
+      }
+    }
+    for (int r = 0; r < n; r++) {
+      double P = 0.0;
+      for (int i = 0; i < n; i++) P += w.C[0][r][i]*Ea[i];
+      phi[oral0 + r][0] = w.ka*P;
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        double dP = 0.0;
+        for (int i = 0; i < n; i++) {
+          dP += w.dC[j][0][r][i]*Ea[i] + w.C[0][r][i]*dEa[j][i];
+        }
+        dphi[j][oral0 + r][0] = w.dka[j]*P + w.ka*dP;
+      }
+    }
+    phi[0][0] = expa;
+    for (int s = 0; s < nreq; s++) dphi[jIdx[s]][0][0] = dexpa[jIdx[s]];
+  }
+}
+
+// Phi(delta) and its tangent in each requested direction, from the window's
+// eigenvalues and spectral matrices.  Column oral0+c is the response to a
+// unit of disposition compartment c, column 0 (oral only) the response to a
+// unit in the depot.
+static void linCmtPhiAssemble(const linCmtWin &w, linCmtRowExp &e, int ncmt,
+                              int oral0, int m, int nL, int dSlot,
+                              const int *jIdx, int nreq, double dt,
+                              double (*phi)[RX_LINWIN_MAXM],
+                              double (*dphi)[RX_LINWIN_MAXM][RX_LINWIN_MAXM]) {
+  RX_LINCMT_GET_E();
+  for (int r = 0; r < m; r++) {
+    for (int c = 0; c < m; c++) {
+      phi[r][c] = 0.0;
+      for (int s = 0; s < nreq; s++) dphi[jIdx[s]][r][c] = 0.0;
+    }
+  }
+  if (ncmt == 1) linCmtPhiAssemble1(w, e, oral0, jIdx, nreq, dt, phi, dphi);
+  else linCmtPhiAssembleN(w, e, ncmt, oral0, jIdx, nreq, dt, phi, dphi);
+}
+
+// One compartment: the infusion's approach to steady state is
+// R*(1 - E)/k10, and the depot transfer carries the same degenerate
+// ka == k10 limit the transition matrix does.
+static void linCmtPhiAffine1(const linCmtWin &w, const linCmtRowExp &e,
+                             int oral0, const int *jIdx, int nreq, double dt,
+                             double rDepot, double R, double *bv,
+                             double (*dbv)[RX_LINWIN_MAXM]) {
+  const double *E = e.E;
+  const double (*dE)[3] = e.dE;
+  const double expa = e.expa;
+  const double *dexpa = e.dexpa;
+  if (rDepot != 0.0) {
+    const double ka10 = w.ka - w.k10;
+    if (fabs(ka10) <= sqrt(DBL_EPSILON)) {
+      bv[1] += -rDepot*dt*E[0];
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        dbv[j][1] += -rDepot*dt*dE[j][0];
+      }
+    } else {
+      const double T = (E[0] - expa)/ka10;
+      bv[1] += -rDepot*T;
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        const double dT = ((dE[j][0] - dexpa[j]) - T*(w.dka[j] - w.dk10[j]))/ka10;
+        dbv[j][1] += -rDepot*dT;
+      }
+    }
+  }
+  if (fabs(R) > sqrt(DBL_EPSILON)) {
+    const double k2 = w.k10*w.k10;
+    bv[oral0] += R*((1.0 - E[0])/w.k10);
+    for (int s = 0; s < nreq; s++) {
+      const int j = jIdx[s];
+      dbv[j][oral0] += R*(((-dE[j][0])*w.k10 - (1.0 - E[0])*w.dk10[j])/k2);
+    }
+  }
+}
+
+// Two and three compartments: the same two terms summed over the spectral
+// decomposition, with Rm_i = (1 - E_i)/L_i in place of the scalar form.
+static void linCmtPhiAffineN(const linCmtWin &w, const linCmtRowExp &e,
+                             int ncmt, int oral0, const int *jIdx, int nreq,
+                             double dt, double rDepot, double R, double *bv,
+                             double (*dbv)[RX_LINWIN_MAXM]) {
+  const int n = ncmt;
+  const double *E = e.E;
+  const double (*dE)[3] = e.dE;
+  const double expa = e.expa;
+  const double *dexpa = e.dexpa;
+  if (rDepot != 0.0) {
+    double Ea[3], dEa[RX_LINWIN_MAXP][3];
+    for (int i = 0; i < n; i++) {
+      const double den = w.ka - w.L[i];
+      Ea[i] = (E[i] - expa)/den;
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        dEa[j][i] = ((dE[j][i] - dexpa[j]) - Ea[i]*(w.dka[j] - w.dL[j][i]))/den;
+      }
+    }
+    for (int r = 0; r < n; r++) {
+      double P = 0.0;
+      for (int i = 0; i < n; i++) P += w.C[0][r][i]*Ea[i];
+      bv[oral0 + r] += -rDepot*P;
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        double dP = 0.0;
+        for (int i = 0; i < n; i++) {
+          dP += w.dC[j][0][r][i]*Ea[i] + w.C[0][r][i]*dEa[j][i];
+        }
+        dbv[j][oral0 + r] += -rDepot*dP;
+      }
+    }
+  }
+  if (R > 0.0) {
+    double Rm[3], dRm[RX_LINWIN_MAXP][3];
+    for (int i = 0; i < n; i++) {
+      const double L2 = w.L[i]*w.L[i];
+      Rm[i] = (1.0 - E[i])/w.L[i];
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        dRm[j][i] = ((-dE[j][i])*w.L[i] - (1.0 - E[i])*w.dL[j][i])/L2;
+      }
+    }
+    for (int r = 0; r < n; r++) {
+      double v = 0.0;
+      for (int i = 0; i < n; i++) v += w.C[0][r][i]*Rm[i];
+      bv[oral0 + r] += R*v;
+      for (int s = 0; s < nreq; s++) {
+        const int j = jIdx[s];
+        double dv = 0.0;
+        for (int i = 0; i < n; i++) {
+          dv += w.dC[j][0][r][i]*Rm[i] + w.C[0][r][i]*dRm[j][i];
+        }
+        dbv[j][oral0 + r] += R*dv;
+      }
+    }
+  }
+}
+
+static void linCmtPhiAffine(const linCmtWin &w, linCmtRowExp &e, int ncmt,
+                            int oral0, int m, int nL, int dSlot,
+                            const int *jIdx, int nreq, double dt,
+                            const double *rate, double rDepot, double R,
+                            double *bv, double (*dbv)[RX_LINWIN_MAXM]) {
+  RX_LINCMT_GET_E();
+  const double expa = e.expa;
+  const double *dexpa = e.dexpa;
+  for (int r = 0; r < m; r++) {
+    bv[r] = 0.0;
+    for (int s = 0; s < nreq; s++) dbv[jIdx[s]][r] = 0.0;
+  }
+  if (rDepot != 0.0) {
+    const double ka2 = w.ka*w.ka;
+    bv[0] += rDepot*(1.0 - expa)/w.ka;
+    for (int s = 0; s < nreq; s++) {
+      const int j = jIdx[s];
+      dbv[j][0] += rDepot*((-dexpa[j])*w.ka - (1.0 - expa)*w.dka[j])/ka2;
+    }
+  }
+  if (ncmt == 1) linCmtPhiAffine1(w, e, oral0, jIdx, nreq, dt, rDepot, R, bv, dbv);
+  else linCmtPhiAffineN(w, e, ncmt, oral0, jIdx, nreq, dt, rDepot, R, bv, dbv);
+}
+
+#undef RX_LINCMT_GET_E
+
+static bool linCmtPhiAnalyticRow(linB_t &lcb, linCmtWin &w, int ncmt, int oral0,
+                                 int npars, int nd, int dSlot, int m,
+                                 const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
+                                 const double *ypv, double dt, const double *rate) {
+  const int nL = (ncmt == 1) ? 1 : ncmt;
+  int jIdx[RX_LINWIN_MAXP];
+  int nreq = 0;
+  for (int j = 0; j < npars; j++) {
+    int bit = (oral0 && j == 2*ncmt) ? diffKa : (diffP1 << j);
+    if ((nd & bit) == 0) continue;
+    jIdx[nreq++] = j;
+  }
+  if (nreq == 0) return false; // nothing requested: let the caller decide
+
+  // A cached matrix carries only the columns its mask asked for; a wider
+  // mask has to rebuild.
+  if (w.phiANd != nd) {
+    for (int i = 0; i < RX_LINWIN_SLOTS; i++) w.phiABuilt[i] = 0;
+    w.phiANd = nd;
+  }
+  double phiLoc[RX_LINWIN_MAXM][RX_LINWIN_MAXM];
+  double dphiLoc[RX_LINWIN_MAXP][RX_LINWIN_MAXM][RX_LINWIN_MAXM];
+  const bool cached = (dSlot >= 0);
+  double (*phi)[RX_LINWIN_MAXM] = cached ? w.phi[dSlot] : phiLoc;
+  double (*dphi)[RX_LINWIN_MAXM][RX_LINWIN_MAXM] = cached ? w.dPhi[dSlot] : dphiLoc;
+  linCmtRowExp e;
+  e.have = 0;
+  e.expa = 0.0;
+
+  if (!cached || !w.phiABuilt[dSlot]) {
+    linCmtPhiAssemble(w, e, ncmt, oral0, m, nL, dSlot, jIdx, nreq, dt,
+                      phi, dphi);
+    if (cached) w.phiABuilt[dSlot] = 1;
+  }
+
+  double bv[RX_LINWIN_MAXM], dbv[RX_LINWIN_MAXP][RX_LINWIN_MAXM];
+  const double rDepot = oral0 ? rate[0] : 0.0;
+  const double R = rate[oral0] + rDepot;
+  const bool affine = (rDepot != 0.0) ||
+    (ncmt == 1 ? (fabs(R) > sqrt(DBL_EPSILON)) : (R > 0.0));
+  if (affine)
+    linCmtPhiAffine(w, e, ncmt, oral0, m, nL, dSlot, jIdx, nreq, dt, rate,
+                    rDepot, R, bv, dbv);
+
+  for (int r = 0; r < m; r++) {
+    double v = affine ? bv[r] : 0.0;
+    for (int c = 0; c < m; c++) v += phi[r][c]*ypv[c];
+    lcb.fx(r, 0) = v;
+    lcb.lc.Asave_[r] = v;
+  }
+  for (int s = 0; s < nreq; s++) {
+    const int j = jIdx[s];
+    for (int r = 0; r < m; r++) {
+      double d = affine ? dbv[j][r] : 0.0;
+      for (int c = 0; c < m; c++) d += phi[r][c]*J(c, j) + dphi[j][r][c]*ypv[c];
+      lcb.Js(r, s) = d;
+    }
+  }
+  return true;
+}
+
+// Multi-directional (dualN) row tail: the same window+tail evaluation the
+// per-direction fvar loop below performs, but with every requested direction
+// carried as a separate tangent through ONE pass.  The closed form -- the
+// exponentials on a delta-memo miss, the divisions of the depot transfer,
+// the whole kernel arithmetic -- is therefore evaluated once per row instead
+// of once per direction.  dualN mirrors each stan/math/fwd rule's operation
+// order, and the kernel is the identical template, so slot si here computes
+// exactly what the fvar pass for that direction computes: results are
+// bitwise identical, not merely equal to round-off.
+// The window's eigen-decomposition, seeded into the dual spectral structures:
+// the VALUES once for the row, then one TANGENT per requested direction into
+// that direction's slot.  Only the eigen-decomposition is laid out per
+// compartment count, so keeping the ncmt branch here leaves the caller
+// reading as the sequence it is -- seed, evaluate, unpack.
+template <int N>
+static void linCmtDualSpectralValue(const linCmtWin &w, int ncmt,
+                                    stan::math::solComp2struct<stan::math::dualN<N> > &s2,
+                                    stan::math::solComp3struct<stan::math::dualN<N> > &s3) {
+  typedef stan::math::dualN<N> dv;
+  if (ncmt == 2) {
+    for (int i = 0; i < 2; i++) {
+      s2.L(i, 0) = dv(w.L[i]);
+      for (int r = 0; r < 2; r++) {
+        s2.C1(r, i) = dv(w.C[0][r][i]);
+        s2.C2(r, i) = dv(w.C[1][r][i]);
+      }
+    }
+  } else if (ncmt == 3) {
+    for (int i = 0; i < 3; i++) {
+      s3.L(i, 0) = dv(w.L[i]);
+      for (int r = 0; r < 3; r++) {
+        s3.C1(r, i) = dv(w.C[0][r][i]);
+        s3.C2(r, i) = dv(w.C[1][r][i]);
+        s3.C3(r, i) = dv(w.C[2][r][i]);
+      }
+    }
+  }
+}
+
+template <int N>
+static void linCmtDualSpectralTangent(const linCmtWin &w, int ncmt, int j, int si,
+                                      stan::math::solComp2struct<stan::math::dualN<N> > &s2,
+                                      stan::math::solComp3struct<stan::math::dualN<N> > &s3) {
+  if (ncmt == 2) {
+    for (int i = 0; i < 2; i++) {
+      s2.L(i, 0).d_[si] = w.dL[j][i];
+      for (int r = 0; r < 2; r++) {
+        s2.C1(r, i).d_[si] = w.dC[j][0][r][i];
+        s2.C2(r, i).d_[si] = w.dC[j][1][r][i];
+      }
+    }
+  } else if (ncmt == 3) {
+    for (int i = 0; i < 3; i++) {
+      s3.L(i, 0).d_[si] = w.dL[j][i];
+      for (int r = 0; r < 3; r++) {
+        s3.C1(r, i).d_[si] = w.dC[j][0][r][i];
+        s3.C2(r, i).d_[si] = w.dC[j][1][r][i];
+        s3.C3(r, i).d_[si] = w.dC[j][2][r][i];
+      }
+    }
+  }
+}
+
+template <int N>
+static bool linCmtSeqTailDualN(linB_t &lcb, linCmtWin &w, int ncmt, int oral0,
+                               int npars, int nd, int dSlot, int m,
+                               const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
+                               const double *ypv) {
+  typedef stan::math::dualN<N> dv;
+  stan::math::linCmtStan &lc = lcb.lc;
+  int nL = (ncmt == 1) ? 1 : ncmt;
+  dv kaV(w.ka), k10(w.k10);
+  stan::math::solComp2struct<dv> s2;
+  stan::math::solComp3struct<dv> s3;
+  // Window constants: values once, tangents per requested slot below.
+  linCmtDualSpectralValue<N>(w, ncmt, s2, s3);
+  dv preEv[RX_LINWIN_MAXM];
+  const dv *preE = NULL;
+  if (dSlot >= 0) {
+    for (int i = 0; i < nL; i++) preEv[i] = dv(w.expL[dSlot][i]);
+    preEv[nL] = oral0 ? dv(w.expKa[dSlot]) : dv(0.0);
+    preE = preEv;
+  }
+  dv yp[RX_LINWIN_MAXM], ret[RX_LINWIN_MAXM];
+  for (int c = 0; c < m; c++) yp[c] = dv(ypv[c]);
+  for (int c = 0; c < RX_LINWIN_MAXM; c++) ret[c] = dv(0.0);
+  // Tangent slots, in the canonical requested order updateJfromJs expects.
+  int si = 0;
+  for (int j = 0; j < npars; j++) {
+    int bit = (oral0 && j == 2*ncmt) ? diffKa : (diffP1 << j);
+    if ((nd & bit) == 0) continue;
+    if (si >= N) return false;
+    kaV.d_[si] = w.dka[j];
+    k10.d_[si] = w.dk10[j];
+    linCmtDualSpectralTangent<N>(w, ncmt, j, si, s2, s3);
+    if (dSlot >= 0) {
+      for (int i = 0; i < nL; i++) preEv[i].d_[si] = w.dExpL[dSlot][j][i];
+      if (oral0) preEv[nL].d_[si] = w.dExpKa[dSlot][j];
+    }
+    for (int c = 0; c < m; c++) yp[c].d_[si] = J(c, j);
+    si++;
+  }
+  if (si != N) return false;
+  if (ncmt == 1) lc.linCmtStan1Tail<dv>(k10, yp, kaV, ret, preE);
+  else if (ncmt == 2) lc.linCmtStan2Tail<dv>(s2, yp, kaV, ret, preE);
+  else lc.linCmtStan3Tail<dv>(s3, yp, kaV, ret, preE);
+  for (int c = 0; c < m; c++) {
+    lcb.fx(c, 0) = ret[c].v_;
+    lc.Asave_[c] = ret[c].v_;
+    for (int i = 0; i < N; i++) lcb.Js(c, i) = ret[c].d_[i];
+  }
+  return true;
+}
+
+// EXPLORATION ONLY (RX_LINCMT_ABLATE, default 0 = off): ablation levels
+// used to measure what share of a sensitivity row is the per-direction
+// fvar work, i.e. the ceiling of a transition-matrix propagation that
+// would replace it with plain-double multiply-adds.  1 skips the Tail
+// kernel, 2 skips the whole per-direction body (constant fill, yp/preE
+// construction and the kernel).  Both produce WRONG (but finite and
+// bounded) derivatives -- timing counterfactuals, never a solve mode.
+static int linCmtAblateMode() {
+  static int mode = -1;
+  if (mode < 0) {
+    const char *e = getenv("RX_LINCMT_ABLATE");
+    mode = (e == NULL) ? 0 : atoi(e);
+  }
+  return mode;
+}
+
+// Sequential window+tail row Jacobian (the amortization the hybrid's
+// observation phase already uses, applied to EVERY ordinary row): the
+// theta-only constants (k10 or the eigen-decomposition L/C, and ka) and
+// their tangents come from the theta-keyed window, so each requested
+// direction evaluates only the dt-dependent tail -- no macros2micros and
+// no eigen-decomposition per row.  Mathematically identical to
+// linCmtFwdJac under the AD path (isAD passthrough); steady-state rows
+// never come here (the SS kernels are not factored into constants+tail),
+// and any other shape falls back to the full evaluator.  Outputs match
+// linCmtFwdJac exactly: fx, the masked Js (columns in canonical requested
+// order, as updateJfromJs expects) and the Asave_ amounts for the next
+// row's carry.
+static bool linCmtSeqTailJac(linB_t &lcb, linCmtBind &wsp, int phiCtl,
+                             int subjId, int idx, int dual) {
+  stan::math::linCmtStan &lc = lcb.lc;
+  if (lc.type_ != linCmtNormal) return false;
+  int ncmt = lc.ncmt_, oral0 = lc.oral0_, trans = lc.trans_;
+  int npars = lc.getNpars();
+  if (npars > RX_LINWIN_MAXP || ncmt + oral0 > RX_LINWIN_MAXM) return false;
+  int m = ncmt + oral0;
+  const double *thetaD = getLinCmtDoubleAddr(lcb, linCmtBaddrTheta);
+  linCmtWin &w = wsp.win;
+  if (!w.valid || w.ncmt != ncmt || w.oral0 != oral0 || w.trans != trans ||
+      w.npars != npars || memcmp(w.theta, thetaD, npars*sizeof(double)) != 0) {
+    linCmtWinFill(lc, w, thetaD, ncmt, oral0, trans);
+  }
+  {
+    // The window's tails use the closed forms; a row in a confluence band
+    // (nlmixr2/rxode2lincmt#18) takes the full path, which routes it through
+    // the generator.  Same rule as linCmtStan{1,2,3}.
+    double L[3];
+    if (ncmt == 1) L[0] = w.k10;
+    else for (int i = 0; i < ncmt; i++) L[i] = w.L[i];
+    if (lc.dt_ > 0.0 &&
+        stan::math::linCmtStan::linCmtRateBand(L, ncmt, oral0 != 0, w.ka, true, lc.dt_)) {
+      return false;
+    }
+  }
+  // One delta-memo lookup per row; every requested direction reuses the
+  // slot (the exponentials are shared, only the tangent differs by j).
+  int memoOn = (linCmtDeltaMemoForce >= 0) ? linCmtDeltaMemoForce : w.deltaMemoOn;
+  int dHit = 0, dCross = 0;
+  int dSlot = memoOn ? linCmtWinDeltaSlot(w, lc.dt_, idx, &dHit, &dCross) : -1;
+  // double Alast reconstruction once per row (shared by every direction);
+  // J's columns align with linCmtFillTheta's order (ka last when oral).
+  lc.restoreJacTo(lc.A_, lc.fwdJ_);
+  const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J = lc.fwdJ_;
+  double AlastA[RX_LINWIN_MAXM], ypv[RX_LINWIN_MAXM];
+  for (int c = 0; c < m; c++) {
+    double s = lc.A_[c];
+    for (int k = 0; k < npars; k++) s -= J(c, k)*thetaD[k];
+    AlastA[c] = s;
+    double v = AlastA[c];
+    for (int k = 0; k < npars; k++) v += J(c, k)*thetaD[k];
+    ypv[c] = v;
+  }
+  int nd = lc.numDiff_;
+  if (nd == 0) nd = 127;
+  int si = 0;
+  bool first = true;
+  const int ablate = linCmtAblateMode();
+  lcb.fx.resize(m);
+  // Engage rule: a transition matrix only pays for itself when it is
+  // REUSED, and the evidence for that is a delta-memo hit from a
+  // DIFFERENT row (dCross) -- that, and only that, says this interval
+  // recurs in the design under this theta.  A hit from the same row
+  // asking again is not evidence: one row reaches here several times in a
+  // solve and far more across a fit's inner re-walks, and treating those
+  // as reuse engaged a matrix on gaps that never recur.  So Phi is
+  // assembled on the first cross-row hit for a slot and reused
+  // thereafter, and never on a miss -- a design whose intervals never
+  // repeat builds no Phi at all, in a fit as in a single solve, so it
+  // cannot be slowed down by this path.  Infusion rows are affine rather
+  // than linear in the prior state and keep the tail below.
+  int phiForce = linCmtPhiForce();
+  int phiOn = (phiForce >= 0) ? phiForce : phiCtl;
+  // ... and a row index that has not advanced means a new solve reached
+  // this window, even when the subject identifier happens to repeat.
+  // Closed-form assembly: cheap enough for every ordinary row, so it needs
+  // neither a delta-memo hit nor evidence that the interval recurs, and it
+  // carries the depot and infusion terms rather than excluding them.
+  if (phiOn == 2) {
+    if (linCmtPhiAnalyticRow(lcb, w, ncmt, oral0, npars, nd, dSlot, m, J, ypv,
+                             lc.dt_, lc.rate_)) {
+#pragma omp atomic
+      linCmtPhiARowN++;
+      return true;
+    }
+    return false; // nothing requested
+  }
+  if (phiOn == 1 && (w.phiId != subjId || idx < w.phiLastIdx)) {
+    // Start every pass over a subject from the same blank interval state,
+    // so that the answer to "has this interval been seen before" -- and
+    // with it which rows propagate through a matrix and which evaluate the
+    // tail -- is a property of the design and not of what ran before.
+    //
+    // The window used to be per THREAD, which is what made this necessary:
+    // without it a subject inherited whichever intervals the previous
+    // subject on that thread had cached, so the last digits of a solve
+    // moved with the thread count.  The window now belongs to the
+    // INDIVIDUAL, so that particular hazard is gone by construction and the
+    // subject-id half of this test can never fire twice; what remains is
+    // the per-pass restart (idx moving backwards), which is still the thing
+    // that keeps repeated passes over one subject identical.
+    w.phiId = subjId;
+    w.nDelta = 0;
+    w.deltaNext = 0;
+    w.missRun = 0;
+    w.lastDelta = NA_REAL;
+    w.lastIdx = -1;
+    w.delta[RX_LINWIN_SOLO] = NA_REAL;
+    for (int i = 0; i < RX_LINWIN_SLOTS; i++) w.phiBuilt[i] = w.phiABuilt[i] = 0;
+    dHit = dCross = 0;
+    dSlot = memoOn ? linCmtWinDeltaSlot(w, lc.dt_, idx, &dHit, &dCross) : -1;
+  }
+  if (phiOn == 1) w.phiLastIdx = idx;
+  if (phiOn == 1 && dSlot >= 0 && (dCross || w.phiBuilt[dSlot])) {
+    bool rateFree = true;
+    for (int c = 0; c < m; c++) {
+      if (lc.rate_[c] != 0.0) { rateFree = false; break; }
+    }
+    if (rateFree) {
+      if (!w.phiBuilt[dSlot]) {
+        linCmtPhiBuild(lc, w, dSlot, ncmt, oral0, npars, nd);
+      }
+      for (int j = 0; j < npars; j++) {
+        int bit = (oral0 && j == 2*ncmt) ? diffKa : (diffP1 << j);
+        if ((nd & bit) == 0) continue;
+        for (int r = 0; r < m; r++) {
+          double d = 0.0;
+          for (int c = 0; c < m; c++) {
+            d += w.phi[dSlot][r][c]*J(c, j) + w.dPhi[dSlot][j][r][c]*ypv[c];
+          }
+          if (first) {
+            double v = 0.0;
+            for (int c = 0; c < m; c++) v += w.phi[dSlot][r][c]*ypv[c];
+            lcb.fx(r, 0) = v;
+            lc.Asave_[r] = v;
+          }
+          lcb.Js(r, si) = d;
+        }
+        first = false;
+        si++;
+      }
+      if (first) return false;
+#pragma omp atomic
+      linCmtPhiRowN++;
+      return true;
+    }
+  }
+  // One pass carrying every requested direction, instead of the loop below.
+  // Skipped under the ablation knob, which is defined only for the
+  // per-direction path it is measuring.
+  if (dual && ablate == 0) {
+    int nreq = 0;
+    for (int j = 0; j < npars; j++) {
+      int bit = (oral0 && j == 2*ncmt) ? diffKa : (diffP1 << j);
+      if ((nd & bit) != 0) nreq++;
+    }
+    bool done = false;
+    switch (nreq) {
+    case 1: done = linCmtSeqTailDualN<1>(lcb, w, ncmt, oral0, npars, nd, dSlot, m, J, ypv); break;
+    case 2: done = linCmtSeqTailDualN<2>(lcb, w, ncmt, oral0, npars, nd, dSlot, m, J, ypv); break;
+    case 3: done = linCmtSeqTailDualN<3>(lcb, w, ncmt, oral0, npars, nd, dSlot, m, J, ypv); break;
+    case 4: done = linCmtSeqTailDualN<4>(lcb, w, ncmt, oral0, npars, nd, dSlot, m, J, ypv); break;
+    case 5: done = linCmtSeqTailDualN<5>(lcb, w, ncmt, oral0, npars, nd, dSlot, m, J, ypv); break;
+    case 6: done = linCmtSeqTailDualN<6>(lcb, w, ncmt, oral0, npars, nd, dSlot, m, J, ypv); break;
+    case 7: done = linCmtSeqTailDualN<7>(lcb, w, ncmt, oral0, npars, nd, dSlot, m, J, ypv); break;
+    default: break;
+    }
+    if (done) {
+#pragma omp atomic
+      linCmtSeqDualN++;
+      return true;
+    }
+  }
+  for (int j = 0; j < npars; j++) {
+    int bit = (oral0 && j == 2*ncmt) ? diffKa : (diffP1 << j);
+    if ((nd & bit) == 0) continue;
+    if (ablate == 2) {
+      // Counterfactual cost of a transition-matrix step: 2*m*m double
+      // multiply-adds per direction, no fvar, no transcendentals.
+      double e0 = (dSlot >= 0) ? w.expL[dSlot][0] : 0.5;
+      for (int c = 0; c < m; c++) {
+        double v = 0.0, d = 0.0;
+        for (int r = 0; r < m; r++) {
+          v += e0*ypv[r];
+          d += e0*J(r, j);
+        }
+        if (first) { lcb.fx(c, 0) = v; lc.Asave_[c] = v; }
+        lcb.Js(c, si) = d;
+      }
+      first = false;
+      si++;
+      continue;
+    }
+    linCmtFv kaV(w.ka, w.dka[j]);
+    linCmtFv k10(w.k10, w.dk10[j]);
+    stan::math::solComp2struct<linCmtFv> s2;
+    stan::math::solComp3struct<linCmtFv> s3;
+    if (ncmt == 2) {
+      for (int i = 0; i < 2; i++) {
+        s2.L(i, 0) = linCmtFv(w.L[i], w.dL[j][i]);
+        for (int r = 0; r < 2; r++) {
+          s2.C1(r, i) = linCmtFv(w.C[0][r][i], w.dC[j][0][r][i]);
+          s2.C2(r, i) = linCmtFv(w.C[1][r][i], w.dC[j][1][r][i]);
+        }
+      }
+    } else if (ncmt == 3) {
+      for (int i = 0; i < 3; i++) {
+        s3.L(i, 0) = linCmtFv(w.L[i], w.dL[j][i]);
+        for (int r = 0; r < 3; r++) {
+          s3.C1(r, i) = linCmtFv(w.C[0][r][i], w.dC[j][0][r][i]);
+          s3.C2(r, i) = linCmtFv(w.C[1][r][i], w.dC[j][1][r][i]);
+          s3.C3(r, i) = linCmtFv(w.C[2][r][i], w.dC[j][2][r][i]);
+        }
+      }
+    }
+    linCmtFv yp[RX_LINWIN_MAXM], ret[RX_LINWIN_MAXM];
+    for (int c = 0; c < m; c++) yp[c] = linCmtFv(ypv[c], J(c, j));
+    for (int c = 0; c < RX_LINWIN_MAXM; c++) ret[c] = linCmtFv(0.0, 0.0);
+    linCmtFv preEv[RX_LINWIN_MAXM];
+    const linCmtFv *preE = NULL;
+    if (dSlot >= 0) {
+      int nL = (ncmt == 1) ? 1 : ncmt;
+      for (int i = 0; i < nL; i++) {
+        preEv[i] = linCmtFv(w.expL[dSlot][i], w.dExpL[dSlot][j][i]);
+      }
+      preEv[nL] = oral0 ? linCmtFv(w.expKa[dSlot], w.dExpKa[dSlot][j]) :
+        linCmtFv(0.0, 0.0);
+      preE = preEv;
+    }
+    if (ablate == 1) {
+      // Counterfactual: the per-direction constants are still built, only
+      // the tail kernel itself is replaced by a bounded stand-in.
+      double e0 = (dSlot >= 0) ? w.expL[dSlot][0] : 0.5;
+      for (int c = 0; c < m; c++) {
+        ret[c] = linCmtFv(e0*yp[c].val_, e0*yp[c].d_);
+      }
+    } else if (ncmt == 1) lc.linCmtStan1Tail<linCmtFv>(k10, yp, kaV, ret, preE);
+    else if (ncmt == 2) lc.linCmtStan2Tail<linCmtFv>(s2, yp, kaV, ret, preE);
+    else lc.linCmtStan3Tail<linCmtFv>(s3, yp, kaV, ret, preE);
+    if (first) {
+      for (int c = 0; c < m; c++) {
+        lcb.fx(c, 0) = ret[c].val_;
+        lc.Asave_[c] = ret[c].val_;
+      }
+      first = false;
+    }
+    for (int c = 0; c < m; c++) lcb.Js(c, si) = ret[c].d_;
+    si++;
+  }
+  if (first) return false; // nothing requested: let the full path decide
+  return true;
 }
 
 // Alast snapshot returned by linCmtModelDouble().
@@ -932,8 +2059,8 @@ List linCmtValueCacheCheck(NumericVector dt, NumericMatrix par,
     linCmtFillTheta(theta, ncmt, oral0, par(i, 0), par(i, 1), par(i, 2),
                     par(i, 3), par(i, 4), par(i, 5), par(i, 6));
     lcC.setDt(dt[i]);
-    lcC.linAcalcAlast(yp, g, theta);
-    lcC.evalTo(theta, fx);
+    lcC.linAcalcAlastVal(theta);
+    lcC.evalValTo(theta, fx);
     lcD.setDt(dt[i]);
     lcD.linAcalcAlast(yp, g, theta);
     Eigen::Matrix<double, Eigen::Dynamic, 1> fxD = lcD(theta);
@@ -1331,8 +2458,8 @@ static LINCMT_NOINLINE double linCmtAbody(linA_t &lca, rx_solve *rx,
       }
       lc.setDt(dt);
 
-      lc.linAcalcAlast(lc.yp_, lc.g_, theta);
-      lc.evalTo(theta, fx);
+      lc.linAcalcAlastVal(theta);
+      lc.evalValTo(theta, fx);
     }
     return lc.adjustF(fx, theta, IND(ind, linCmtHV));
   } else if (which >= 0 && which < nAlast) {
@@ -1412,25 +2539,39 @@ extern "C" int linCmtZeroJac(int i) {
 
 
 
-// The lagged doses' own state for a regimen that doses lagged and unlagged compartments: their
-// amounts, the rate they see, and the Jacobian of the amounts (m rows of 7); ok = readable.
-struct linCmtLagView {
-  double a[RX_LINCMT_ORIGIN_MAX], rl[RX_LINCMT_ORIGIN_MAX], lj[RX_LINCMT_ORIGIN_MAX*7];
-  bool ok;
-};
-
-// Is the one-shared-delay read decided without the system's own arithmetic?  true with *val set
-// to NA_REAL (a call that does not describe the model, a mixed regimen without a readable
-// lagged state, no recoverable rate) or to an exact 0 (no dose reaches a lagged
-// compartment).  false: the caller computes the read.
-static inline bool linCmtBlagGate(stan::math::linCmtStan &lc, int nAmt,
-                                  rx_solving_options_ind *ind, rx_solving_options *op,
-                                  const double *rate, int ncmt, int oral0, int trans,
-                                  const linCmtLagView *lv, double *val) {
-  *val = NA_REAL;
-  if (lc.ncmt_ != ncmt || lc.oral0_ != oral0 || lc.trans_ != trans || nAmt != ncmt + oral0) {
-    return true;
+// linCmtB's which1 = -3 case: the dose-time (moving boundary) sensitivity.
+//
+// `amt` holds the amounts at the requested time from the which1=-1/which2=-1
+// call the caller is required to have made, and the linear system's own
+// right-hand side gives d/dL exactly (see linCmtStan::dAdt()).  `rate` is
+// either the live ind->InfusionRate slice (while genuinely solving) or the
+// linCmtBRateSlot() cache for that idx (a re-query, e.g. the output pass);
+// see the caller in linCmtB().  The identity holds only while every dose
+// feeding the linear system carries the same delay, which is a property of
+// this individual's REGIMEN, so op->linCmtLagMask (which compartments the
+// model lags) is compared against the compartments actually dosed: an
+// individual that doses no lagged compartment (including one that doses
+// none at all and runs off an initial condition) gets an exact 0, and one
+// mixing lagged and unlagged doses gets NA_REAL rather than the biased
+// single-delay answer (nlmixr2/rxode2#1237).  Also NA_REAL for a call that
+// does not describe the model `lc` is set up for, when `rate` could not be
+// recovered (NULL -- see linCmtBRateSlot()), for a steady-state infusion
+// (linCmtDoseScan()), or for an out of range `which2`.
+static inline double linCmtBdoseTime(stan::math::linCmtStan &lc,
+                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &amt,
+                                     rx_solving_options_ind *ind,
+                                     rx_solving_options *op,
+                                     const double *rate,
+                                     int ncmt, int oral0, int which2, int trans,
+                                     double p1, double v1,
+                                     double p2, double p3,
+                                     double p4, double p5,
+                                     double ka) {
+  if (lc.ncmt_ != ncmt || lc.oral0_ != oral0 || lc.trans_ != trans ||
+      (int)amt.size() != ncmt + oral0) {
+    return NA_REAL;
   }
+  if (which2 != -3 && (which2 < 0 || which2 >= ncmt + oral0)) return NA_REAL;
   int dosed, ssInf;
   linCmtDoseScan(ind, op, &dosed, &ssInf);
   // Does this individual's regimen actually satisfy the one-shared-delay
@@ -1445,160 +2586,34 @@ static inline bool linCmtBlagGate(stan::math::linCmtStan &lc, int nAmt,
       // No dose reaches a lagged compartment, so the amounts do not depend on
       // the delay at all: the derivative is exactly 0, whatever the rest of
       // the regimen looks like.  (The IV arm of a paired IV/oral design lands
-      // here.)  This covers an individual with no linCmt() dose at all,
+      // here, and it is exact even for the steady-state infusion refused
+      // below.)  This covers an individual with no linCmt() dose at all,
       // whose amounts are whatever the initial conditions put there -- those
       // are not delayed either, so -dA/dt would be a nonzero answer to a
       // question whose answer is 0.
-      *val = 0.0;
-      return true;
+      return 0.0;
     }
-    // Some doses are delayed and some are not, or initial amounts sit beside the delayed doses:
-    // the total amounts are not a single delay's (nlmixr2/rxode2#1237), so the reads use the
-    // lagged doses' own state `lv` alone -- the undelayed doses and the initial amounts
-    // contribute nothing -- and are NA where that state is not readable.
-    if (lv != NULL && !lv->ok) return true;
-    if ((dosed & ~OPT(op, linCmtLagMask)) != 0 && lv == NULL) return true;
+    if ((dosed & ~OPT(op, linCmtLagMask)) != 0) {
+      // Some doses are delayed and some are not, so there is no single delay
+      // to differentiate wrt.  Refuse rather than return the single-delay
+      // answer, which is biased by the undelayed doses' contribution -- see
+      // nlmixr2/rxode2#1237.
+      return NA_REAL;
+    }
   }
-  return rate == NULL;
-}
-
-// The lag reads' range of which2: which1 = -3 / -14 take -3 (the concentration) or a row;
-// -12 a theta slot; -13 row*7 + slot.
-static inline bool linCmtBlagWhich2Ok(int which1, int which2, int m, int n) {
-  if (which1 == -12) return which2 >= 0 && which2 < n;
-  if (which1 == -13) return which2 >= 0 && which2 / 7 < m && which2 % 7 < n;
-  return which2 == -3 || (which2 >= 0 && which2 < m);
-}
-
-// the dose-time read and its second-order companions
-static inline bool linCmtBisLagRead(int which1) { return which1 == -3 || (which1 <= -12 && which1 >= -14); }
-
-typedef stan::math::dualN<RX_LINCMT_DUAL_MAX> linCmtLagJet;
-
-// d(dA/dt)/d(theta) of the carried state at once: the amounts carry the Jacobian J as their
-// gradient, the micro constants and the central volume carry the identity, and dAdt() then
-// gives A_k x + A J_k in every direction k (the rate is data, not a function of theta).
-// The amounts as jets: value amt, gradient the rows of J (m x >= n, or the m x 7 `ld` layout).
-static inline void linCmtBlagAmounts(const double *amt, int m, int n,
-                                     const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> *J,
-                                     const double *ld,
-                                     Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> &x) {
-  x.resize(m);
-  for (int i = 0; i < m; ++i) {
-    x(i) = linCmtLagJet(amt[i]);
-    for (int k = 0; k < n; ++k) x(i).g_[k] = J != NULL ? (*J)(i, k) : ld[i*7 + k];
-  }
-}
-
-// theta seeded as the identity jets, with its micro constants and absorption rate.
-static inline void linCmtBlagTheta(stan::math::linCmtStan &lc,
-                                   const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans,
-                                   Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> &thJ,
-                                   Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 2> &g,
-                                   linCmtLagJet &ka) {
-  const int n = (int)th.size();
-  thJ.resize(n);
-  for (int i = 0; i < n; ++i) thJ(i) = linCmtLagJet::seed(th(i), i);
-  g = stan::math::macros2micros(thJ, lc.ncmt_, trans);
-  ka = 0.0;
-  if (lc.oral0_) ka = thJ(lc.ncmt_*2);
-}
-
-static inline void linCmtBlagJets(stan::math::linCmtStan &lc,
-                                  const Eigen::Matrix<double, Eigen::Dynamic, 1> &amt,
-                                  const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
-                                  const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                  int trans, const double *rate,
-                                  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> &dot,
-                                  linCmtLagJet &vc) {
-  const int n = (int)th.size(), m = (int)amt.size();
-  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> thJ, x;
-  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 2> g;
-  linCmtLagJet ka;
-  linCmtBlagTheta(lc, th, trans, thJ, g, ka);
-  linCmtBlagAmounts(amt.data(), m, n, &J, NULL, x);
-  dot.resize(m);
-  lc.dAdt(x, g, ka, rate, dot);
-  vc = lc.getVcT<linCmtLagJet>(thJ);
-}
-
-// which1 = -12 / -13: d/d(theta_k) of the dose-time read, d2 conc / dL dtheta_k (which2 = k) or
-// d2 A_row / dL dtheta_k (which2 = row*7 + k).
-static inline double linCmtBlagMixed(stan::math::linCmtStan &lc,
-                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &amt,
-                                     const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
-                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                     int trans, const double *rate, int which1, int which2) {
-  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> dot;
-  linCmtLagJet vc;
-  linCmtBlagJets(lc, amt, J, th, trans, rate, dot, vc);
-  if (which1 == -13) return -dot(which2 / 7).g_[which2 % 7];
-  linCmtLagJet cp = -dot(lc.oral0_) / vc;
-  return cp.g_[which2];
-}
-
-// which1 = -14: d2/dL2 = d/dt of the -3 read's -dA/dt, so (A dA/dt) with no input
-// (which2 = -3 the concentration, else an amount row).
-static inline double linCmtBlagSecond(stan::math::linCmtStan &lc,
-                                      const Eigen::Matrix<double, Eigen::Dynamic, 1> &amt,
-                                      const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                      int trans, const double *rate, double ka, int which2) {
-  Eigen::Matrix<double, Eigen::Dynamic, 2> gm = stan::math::macros2micros(th, lc.ncmt_, trans);
-  Eigen::Matrix<double, Eigen::Dynamic, 1> dot(amt.size()), dot2(amt.size());
-  const double none[2] = {0.0, 0.0};
-  lc.dAdt(amt, gm, ka, rate, dot);
-  lc.dAdt(dot, gm, ka, none, dot2);
-  return which2 == -3 ? dot2(lc.oral0_) / lc.getVc(th) : dot2(which2);
-}
-
-// The lag reads (which1 = -3, -12, -13, -14), all for ONE delay shared by every dose.  `amt` and
-// `J` are the amounts and their Jacobian at the requested time from the which1=-1/which2=-1 call
-// the caller is required to have made, and the linear system's own right-hand side gives the
-// delay's derivatives exactly (see linCmtStan::dAdt()): A(t; L) = A(t - L), so
-//   -3   d conc / dL        = -(dA/dt)_c / Vc          (which2 = -3; a row: -(dA/dt)_row)
-//   -12  d2 conc / dL dth_k = d/dth_k of the -3 read   (which2 = k)
-//   -13  d2 A_row / dL dth_k                            (which2 = row*7 + k)
-//   -14  d2 conc / dL2      = (A dA/dt)_c / Vc          (which2 = -3; a row: (A dA/dt)_row)
-// The theta direction k is the kernel's slot (p1, v1, p2, p3, p4, p5, ka); a column the caller did
-// not ask the Jacobian for (numDiff) is NA (linCmtBlagSlotDiffed()).
-// `rate` is either the live ind->InfusionRate slice (while genuinely solving) or the
-// linCmtBRateSlot() cache for that idx (a re-query, e.g. the output pass); see the caller in
-// linCmtB().  NA_REAL where linCmtBlagGate() says so, or for an out of range `which2`.
-static inline double linCmtBdoseTime(stan::math::linCmtStan &lc,
-                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &amt,
-                                     const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
-                                     rx_solving_options_ind *ind,
-                                     rx_solving_options *op,
-                                     const double *rate,
-                                     int ncmt, int oral0, int which1, int which2, int trans,
-                                     double p1, double v1,
-                                     double p2, double p3,
-                                     double p4, double p5,
-                                     double ka, const linCmtLagView *lv) {
-  double val;
-  if (lc.ncmt_ == ncmt && lc.oral0_ == oral0 &&
-      !linCmtBlagWhich2Ok(which1, which2, ncmt + oral0, 2*ncmt + oral0)) {
+  if (rate == NULL) return NA_REAL;
+  if (ssInf) return NA_REAL;
+  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
+  if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) {
     return NA_REAL;
   }
-  if (linCmtBlagGate(lc, (int)amt.size(), ind, op, rate, ncmt, oral0, trans, lv, &val)) return val;
-  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
-  if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
-  const int m = ncmt + oral0;
-  Eigen::Matrix<double, Eigen::Dynamic, 1> amtL = amt;
-  Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> JL = J;
-  if (lv != NULL) {
-    amtL = Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, 1> >(lv->a, m);
-    JL = Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> >(lv->lj, m, 7);
-    rate = lv->rl;
-  }
-  if (which1 == -12 || which1 == -13) {
-    return linCmtBlagMixed(lc, amtL, JL, th, trans, rate, which1, which2);
-  }
-  if (which1 == -14) return linCmtBlagSecond(lc, amtL, th, trans, rate, ka, which2);
-  Eigen::Matrix<double, Eigen::Dynamic, 2> gm = stan::math::macros2micros(th, ncmt, trans);
+  Eigen::Matrix<double, Eigen::Dynamic, 2> gm =
+    stan::math::macros2micros(th, ncmt, trans);
   Eigen::Matrix<double, Eigen::Dynamic, 1> dot(ncmt + oral0);
-  lc.dAdt(amtL, gm, ka, rate, dot);
-  return which2 == -3 ? -dot(oral0, 0) / lc.getVc(th) : -dot(which2, 0);
+  lc.dAdt(amt, gm, ka, rate, dot);
+  if (which2 == -3) return -dot(oral0, 0) / lc.getVc(th);
+  if (which2 >= 0 && which2 < ncmt + oral0) return -dot(which2, 0);
+  return NA_REAL;
 }
 
 // The initial amount of linCmt block compartment j: the subject's evaluated
@@ -1642,14 +2657,10 @@ static inline double linCmtOriginIniAmt(rx_solving_options_ind *ind,
 // linCmtOriginSeeded stays 0 there: it also means "the propagator is not set
 // yet", which the first real advance needs.
 static inline void linCmtOriginCacheRow(rx_solving_options_ind *ind, int idx, int m,
-                                       const double *O, const double *P, int seeded,
-                                       const double *lj, int lagMixed, const linCmtVary &vary) {
+                                       const double *O, const double *P, int seeded) {
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
   double *slot = linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(m), 1);
   if (slot == NULL) return;
-  std::copy(lj, lj + m*7, slot + RX_LINCMT_ORIGIN_SLOTJ(m));
-  slot[RX_LINCMT_ORIGIN_SLOTF(m)] = (double)lagMixed;
-  memcpy(slot + RX_LINCMT_ORIGIN_SLOTV(m), &vary, sizeof(vary));
   std::copy(O, O + m*RX_LINCMT_ORIGIN_MAX, slot);
   slot[m*RX_LINCMT_ORIGIN_MAX] = (seeded == 2) ? 2.0 : 1.0;
   std::copy(P, P + m*RX_LINCMT_ORIGIN_MAX, slot + RX_LINCMT_ORIGIN_SLOTP(m));
@@ -1685,29 +2696,29 @@ static inline void linCmtOriginCacheRow(rx_solving_options_ind *ind, int idx, in
 // perturbed one of them, and wherever rx->ndiff masks a parameter out of the
 // sensitivity set.  Advancing the rows with anything else would let the
 // mismatch reappear as a phantom dose on the next interval.
-// Roll the entry state forward when a new advance starts (linCmtBseqNote()).
-// Every later call of the same advance recomputes from that same entry, so the
-// many re-entries a mixed linCmt()+ODE model makes within one interval (dydt
-// fires at every internal solver step) cannot accumulate; the last call wins,
-// which is where copyLinCmt() takes the amounts from too.
+// Roll the row-entry state forward the first time a NEW row is advanced.
+// Every later call for the same row recomputes from that same entry, so the
+// many re-entries a mixed linCmt()+ODE model makes within one row (dydt fires
+// at every internal solver step) cannot accumulate; the last call wins, which
+// is where copyLinCmt() takes the amounts from too.
 //
 // Recomputing (rather than stepping) is what the surrounding machinery already
-// does: ind->tprior is set once per interval by preSolve(), never per
+// does: ind->tprior is set once per event interval by preSolve(), never per
 // internal step, so linCmtBsolveRow()'s dt = _t - ind->tprior spans the whole
 // interval on every call and `aPrev` stays the interval's starting amounts
 // until copyLinCmt() writes at the end of it.  Advancing incrementally instead
-// read ~16% off on a mixed linCmt()+ODE model.
+// read ~16% off on a mixed linCmt()+ODE model.  A steady-state record runs its
+// SS solve and the normal advance that follows it at the SAME idx, so
+// ind->linSS is part of the row's identity.
 static inline void linCmtOriginRollForward(rx_solving_options_ind *ind, linCmtBind &b,
-                                           int rec) {
-  if (!b.seqFresh) return;
+                                           int idx) {
+  if (IND(ind, linCmtOriginIdx) == idx && IND(ind, linCmtOriginSS) == IND(ind, linSS)) return;
   if (IND(ind, linCmtOriginIdx) >= 0) {
     memcpy(IND(ind, linCmtOrigin), IND(ind, linCmtOriginOut), sizeof(IND(ind, linCmtOrigin)));
     IND(ind, linCmtOriginSeeded) = IND(ind, linCmtOriginOutSeeded);
     memcpy(b.originP, b.originPOut, sizeof(b.originP));
-    memcpy(b.lagJ, b.lagJOut, sizeof(b.lagJ));
-    b.vary = b.varyOut;
   }
-  IND(ind, linCmtOriginIdx) = rec;
+  IND(ind, linCmtOriginIdx) = idx;
   IND(ind, linCmtOriginSS) = IND(ind, linSS);
 }
 
@@ -1716,68 +2727,16 @@ static inline void linCmtOriginRollForward(rx_solving_options_ind *ind, linCmtBi
 // compartment, and nothing is left of the initial amounts.  Returns the
 // seeded state to record (2 = the compartment could not be identified, so
 // nothing may be attributed).
-// Is an infusion running (`rate` is the rate in force) into a compartment that is lagged
-// (lagged = true) or unlagged (false)?
-static inline bool linCmtLagRateRunning(const double *rate, int lagMask, int m, int oral0,
-                                        bool lagged) {
-  for (int q = 0; q < m; ++q) {
-    const int ri = linCmtOriginRateIdx(q, oral0);
-    if (ri >= 0 && rate != NULL && ((lagMask & (1 << q)) != 0) == lagged && rate[ri] != 0.0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// The steady state's Jacobian (m rows of 7) from the kernel on theta as jets, with the steady
-// state the row's kernel is set up for; NA in row 0 when its value is not `fx` (the row's).
-static inline void linCmtOriginSsJac(stan::math::linCmtStan &lc,
-                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                     int trans, const Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
-                                     int m, double *lj) {
-  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> thJ, ret(m);
-  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 2> g;
-  linCmtLagJet ka;
-  linCmtBlagTheta(lc, th, trans, thJ, g, ka);
-  lck::Disp<linCmtLagJet> dp;
-  lc.linCmtDisp<linCmtLagJet>(g, ka, dp);
-  lc.linCmtSteady<linCmtLagJet>(dp, ret);
-  const int n = (int)th.size();
-  bool same = true;
-  for (int j = 0; j < m; ++j) {
-    const double v = ret(j).val();
-    same = same && std::fabs(v - fx(j, 0)) <= 1e-8*(1.0 + std::fabs(fx(j, 0)));
-    for (int k = 0; k < 7; ++k) lj[j*7 + k] = k < n ? ret(j).g_[k] : 0.0;
-  }
-  if (!same) lj[0] = NA_REAL;
-}
-
-static inline int linCmtOriginSeedSs(stan::math::linCmtStan &lc,
-                                     rx_solving_options_ind *ind,
+static inline int linCmtOriginSeedSs(rx_solving_options_ind *ind,
                                      rx_solving_options *op, double *O, double *P,
                                      const Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
-                                     int m, int oral0, double *lj, const double *rate,
-                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                     int trans) {
+                                     int m) {
   int cmt = (IND(ind, linSS) == linCmtSsBolus) ? IND(ind, linSSbolusCmt) : IND(ind, cmt);
   int q0 = cmt - OPT(op, linOffset);
   memset(O, 0, sizeof(IND(ind, linCmtOriginOut)));
   std::fill(P, P + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, 0.0);
   if (q0 < 0 || q0 >= m || (int)fx.size() != m) return 2;
   for (int j = 0; j < m; ++j) O[q0*RX_LINCMT_ORIGIN_MAX + j] = fx(j, 0);
-  if (lj != NULL) {
-    // the steady state's Jacobian is the whole state's: it belongs to the lagged doses or not
-    // (from the kernel on jets: the row's J is not computed on every row, nor in every direction)
-    const bool lagged = (OPT(op, linCmtLagMask) & (1 << q0)) != 0;
-    std::fill(lj, lj + m*7, 0.0);
-    if (lagged) linCmtOriginSsJac(lc, th, trans, fx, m, lj);
-    // An infusion running through the reset restarts with it: an unlagged one after a lagged
-    // reset then adds what moves with the lag, a lagged one after an unlagged reset what does
-    // not (the reset time is fixed), and the lagged rows hold neither: the reads are NA from here.
-    if (linCmtLagRateRunning(rate, OPT(op, linCmtLagMask), m, oral0, !lagged)) {
-      lj[0] = NA_REAL;
-    }
-  }
   return 1;
 }
 
@@ -1796,95 +2755,6 @@ static inline void linCmtOriginCarryRow(stan::math::linCmtStan &lc,
   for (int j = 0; j < m; ++j) row[j] = outv(j, 0);
 }
 
-// Does this individual dose a lagged linCmt() compartment alongside an unlagged dose or a
-// nonzero initial amount (neither moves with the lag, so the lag reads need the lagged doses'
-// own amounts and Jacobian)?
-static inline int linCmtLagMixed(rx_solving_options_ind *ind, rx_solving_options *op, int m) {
-  int dosed, ssInf;
-  linCmtDoseScan(ind, op, &dosed, &ssInf);
-  const int lm = OPT(op, linCmtLagMask);
-  if (lm == 0 || (dosed & lm) == 0) return 0;
-  if ((dosed & ~lm) != 0) return 1;
-  for (int j = 0; j < m; ++j) {
-    if (linCmtOriginIni0(ind, op, j) != 0.0) return 1;
-  }
-  return 0;
-}
-
-// The rate vector seen by the lagged compartments alone (those of `lagMask`).
-static inline void linCmtLagRate(const double *rate, int lagMask, int m, int oral0,
-                                 double *rl) {
-  for (int k = 0; k < 1 + oral0; ++k) rl[k] = 0.0;
-  for (int q = 0; q < m; ++q) {
-    const int ri = linCmtOriginRateIdx(q, oral0);
-    if (ri >= 0 && rate != NULL && (lagMask & (1 << q))) rl[ri] = rate[ri];
-  }
-}
-
-// The lagged doses' amounts: the sum of the decomposition rows of the lagged compartments.
-static inline void linCmtLagAmounts(const double *O, int lagMask, int m, double *a) {
-  for (int j = 0; j < m; ++j) {
-    a[j] = 0.0;
-    for (int q = 0; q < m; ++q) if (lagMask & (1 << q)) a[j] += O[q*RX_LINCMT_ORIGIN_MAX + j];
-  }
-}
-
-// Carry the Jacobian `lj` (m rows of 7) of the lagged doses' amounts over the interval: the
-// amounts as jets seeded from it go through the kernel on theta as jets, seeing only the
-// lagged compartments' rates (a dose adds a constant, so the Jacobian is untouched by it).
-static inline void linCmtOriginLagStep(stan::math::linCmtStan &lc, const double *O,
-                                       int lagMask, const double *rate,
-                                       const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                       int trans, int m, double *lj) {
-  double a[RX_LINCMT_ORIGIN_MAX], rl[RX_LINCMT_ORIGIN_MAX];
-  linCmtLagAmounts(O, lagMask, m, a);
-  linCmtLagRate(rate, lagMask, m, lc.oral0_, rl);
-  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 1> thJ, x, ret;
-  Eigen::Matrix<linCmtLagJet, Eigen::Dynamic, 2> g;
-  linCmtLagJet ka;
-  linCmtBlagTheta(lc, th, trans, thJ, g, ka);
-  linCmtBlagAmounts(a, m, (int)th.size(), NULL, lj, x);
-  lc.advanceWithRate<linCmtLagJet>(x, g, ka, rl, ret);
-  for (int j = 0; j < m; ++j) {
-    for (int k = 0; k < 7; ++k) lj[j*7 + k] = k < (int)th.size() ? ret(j).g_[k] : 0.0;
-  }
-}
-
-// Move `v` to the parameters `th`, from the rows O as they were when the
-// parameters changed (NULL: the change moves with the dose, no difference).  A
-// relative difference below 1e-9 is the rounding of the scaled finite-difference
-// parameters, not a change.
-static inline void linCmtVaryTo(stan::math::linCmtStan &lc, linCmtVary &v,
-                                const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans,
-                                const double *O, int m) {
-  const int n = (int)th.size();
-  bool same = true;
-  for (int k = 0; k < n; ++k) {
-    same = same && std::fabs(th(k, 0) - v.th[k]) <= 1e-9*std::fabs(th(k, 0));
-  }
-  if (v.have != 0.0 && same) return;
-  if (v.have != 0.0 && O != NULL) {
-    Eigen::Matrix<double, Eigen::Dynamic, 1> th0(n), a(m), d0(m), d1(m);
-    for (int k = 0; k < n; ++k) th0(k, 0) = v.th[k];
-    const Eigen::Matrix<double, Eigen::Dynamic, 2> g0 =
-      stan::math::macros2micros(th0, lc.ncmt_, trans), g1 =
-      stan::math::macros2micros(th, lc.ncmt_, trans);
-    const double none[RX_LINCMT_ORIGIN_MAX] = {0};
-    int rows = (int)v.rows;
-    for (int q = 0; q < m; ++q) {
-      for (int j = 0; j < m; ++j) a(j, 0) = O[q*RX_LINCMT_ORIGIN_MAX + j];
-      if (a.isZero(0.0)) continue;
-      lc.dAdt(a, g0, lc.oral0_ ? th0(n - 1, 0) : 0.0, none, d0);
-      lc.dAdt(a, g1, lc.oral0_ ? th(n - 1, 0) : 0.0, none, d1);
-      for (int j = 0; j < m; ++j) v.e[q*RX_LINCMT_ORIGIN_MAX + j] += d1(j, 0) - d0(j, 0);
-      rows |= 1 << q;
-    }
-    v.rows = (double)rows;
-  }
-  for (int k = 0; k < n; ++k) v.th[k] = th(k, 0);
-  v.have = 1.0;
-}
-
 // Attribute whatever entered the compartments since the last advance, then
 // carry every row over this interval seeing only its own rate, and the
 // rows of the initial-amount propagator `P` seeing none.  The first advance
@@ -1896,37 +2766,21 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
                                    rx_solving_options *op, double *O, double *P,
                                    const double *aPrev, const double *rate,
                                    const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                   int ncmt, int oral0, int trans, int m, int sIn,
-                                   double *lj, linCmtVary &vary) {
+                                   int ncmt, int oral0, int trans, int m, int sIn) {
   const int st = RX_LINCMT_ORIGIN_MAX;
-  if (sIn == 0) {
-    linCmtOriginPident(P);
-    // the first advance of a solve: no lagged dose has entered yet, so the carried Jacobian
-    // starts at zero (a kept linCmtBind still holds the previous solve's final one)
-    if (lj != NULL) std::fill(lj, lj + m*7, 0.0);
-    vary = linCmtVary();
-  }
-  // before the doses are booked: one at the change is delayed under the new parameters.  The
-  // passes of a steady state meet at an infusion's start or stop, which moves with the lag.
-  if ((int)th.size() == 2*ncmt + oral0) {
-    linCmtVaryTo(lc, vary, th, trans, IND(ind, doSS) ? NULL : O, m);
-  }
+  if (sIn == 0) linCmtOriginPident(P);
   for (int j = 0; j < m; ++j) {
     double sum = linCmtOriginIniAmt(ind, op, P, m, j);
     for (int q = 0; q < m; ++q) sum += O[q*st + j];
     O[j*st + j] += aPrev[j] - sum;
   }
   if ((int)th.size() != 2*ncmt + oral0) return 2;
-  if (lj != NULL) linCmtOriginLagStep(lc, O, OPT(op, linCmtLagMask), rate, th, trans, m, lj);
   double ka = oral0 ? th(2*ncmt, 0) : 0.0;
   Eigen::Matrix<double, Eigen::Dynamic, 2> g =
     stan::math::macros2micros(th, ncmt, trans);
   for (int q = 0; q < m; ++q) {
     linCmtOriginCarryRow(lc, g, ka, O + q*st, linCmtOriginRateIdx(q, oral0), rate,
                          oral0, m);
-    if ((int)vary.rows & (1 << q)) {
-      linCmtOriginCarryRow(lc, g, ka, vary.e + q*st, -1, rate, oral0, m);
-    }
   }
   for (int k = 0; k < m; ++k) {
     linCmtOriginCarryRow(lc, g, ka, P + k*st, -1, rate, oral0, m);
@@ -1941,37 +2795,28 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
                                        const Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
                                        const double *rate,
                                        const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                       int ncmt, int oral0, int trans) {
+                                       int ncmt, int oral0, int trans, int idx) {
   const int m = ncmt + oral0;
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
   linCmtBind &b = linCmtBindGet(ind);
-  const int idx = b.seqRec;  // the record, which a steady-state pass's ind->idx need not be
   linCmtOriginRollForward(ind, b, idx);
-  // decided again at the first advance of each solve: the initial amounts can change with theta
-  if (b.lagMixed < 0 || IND(ind, linCmtOriginSeeded) == 0) b.lagMixed = linCmtLagMixed(ind, op, m);
-  double *lj = b.lagMixed == 1 ? b.lagJOut : NULL;
-  memcpy(b.lagJOut, b.lagJ, sizeof(b.lagJOut));
   double *O = IND(ind, linCmtOriginOut);
   memcpy(O, IND(ind, linCmtOrigin), sizeof(IND(ind, linCmtOriginOut)));
   double *P = b.originPOut;
   memcpy(P, b.originP, sizeof(b.originPOut));
   b.originPSet = 1;
-  b.varyOut = b.vary;
   int sIn = IND(ind, linCmtOriginSeeded), sOut;
   if (IND(ind, linSS) != 0) {
-    sOut = linCmtOriginSeedSs(lc, ind, op, O, P, fx, m, oral0, lj, rate, th, trans);
-    b.varyOut = linCmtVary();
-    if ((int)th.size() == 2*ncmt + oral0) linCmtVaryTo(lc, b.varyOut, th, trans, O, m);
+    sOut = linCmtOriginSeedSs(ind, op, O, P, fx, m);
   } else if (sIn == 2) {
     // Poisoned by an earlier record whose origin could not be identified;
     // there is nothing to attribute the amounts to any more.
     sOut = 2;
   } else {
-    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn, lj,
-                            b.varyOut);
+    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn);
   }
   IND(ind, linCmtOriginOutSeeded) = sOut;
-  linCmtOriginCacheRow(ind, idx, m, O, P, sOut, b.lagJOut, b.lagMixed, b.varyOut);
+  linCmtOriginCacheRow(ind, idx, m, O, P, sOut);
 }
 
 // linCmtB's which1 = -9 / -10 cases: the PER-COMPARTMENT dose-time and
@@ -2010,7 +2855,8 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
 // the decomposition cannot follow (a REPLACE/MULTIPLY into the linCmt() block,
 // or an ss = 2 steady state, which ADDS to whatever was already there -- see
 // linCmtDoseScan()), or -- for which1 = -9 -- a rate that could not be
-// recovered.
+// recovered or a steady-state infusion into q itself (its rate is not carried
+// past the SS solve; see linCmtDoseScan()).
 #define RX_LINCMT_ORIGIN_W2   8
 #define RX_LINCMT_ORIGIN_CONC 7
 // Is this a call the decomposition can answer, and which (origin, output) does
@@ -2038,11 +2884,14 @@ static inline bool linCmtOriginDecode(stan::math::linCmtStan &lc, const double *
 // Can this individual's regimen be split into origins at all?  A REPLACE or
 // MULTIPLY into the linCmt() block, or an ss = 2 steady state, changes a
 // compartment holding several origins' mass in a way the amounts alone cannot
-// divide among them -- see linCmtDoseScan().
+// divide among them -- see linCmtDoseScan().  `ssInfQ` additionally reports a
+// steady-state infusion reaching origin `q`, whose rate is not carried past
+// the SS solve.
 static inline bool linCmtOriginFollows(rx_solving_options_ind *ind,
-                                       rx_solving_options *op) {
-  int dosed, ssInf, unsplit;
-  linCmtDoseScan(ind, op, &dosed, &ssInf, &unsplit);
+                                       rx_solving_options *op, int q, int *ssInfQ) {
+  int dosed, ssInf, ssInfMask, unsplit;
+  linCmtDoseScan(ind, op, &dosed, &ssInf, &ssInfMask, &unsplit);
+  if (ssInfQ != NULL) *ssInfQ = (ssInfMask & (1 << q)) != 0;
   return unsplit == 0;
 }
 
@@ -2093,11 +2942,12 @@ static inline double linCmtBorigin(stan::math::linCmtStan &lc,
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) {
     return NA_REAL;
   }
-  if (!linCmtOriginFollows(ind, op)) return NA_REAL;
+  int ssInfQ = 0;
+  if (!linCmtOriginFollows(ind, op, q, &ssInfQ)) return NA_REAL;
   if (which1 == -10) {
     return linCmtOriginAmount(lc, origin, th, oral0, q, out);
   }
-  if (rate == NULL) return NA_REAL;
+  if (rate == NULL || ssInfQ) return NA_REAL;
   return linCmtOriginDoseTime(lc, origin, th, rate, ncmt, oral0, trans, q, out, ka);
 }
 
@@ -2126,7 +2976,7 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) {
     return NA_REAL;
   }
-  if (!linCmtOriginFollows(ind, op)) return NA_REAL;
+  if (!linCmtOriginFollows(ind, op, j, NULL)) return NA_REAL;
   return linCmtOriginAmount(lc, P, th, oral0, j, out);
 }
 
@@ -2294,7 +3144,9 @@ static inline void linCmtBtransitionColumn(stan::math::linCmtStan &lc,
     Eigen::Matrix<linCmtFv, Eigen::Dynamic, 1>::Zero(m);
   yp0(col, 0) = linCmtFv(0.0, 1.0);
   Eigen::Matrix<linCmtFv, Eigen::Dynamic, 1> ret(m);
-  lc.linCmtStep<linCmtFv>(gF, yp0, kaV, ret);
+  if (ncmt == 1) lc.linCmtStan1<linCmtFv>(gF, yp0, kaV, ret);
+  else if (ncmt == 2) lc.linCmtStan2<linCmtFv>(gF, yp0, kaV, ret);
+  else lc.linCmtStan3<linCmtFv>(gF, yp0, kaV, ret);
   for (int r = 0; r < m; r++) out[r] = ret(r, 0).d_;
 }
 
@@ -2811,34 +3663,23 @@ static inline bool linCmtBread(linB_t &lcb, int which1, int which2, double *out)
     return true;
   }
   if (which1 == -2 && which2 >= 0) {
-    if (lcb.jgStale) {
-      Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> >
-        th(getLinCmtDoubleAddr(lcb, linCmtBaddrTheta), lcb.lc.getNpars());
-      lcb.lc.getJacCp(lcb.J, lcb.fx, th, lcb.Jg);
-      lcb.jgStale = false;
-    }
     *out = lcb.Jg(which2);
     return true;
   }
   return false;
 }
 
-// Did a reset (EVID 3) start the linear system over at record i?
-static inline bool linCmtResetAt(rx_solving_options_ind *ind, int i) {
-  return getEvid(ind, IND(ind, ix)[i]) == 3;
-}
-
-// The latest record up to `i` with a cached decomposition, or -1; a reset
-// record ends the search (*reset): nothing before it is left in the amounts.
-static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int w, int flag,
-                                     bool *reset) {
-  *reset = false;
-  for (; i >= 0; --i) {
+// The first record from `i` stepping by `step` (-1 or 1, stopping before
+// `end`) with a cached decomposition, or -1.  Past the cache's end (a NULL
+// slot) nothing later is cached; earlier records may be.
+static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int step,
+                                     int end, int w, int flag) {
+  for (; i != end; i += step) {
     const double *s = linCmtOriginSlot(ind, i, w, 0);
-    if (s != NULL && s[flag] != 0.0) return i;
-    if (linCmtResetAt(ind, i)) {
-      *reset = true;
-      return -1;
+    if (s == NULL) {
+      if (step > 0) return -1;
+    } else if (s[flag] != 0.0) {
+      return i;
     }
   }
   return -1;
@@ -2854,35 +3695,33 @@ static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int w, 
 // the attribution the next advance would make (linCmtOriginStep()): the
 // difference between the amounts here and the rows' sum, initial-condition
 // row included, which a bolus only puts in its own compartment.  Before the
-// first advance (a record at the first record's time or at a reset's, no
-// cached slot yet) the initial-condition row is the initial amounts.  A model tracking no origin, or a later record with no
+// first advance (a record at the first record's time, no cached slot yet) the
+// initial-condition row is the initial amounts.  A model tracking no origin, or a later record with no
 // cached decomposition to build on, stays NA.  Writes the decomposition to O
 // and the initial-amount propagator to P (each RX_LINCMT_ORIGIN_MAX squared;
-// no advance since the cached record leaves the propagator as it was);
-// *base is the cached record's slot (NULL: none); returns the seeded state (0
-// or 2: NA).
+// no advance since the cached record leaves the propagator as it was) and
+// *rateIdx the record whose cached rate
+// applies here: the next advanced one, whose rate is the one in force after
+// this time's events (-1: none); returns the seeded state (0 or 2: NA).
 static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_options *op,
                                        int idx, int m, double *O, double *P,
-                                       double *LJ, int *lagMixed, const double **base) {
+                                       int *rateIdx) {
   const int st = RX_LINCMT_ORIGIN_MAX;
   const int w = RX_LINCMT_ORIGIN_SLOTW(m);
-  *lagMixed = -1;
-  *base = NULL;
+  *rateIdx = -1;
   if (OPT(op, linCmtOriginMask) == 0) return 0;
-  bool reset;
-  const int from = linCmtOriginCached(ind, idx, w, m*st, &reset);
+  const int from = linCmtOriginCached(ind, idx, -1, -1, w, m*st);
   const double *slot = linCmtOriginSlot(ind, from, w, 0);
-  *base = slot;
-  const bool first = reset || getTime(IND(ind, ix)[idx], ind) == getTime(IND(ind, ix)[0], ind);
+  const bool first = getTime(IND(ind, ix)[idx], ind) == getTime(IND(ind, ix)[0], ind);
   if (slot == NULL && !first) return 0;
   if (slot != NULL && slot[m*st] == 2.0) return 2;
+  const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : INT_MAX;
+  *rateIdx = linCmtOriginCached(ind, idx + 1, 1, n, w, m*st);
+  if (*rateIdx < 0) *rateIdx = from;
   std::fill(O, O + st*st, 0.0);
-  std::fill(LJ, LJ + st*7, 0.0);
   linCmtOriginPident(P);
   if (slot != NULL) {
     std::copy(slot, slot + m*st, O);
-    std::copy(slot + RX_LINCMT_ORIGIN_SLOTJ(m), slot + RX_LINCMT_ORIGIN_SLOTJ(m) + m*7, LJ);
-    *lagMixed = (int)slot[RX_LINCMT_ORIGIN_SLOTF(m)];
     std::fill(P, P + st*st, 0.0);
     std::copy(slot + RX_LINCMT_ORIGIN_SLOTP(m), slot + RX_LINCMT_ORIGIN_SLOTP(m) + m*st, P);
   }
@@ -2893,104 +3732,6 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
     O[j*st + j] += A[j] - sum;
   }
   return 1;
-}
-
-// The infusion rates the lag reads take at a re-queried record: those in force
-// after its own events, which the solve left in rateAfter.  They are not the
-// rates of the interval that ends at the record (linCmtBRateSlot(), the
-// carry's) at an infusion's start or stop.  Only the subject's first record can
-// lack an entry (its calc_lhs pass looks like a re-query): the rates are 0
-// there until it doses, else the next record's.
-static inline const double *linCmtBrateAfter(linCmtBind &b, rx_solving_options_ind *ind,
-                                             rx_solving_options *op, int idx) {
-  static const double none[RX_LINCMT_ORIGIN_MAX] = {0};
-  const int w = OPT(op, numLin), n = (int)b.rateAfterHave.size();
-  if (idx < n && b.rateAfterHave[idx]) return &b.rateAfter[(size_t)idx*w];
-  if (idx == 0 && getEvid(ind, IND(ind, ix)[0]) < 100) return none;
-  for (int i = idx + 1; i < n; ++i) {
-    if (b.rateAfterHave[i]) return &b.rateAfter[(size_t)i*w];
-  }
-  return linCmtBRateSlot(ind, idx, w, 0);
-}
-
-// The rate for a lag read: the live one while solving, else the record's.
-static inline const double *linCmtBlagRate(rx_solving_options_ind *ind, rx_solving_options *op,
-                                           int idx) {
-  if (IND(ind, doSS) || IND(ind, solvedIdx) < idx) return getLinRate;
-  if (OPT(op, linCmtOriginMask) == 0) return linCmtBRateSlot(ind, idx, OPT(op, numLin), 0);
-  return linCmtBrateAfter(linCmtBindGet(ind), ind, op, idx);
-}
-
-// What the decomposition holds for this row: the rows O, the initial-amount propagator P, the
-// lagged doses' Jacobian LJ, the rate in force and the seeded state.  A re-queried row reads
-// the per-idx caches; the buffers back the pointers of a row the solve never advanced.
-struct linCmtOriginView {
-  const double *O, *P, *LJ, *rate;
-  int seeded, lagMixed;  // lagMixed: the row's decision (-1 not known)
-  const double *base;    // the rows after the last advance, before the doses since (NULL: none)
-  linCmtVary vary;       // as of that advance
-  double uO[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
-  double uP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
-  double uJ[RX_LINCMT_ORIGIN_MAX*7];
-};
-
-// A re-queried row: the per-idx caches, or the record built from the last advanced one.
-static inline void linCmtOriginViewCached(rx_solving_options_ind *ind, rx_solving_options *op,
-                                          int idx, int m, linCmtOriginView &v) {
-  v.O = linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(m), 0);
-  v.seeded = (v.O == NULL) ? 0 : (int)v.O[m*RX_LINCMT_ORIGIN_MAX];
-  v.P = v.O == NULL ? NULL : v.O + RX_LINCMT_ORIGIN_SLOTP(m);
-  v.LJ = v.O == NULL ? NULL : v.O + RX_LINCMT_ORIGIN_SLOTJ(m);
-  v.lagMixed = v.O == NULL ? -1 : (int)v.O[RX_LINCMT_ORIGIN_SLOTF(m)];
-  v.base = v.O;
-  if (v.seeded != 0 || m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
-  v.seeded = linCmtOriginUnsolved(ind, op, idx, m, v.uO, v.uP, v.uJ, &v.lagMixed, &v.base);
-  v.O = v.uO;
-  v.P = v.uP;
-  v.LJ = v.uJ;
-}
-
-static inline void linCmtOriginViewFill(rx_solving_options_ind *ind, rx_solving_options *op,
-                                        int idx, int ncmt, int oral0, linCmtOriginView &v) {
-  const bool reQuery = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
-  v.rate = linCmtBlagRate(ind, op, idx);
-  if (reQuery) {
-    const int m = ncmt + oral0;
-    linCmtOriginViewCached(ind, op, idx, m, v);
-    if (v.base != NULL) memcpy((void*)&v.vary, v.base + RX_LINCMT_ORIGIN_SLOTV(m), sizeof(v.vary));
-    return;
-  }
-  v.O = IND(ind, linCmtOriginOut);
-  v.seeded = IND(ind, linCmtOriginOutSeeded);
-  v.P = linCmtBindGet(ind).originPOut;
-  v.LJ = linCmtBindGet(ind).lagJOut;
-  v.base = v.O;
-  v.vary = linCmtBindGet(ind).varyOut;
-  // nothing advanced yet in this solve: the kept bind's decision may be the previous solve's
-  v.lagMixed = IND(ind, linCmtOriginSeeded) == 0 ? -1 : linCmtBindGet(ind).lagMixed;
-}
-
-// What the dose-time reads add to -dA/dt for the rows in `mask` after a
-// parameter change: linCmtVary::e as of this record's own parameters, as the
-// concentration (out < 0) or an amount.  NA for a second-order read (they
-// differentiate -dA/dt itself) once one of the rows held an amount at a change.
-static inline double linCmtVaryRead(stan::math::linCmtStan &lc, linCmtOriginView &v,
-                                    int m, int mask, int out, int trans, bool second,
-                                    double p1, double v1, double p2, double p3,
-                                    double p4, double p5, double ka) {
-  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
-  if (v.base == NULL || v.seeded != 1 || v.vary.have == 0.0 ||
-      !linCmtFillTheta(th, lc.ncmt_, lc.oral0_, p1, v1, p2, p3, p4, p5, ka)) {
-    return 0.0;
-  }
-  linCmtVaryTo(lc, v.vary, th, trans, v.base, m);
-  if (((int)v.vary.rows & mask) == 0) return 0.0;
-  if (second) return NA_REAL;
-  double sum = 0.0;
-  for (int q = 0; q < m; ++q) {
-    if (mask & (1 << q)) sum += v.vary.e[q*RX_LINCMT_ORIGIN_MAX + (out < 0 ? lc.oral0_ : out)];
-  }
-  return out < 0 ? sum/lc.getVc(th) : sum;
 }
 
 // which1 = -9/-10 dispatch: find this row's decomposition and rate, then read
@@ -3006,51 +3747,35 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
                                         int trans,
                                         double p1, double v1, double p2, double p3,
                                         double p4, double p5, double ka) {
-  linCmtOriginView v;
-  linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
+  int reQuery = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
+  int mOrig = ncmt + oral0;
+  const double *rate = reQuery ? linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
+  const double *origin = reQuery ?
+    linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(mOrig), 0) :
+    IND(ind, linCmtOriginOut);
+  int seeded = IND(ind, linCmtOriginOutSeeded);
+  if (reQuery) {
+    seeded = (origin == NULL) ? 0 : (int)origin[mOrig*RX_LINCMT_ORIGIN_MAX];
+  }
+  // the initial-amount propagator (which1 = -11), as the decomposition
+  const double *P = reQuery ?
+    (origin == NULL ? NULL : origin + RX_LINCMT_ORIGIN_SLOTP(mOrig)) :
+    linCmtBindGet(ind).originPOut;
+  double unsolved[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
+  double unsolvedP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
+  if (reQuery && seeded == 0 && mOrig > 0 && mOrig <= RX_LINCMT_ORIGIN_MAX) {
+    int rateIdx = -1;
+    seeded = linCmtOriginUnsolved(ind, op, idx, mOrig, unsolved, unsolvedP, &rateIdx);
+    origin = unsolved;
+    P = unsolvedP;
+    if (rateIdx >= 0) rate = linCmtBRateSlot(ind, rateIdx, OPT(op, numLin), 0);
+  }
   if (which1 == -11) {
-    return linCmtBoriginIni(lcb.lc, ind, op, v.P, v.seeded, ncmt, oral0, which2, trans,
+    return linCmtBoriginIni(lcb.lc, ind, op, P, seeded, ncmt, oral0, which2, trans,
                             p1, v1, p2, p3, p4, p5, ka);
   }
-  const double val = linCmtBorigin(lcb.lc, ind, op, v.O, v.seeded, v.rate, ncmt, oral0,
-                                   which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
-  if (which1 != -9 || !std::isfinite(val)) return val;
-  const int out = which2 % RX_LINCMT_ORIGIN_W2;
-  return val + linCmtVaryRead(lcb.lc, v, ncmt + oral0, 1 << (which2 / RX_LINCMT_ORIGIN_W2),
-                              out == RX_LINCMT_ORIGIN_CONC ? -1 : out, trans, false,
-                              p1, v1, p2, p3, p4, p5, ka);
-}
-
-// The lagged doses' state of a mixed regimen, lagged doses beside unlagged ones or initial
-// amounts (NULL for any other: the shared-delay reads use the total amounts there).  ok stays
-// false where the decomposition cannot answer.
-static inline const linCmtLagView *linCmtLagViewGet(linB_t &lcb, rx_solving_options_ind *ind,
-                                                    rx_solving_options *op, int idx,
-                                                    int ncmt, int oral0, linCmtLagView &lv) {
-  const int m = ncmt + oral0;
-  linCmtOriginView v;
-  linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
-  // the decision the row was solved with; undecided (a first record): this solve's
-  const int lm = v.lagMixed >= 0 ? v.lagMixed : linCmtLagMixed(ind, op, m);
-  if (lm != 1) return NULL;
-  lv.ok = m > 0 && m <= RX_LINCMT_ORIGIN_MAX && v.seeded == 1 && v.LJ != NULL &&
-    linCmtOriginFollows(ind, op);
-  for (int i = 0; lv.ok && i < m*7; ++i) lv.ok = std::isfinite(v.LJ[i]);
-  if (!lv.ok) return &lv;
-  linCmtLagAmounts(v.O, OPT(op, linCmtLagMask), m, lv.a);
-  linCmtLagRate(v.rate, OPT(op, linCmtLagMask), m, oral0, lv.rl);
-  std::copy(v.LJ, v.LJ + m*7, lv.lj);
-  return &lv;
-}
-
-// Is the theta slot of a -12 / -13 read one the kernel differentiates (effDiff())?  A
-// masked slot has a zero column in the row's Jacobian, so the read would be partial: NA instead.
-static inline bool linCmtBlagSlotDiffed(int nd, int ncmt, int oral0, int which1, int which2) {
-  if (which1 != -12 && which1 != -13) return true;
-  const int k = which1 == -13 ? (which2 >= 0 ? which2 % 7 : -1) : which2;
-  if (k < 0) return true;  // out of range: linCmtBdoseTime() answers NA
-  if (k < 2*ncmt) return (nd & (diffP1 << k)) != 0;
-  return !(oral0 && k == 2*ncmt) || (nd & diffKa) != 0;
+  return linCmtBorigin(lcb.lc, ind, op, origin, seeded, rate, ncmt, oral0,
+                       which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
 }
 
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
@@ -3068,22 +3793,13 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // pure reads (above) do not.  Drop the last-row value memo either way --
   // correctness over a lost short-circuit.
   wsp.memoIdx = -1;
-  if (linCmtBisLagRead(which1)) {
-    if (!linCmtBlagSlotDiffed(lcb.lc.effDiff(), ncmt, oral0, which1, which2)) {
-      *out = NA_REAL;
-      return true;
-    }
-    const double *rate = linCmtBlagRate(ind, op, idx);
-    linCmtLagView lagView;
-    const linCmtLagView *lv = linCmtLagViewGet(lcb, ind, op, idx, ncmt, oral0, lagView);
-    *out = linCmtBdoseTime(lcb.lc, lcb.fx, lcb.J, ind, op, rate, ncmt, oral0, which1, which2,
-                           trans, p1, v1, p2, p3, p4, p5, ka, lv);
-    if (OPT(op, linCmtOriginMask) != 0 && std::isfinite(*out)) {
-      linCmtOriginView v;
-      linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
-      *out += linCmtVaryRead(lcb.lc, v, ncmt + oral0, OPT(op, linCmtLagMask), which2, trans,
-                             which1 != -3, p1, v1, p2, p3, p4, p5, ka);
-    }
+  if (which1 == -3) {
+    // idx already solved -> a re-query (e.g. the output pass) where
+    // ind->InfusionRate has since been cleared/moved on; use the cached rate.
+    const double *rate = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) ?
+      linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
+    *out = linCmtBdoseTime(lcb.lc, lcb.fx, ind, op, rate, ncmt, oral0, which2,
+                           trans, p1, v1, p2, p3, p4, p5, ka);
   } else if (which1 == -4) {
     *out = linCmtBtransition(lcb, rx, ind, op, idx, _t, ncmt, oral0, which2, trans,
                              p1, v1, p2, p3, p4, p5, ka);
@@ -3171,8 +3887,7 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                               rx_solving_options_ind *ind,
                               int sensType, int id, int idx,
                               Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta,
-                              Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens,
-                              bool hessDone) {
+                              Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens) {
   if (sensType >= 0 && sensType < RX_LINCMTB_SENS_SEEN) {
 #pragma omp atomic write
     linCmtBSensSeen[sensType] = 1;
@@ -3183,17 +3898,20 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   } else if (sensType == 31) {
     linCmtRevTapeInit();
     stan::math::jacobian(lcb.lc, thetaSens, lcb.fx, lcb.Js);
-  } else if (hessDone) {
-    // the second-order pass has just taken this step: its value and first derivatives are
-    // the dual pass's, in lcb.fx / lcb.J already
-    lcBump(linCmtSeqDualN);
-    lcb.lc.saveJac(lcb.J);
-    lcb.lc.saveAmounts(lcb.fx);
-    return;
-  } else {
-    // every other AD row: the one kernel, all directions in one pass
-    lcBump(linCmtSeqDualN);
+  } else if (linCmtSeqTailJac(lcb, wsp, RXS(rx, linCmtSensPhi), id, idx,
+                              sensType == 32)) {
+#pragma omp atomic
+    linCmtSeqTailN++;
+  } else if (sensType == 32) {
+    // Steady-state rows (and any other shape the window cannot factor into
+    // constants + tail) still get the single multi-direction pass.
+#pragma omp atomic
+    linCmtSeqFullN++;
     lcb.lc.linCmtDualJac(thetaSens, lcb.fx, lcb.Js);
+  } else {
+#pragma omp atomic
+    linCmtSeqFullN++;
+    lcb.lc.linCmtFwdJac(thetaSens, lcb.fx, lcb.Js);
   }
   lcb.lc.updateJfromJs(lcb.J, lcb.Js);
   lcb.lc.saveJac(lcb.J);
@@ -3214,37 +3932,32 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 //
 // over the full parameter order (p1, v1, p2, p3, p4, p5, ka; ka at 2*ncmt).
 // NA: finite-difference sensType, H-perturbed probe rows, and subjects whose
-// linCmt() doses use origin redistribution (modeled F/lag/rate/dur) or
-// replace/multiply records.
+// linCmt() doses use origin redistribution (modeled F/lag/rate/dur), add a
+// steady state (ss = 2), or multiply a compartment with a modeled input.
 
-// Doses whose input the second-order carries do not follow: replace and
-// multiply records and (ss != NULL) steady state.  A modeled lag, rate or
-// duration is not among them: the carries differentiate over the linCmt()
-// parameters (p1 .. ka), the dose's own time, rate and duration are the
-// values rxode2 solved with (the shifted dose time, the infusion's rate and
-// stop), so the carry follows exactly those doses.  The derivative with
-// respect to the lag, rate or duration itself is not a carried column (the
-// dose-time reads -3/-9 give the first order).  A modeled bioavailability is
-// not among them either: it scales a dose amount, which carries no dependence
-// on the PK parameters (the eta-space carry adds its own eta dependence as a
-// jump).
+// Doses whose input the second-order carries do not follow: a modeled lag,
+// rate or duration (they move or reshape the input in time), an added steady
+// state (ss = 2), and (ssCounts) a steady-state infusion.  A modeled bioavailability
+// is not among them: it scales a dose amount, which carries no dependence on
+// the PK parameters (the eta-space carry adds its own eta dependence as a
+// jump).  rxode2 sets linCmtOriginMask for any modeled input, F included, so
+// that mask is not the test.
 static inline int linCmtSecondOrderUnsupported(rx_solving_options_ind *ind,
                                                rx_solving_options *op,
                                                int ssCounts) {
-  int dosed = 0, ssInf = 0, rm = 0;
-  linCmtDoseScan(ind, op, &dosed, &ssInf, &rm);
-  // The eta-space carry (ssCounts) applies replace and multiply records
-  // itself (linCmtBetaSentinel); an added steady state (ss = 2) it does not.
-  if (rm && !ssCounts) return 1;
+  int dosed = 0, ssInf = 0;
+  linCmtDoseScan(ind, op, &dosed, &ssInf);
+  // Both carries apply replace and multiply records themselves
+  // (linCmtBhessEvents(), linCmtBetaSentinel()); an added steady state
+  // (ss = 2) neither does.
   if (ssCounts && ssInf) return 1;
-  if (!ssCounts) return 0;
-  // The eta-space carry moves the dose with the eta (its lag and rate jump
-  // channels are the estimator's), so it still refuses a modeled input timing.
   if (OPT(op, linCmtLagMask) != 0) return 1;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     int wh, cmt, wh100, whI, wh0;
     getWh(getEvid(ind, IND(ind, idose)[i]), &wh, &cmt, &wh100, &whI, &wh0);
-    if (wh0 == EVID0_SS2 || wh0 == EVID0_SS20) return 1;
+    int c = cmt - OPT(op, linOffset);
+    if ((wh0 == EVID0_SS2 || wh0 == EVID0_SS20) &&
+        (ssCounts || (c >= 0 && c < OPT(op, numLin)))) return 1;
     if (whI == EVIDF_MODEL_DUR_ON || whI == EVIDF_MODEL_DUR_OFF ||
         whI == EVIDF_MODEL_RATE_ON || whI == EVIDF_MODEL_RATE_OFF) {
       return 1;
@@ -3260,17 +3973,10 @@ static inline int linCmtSecondOrderUnsupported(rx_solving_options_ind *ind,
 // for different subjects on different threads) keeps the bit on for all of
 // them and says per solve, on the solving thread, whether this one reads the
 // Hessians: 1 yes, 0 no.  -1 (never set) follows ndiff alone.
-//
-// The flag lives in the per-thread slot (linB_t), the one the solving thread
-// reads with its own subject's slot number, so a call reads no thread-local
-// storage.  The setter finds the slot as the pools do (rx_get_thread()); a
-// slot not allocated yet keeps -1, which only costs steps nobody reads.
-extern "C" void linCmtSetHessThread(int on) {
-  const int mx = (int)__linCmtB.size();
-  if (mx > 0) __linCmtB[rx_get_thread(mx)].hessThread = on;
-}
-static inline bool linCmtHessOn(const linB_t &lcb, rx_solve *rx) {
-  return (RXS(rx, ndiff) & diffHess) != 0 && lcb.hessThread != 0;
+static thread_local int linCmtHessThread = -1;
+extern "C" void linCmtSetHessThread(int on) { linCmtHessThread = on; }
+static inline bool linCmtHessOn(rx_solve *rx) {
+  return (RXS(rx, ndiff) & diffHess) != 0 && linCmtHessThread != 0;
 }
 
 // The history slot of record idx (grown on demand).
@@ -3280,15 +3986,11 @@ static inline double *linCmtBhessSlot(linCmtBind &wsp, int idx, int ncmt, int or
   if (wsp.hessStride != stride) {
     wsp.hessHist.clear();
     wsp.hessHave.clear();
-    wsp.hessCen.clear();
-    wsp.hessTh.clear();
     wsp.hessStride = stride;
   }
   if ((int)wsp.hessHave.size() <= idx) {
     wsp.hessHist.resize((size_t)(idx + 1)*stride, 0.0);
     wsp.hessHave.resize(idx + 1, 0);
-    wsp.hessCen.resize(idx + 1, 0.0);
-    wsp.hessTh.resize((size_t)(idx + 1)*7, 0.0);
   }
   return &wsp.hessHist[(size_t)idx*stride];
 }
@@ -3297,13 +3999,54 @@ static inline double *linCmtBhessSlot(linCmtBind &wsp, int idx, int ncmt, int or
 // otherwise the latest earlier solved record -- a record rxode2 does not
 // solve (one at the same time as the previous) carries that record's state
 // forward unchanged, Jacobian included, and doses add parameter-free amounts.
-// -1: nothing solved yet, or not since a reset: the parameter-free initial conditions.
-static inline int linCmtBhessFrom(linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
-  for (int i = idx; i >= 0; --i) {
-    if (i < (int)wsp.hessHave.size() && wsp.hessHave[i]) return i;
-    if (linCmtResetAt(ind, i)) return -1;
+// -1: nothing solved yet, the parameter-free initial conditions.
+static inline int linCmtBhessFrom(linCmtBind &wsp, int idx) {
+  for (int i = idx < (int)wsp.hessHave.size() ? idx : (int)wsp.hessHave.size() - 1;
+       i >= 0; --i) {
+    if (wsp.hessHave[i]) return i;
   }
   return -1;
+}
+
+// The records that changed the amounts since the step at record `from` act on
+// the carried Hessians as on the amounts: a replace (after its own row) zeroes
+// the compartment's block, a multiply scales it, a reset (before its row)
+// zeroes them all.  Takes the replace and multiply records from .. last and the
+// resets up to idx.  Returns false for a multiply with a modeled input on the
+// compartment, whose factor F*amt is not known here.  H (`from`'s, or zeros) is
+// copied to `copy` before its first change.
+static inline bool linCmtBhessEvents(rx_solving_options_ind *ind, rx_solving_options *op,
+                                     int from, int last, int idx, int m, int n,
+                                     const double *&H, std::vector<double> &copy,
+                                     int stride) {
+  for (int j = from; j <= idx; ++j) {
+    bool reset = j > from && getEvid(ind, IND(ind, ix)[j]) == 3;
+    int k = IND(ind, ix)[j];
+    int wh, cmt, wh100, whI, wh0;
+    getWh(getEvid(ind, k), &wh, &cmt, &wh100, &whI, &wh0);
+    int c = cmt - OPT(op, linOffset);
+    bool scaled = j <= last && (whI == EVIDF_REPLACE || whI == EVIDF_MULT) &&
+      c >= 0 && c < m;
+    if (!reset && !scaled) continue;
+    if (H != copy.data()) {
+      copy.assign(H, H + stride);
+      H = copy.data();
+    }
+    if (reset) std::fill(copy.begin(), copy.end(), 0.0);
+    if (!scaled) continue;
+    if (whI == EVIDF_MULT && (OPT(op, linCmtOriginMask) & (1 << c))) return false;
+    double keep = (whI == EVIDF_MULT) ? getDose(ind, k) : 0.0;
+    for (int i = c*n*n; i < (c + 1)*n*n; ++i) copy[i] *= keep;
+  }
+  return true;
+}
+
+// Whether record idx itself replaces or multiplies an amount (after its row's
+// solve, so its Hessians do not hold them yet).
+static inline bool linCmtBhessOwnEvent(rx_solving_options_ind *ind, int idx) {
+  int wh, cmt, wh100, whI, wh0;
+  getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
+  return whI == EVIDF_REPLACE || whI == EVIDF_MULT;
 }
 
 // A row linCmtB() restores: serve the record's Hessians.  hessHave is 1 for
@@ -3318,17 +4061,23 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
                                       rx_solving_options *op, linCmtBind &wsp, int idx,
                                       int ncmt, int oral0,
                                       Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
-  if (!linCmtHessOn(lcb, rx)) return;
+  if (!linCmtHessOn(rx)) return;
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
-  int from = linCmtBhessFrom(wsp, ind, idx);
+  int from = linCmtBhessFrom(wsp, idx);
   if (from >= 0 && wsp.hessHave[from] == 2) {
     wsp.hessCur = -1;
     return;
   }
-  // Has a dose or a reset at this time changed the central amount since the
-  // step, or does this record have another volume?  The concentration's Hessian
-  // reads both, so a step of length 0 then gives the Hessians as they are now.
+  if (from == idx && !linCmtBhessOwnEvent(ind, idx)) {
+    wsp.hessCur = idx;
+    return;
+  }
+  // The record is not the one solved: amounts have changed since (a replace,
+  // multiply or reset record, or a dose at the same time), which the
+  // concentration's Hessian reads.  A step of length 0 gives the Hessians of
+  // the amounts as they are now.
   int m = ncmt + oral0, n = 2*ncmt + oral0;
+  std::vector<double> copy;
   const double *H = NULL;
   if (from >= 0) {
     H = &wsp.hessHist[(size_t)from*wsp.hessStride];
@@ -3336,14 +4085,12 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
     std::fill(slot, slot + wsp.hessStride, 0.0); // zeros, not marked solved
     H = slot;
   }
-  // rxode2 adds a dose to the row of the record it stepped to, so the amount the
-  // step ended with is the kept one, not getAdvan(from)
-  double central = from < 0 ? 0.0 : wsp.hessCen[from];
-  bool same = (getAdvan(idx))[oral0] == central;
-  for (int i = 0; from >= 0 && same && i < (int)theta.size(); ++i) {
-    same = linCmtSameBits(theta(i), wsp.hessTh[(size_t)from*7 + i]);
+  if (!linCmtBhessEvents(ind, op, from < 0 ? 0 : from, idx, idx, m, n, H, copy,
+                         wsp.hessStride)) {
+    wsp.hessCur = -1;
+    return;
   }
-  if (same || !linCmtSensIsAD(RXS(rx, sensType))) {
+  if (!linCmtSensIsAD(RXS(rx, sensType))) {
     wsp.hessCur = from < 0 ? idx : from;
     return;
   }
@@ -3358,130 +4105,23 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
   wsp.hessCur = -2;
 }
 
-// Is record idx one of rxode2's steady-state dosing records?  Only an encoded
-// dose (evid >= 100) has a wh0: the start record rxode2 adds when a subject's
-// data begin after time 0 (evid 9) would read as EVID0_SS0.
-static inline bool linCmtSsAt(rx_solving_options_ind *ind, int idx) {
-  int wh, cmt, wh100, whI, wh0;
-  const int evid = getEvid(ind, IND(ind, ix)[idx]);
-  if (evid < 100) return false;
-  getWh(evid, &wh, &cmt, &wh100, &whI, &wh0);
-  return wh0 == EVID0_SS || wh0 == EVID0_SS0 || wh0 == EVID0_SS2 || wh0 == EVID0_SS20 ||
-    wh0 == EVID0_SSINF;
-}
-
-// The record being solved.  A steady-state pass runs with ind->idx at the
-// infusion's start or stop record; its result belongs to the dosing record,
-// the one after ind->solvedIdx.  That is 0 for the first two records (and -1
-// when an mtime() makes rxode2 run the first one again).
-static inline int linCmtBrecord(const linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
-  if (!IND(ind, doSS)) return idx;
-  const int solved = IND(ind, solvedIdx);
-  if (solved != 0) return solved + 1;
-  return linCmtSsAt(ind, 0) && !wsp.seqFirstDone ? 0 : 1;
-}
-
-// The history of the solve before belongs to its parameters: start over.
-static inline void linCmtBseqClear(linCmtBind &wsp, rx_solving_options_ind *ind) {
-  std::fill(wsp.hessHave.begin(), wsp.hessHave.end(), (unsigned char)0);
-  std::fill(wsp.rateAfterHave.begin(), wsp.rateAfterHave.end(), (unsigned char)0);
-  wsp.hessCur = -1;
-  wsp.hessLast = -1;
-  wsp.hessUnsupported = -1;
-  wsp.seqRec = -1;
-  wsp.seqFirstDone = false;
-  const int w = IND(ind, linCmtOriginHistW);
-  if (w <= 0) return;
-  const int m = (w - 2 - RX_LINCMT_VARY_N)/(2*RX_LINCMT_ORIGIN_MAX + 7);
-  for (int i = 0; i < IND(ind, linCmtOriginHistCap); ++i) {
-    IND(ind, linCmtOriginHist)[(size_t)i*w + m*RX_LINCMT_ORIGIN_MAX] = 0.0;
-  }
-}
-
-// Has rxode2 started a new solve of the subject since the last call?  It marks
-// the start of one, and an EVID 3 reset, with ind->linCmtOriginIdx = -1
-// (`start`).  ind->solvedIdx never decreases within a solve, and a reset
-// always comes with a later one.
-static inline bool linCmtBnewSolve(const linCmtBind &wsp, rx_solving_options_ind *ind,
-                                   int idx, bool start) {
-  const int solved = max2(IND(ind, solvedIdx), 0);
-  if (wsp.seqSolved < 0 || solved < wsp.seqSolved) return true;
-  if (!start) return false;
-  if (solved == wsp.seqSolved) return true;
-  for (int i = wsp.seqSolved + 1; i <= idx; ++i) {
-    if (linCmtResetAt(ind, i)) return false;
-  }
-  return true;
-}
-
-// Does this call start a new advance?  One is known by its record, its
-// steady-state stage and its start time; steady-state passes all start on the
-// 0..ii clock, so there by the amounts it starts from too.
-static inline bool linCmtBseqStep(linCmtBind &wsp, rx_solving_options_ind *ind, int rec,
-                                  const double *a, int m) {
-  bool same = rec == wsp.seqRec && IND(ind, linSS) == wsp.seqSs &&
-    linCmtSameBits(IND(ind, tprior), wsp.seqPrior);
-  for (int j = 0; same && IND(ind, doSS) && j < m; ++j) same = linCmtSameBits(a[j], wsp.seqA[j]);
-  wsp.seqRec = rec;
-  wsp.seqSs = IND(ind, linSS);
-  wsp.seqPrior = IND(ind, tprior);
-  std::copy(a, a + m, wsp.seqA);
-  return !same;
-}
-
-static inline void linCmtBrateAfterSet(linCmtBind &wsp, rx_solving_options_ind *ind,
+// A step at a record before the last one taken is a new solve of the
+// subject (an estimator re-solves the same subject at new etas: its solver
+// starts again from the first record).  The history belongs to the previous
+// solve -- its parameters, its last record -- so it starts over -- also when
+// it starts at the record the last one ended on (a subject with one solved
+// record).  A steady-state solve repeats its record (doSS) and keeps it.
+static inline void linCmtBhessNewSolve(linCmtBind &wsp, rx_solving_options_ind *ind,
                                        rx_solving_options *op, int idx) {
-  const int w = OPT(op, numLin);
-  if (w <= 0 || OPT(op, linCmtOriginMask) == 0) return;
-  if ((int)wsp.rateAfterHave.size() <= idx) {
-    const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
-    wsp.rateAfterHave.resize(max2(n, idx + 1), 0);
-  }
-  if (wsp.rateAfter.size() < wsp.rateAfterHave.size()*w) {
-    wsp.rateAfter.resize(wsp.rateAfterHave.size()*w, 0.0);
-  }
-  const double *r = getLinRate;
-  std::copy(r, r + w, &wsp.rateAfter[(size_t)idx*w]);
-  wsp.rateAfterHave[idx] = 1;
-}
-
-// The calc_lhs pass of a first record that was advanced (a steady state); in
-// the output pass, which looks the same, ind->linCmtAlast is NULL
-static inline bool linCmtBseqFirst(const linCmtBind &wsp, rx_solving_options_ind *ind,
-                                   int idx, int solved, bool lhs) {
-  return lhs && idx == 0 && solved == 0 && wsp.seqRec == 0 &&
-    IND(ind, linCmtAlast) != NULL;
-}
-
-// Follow rxode2 through the subject's solve, at every value call of a record
-// it has not finished: an advance, or the calc_lhs pass after the record's own
-// events (_rxFlag 11), whose rates the lag reads need later.  A record without
-// that pass has the rates the next one's first advance sees.  Only for a model
-// that reads one of these: it moves or scales a linCmt() dose, or has a Hessian.
-static inline void linCmtBseqNote(linCmtBind &wsp, rx_solving_options_ind *ind,
-                                  rx_solving_options *op, int idx, int m) {
-  const int solved = max2(IND(ind, solvedIdx), 0);
-  const bool lhs = IND(ind, _rxFlag) == 11;
-  const bool first = linCmtBseqFirst(wsp, ind, idx, solved, lhs);
-  if (first) wsp.seqFirstDone = true;
-  if (!first && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx) return;
-  const bool start = IND(ind, linCmtOriginIdx) == -1;
-  if (linCmtBnewSolve(wsp, ind, idx, start)) linCmtBseqClear(wsp, ind);
-  if (start) {
-    IND(ind, linCmtOriginIdx) = -2;
-    wsp.seqRec = -1;
+  if (wsp.hessLast >= 0 &&
+      (idx < wsp.hessLast || (idx == wsp.hessLast && !IND(ind, doSS)))) {
+    std::fill(wsp.hessHave.begin(), wsp.hessHave.end(), (char)0);
     wsp.hessLast = -1;
+    wsp.hessCur = -1;
+    wsp.hessUnsupported = -1;
   }
-  wsp.seqSolved = solved;
-  if (lhs) {
-    linCmtBrateAfterSet(wsp, ind, op, idx);
-    return;
-  }
-  const double *a = IND(ind, linCmtAlast) == NULL ? getAdvan(solved) : IND(ind, linCmtAlast);
-  wsp.seqFresh = linCmtBseqStep(wsp, ind, linCmtBrecord(wsp, ind, idx), a, m);
-  if (wsp.seqFresh && !IND(ind, doSS) &&
-      !(solved < (int)wsp.rateAfterHave.size() && wsp.rateAfterHave[solved])) {
-    linCmtBrateAfterSet(wsp, ind, op, solved);
+  if (wsp.hessUnsupported < 0) {
+    wsp.hessUnsupported = linCmtSecondOrderUnsupported(ind, op, 0);
   }
 }
 
@@ -3505,22 +4145,19 @@ static inline void linCmtBhessTheta(linCmtBind &wsp,
 // A row linCmtB() solves, called with the kernel state set for the row and
 // before the Jacobian (a steady-state re-solve may overwrite the prior
 // amounts).  ad: the row takes the AD Jacobian path.
-static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
+static inline void linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                    rx_solving_options_ind *ind,
                                    rx_solving_options *op, int idx,
                                    int ncmt, int oral0, bool ad,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
-  if (!linCmtHessOn(lcb, rx)) return false;
-  idx = wsp.seqRec;  // the record, which a steady-state pass's ind->idx need not be
-  if (wsp.hessUnsupported < 0) {
-    wsp.hessUnsupported = linCmtSecondOrderUnsupported(ind, op, 0);
-  }
+  if (!linCmtHessOn(rx)) return;
+  linCmtBhessNewSolve(wsp, ind, op, idx);
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   linCmtBhessTheta(wsp, theta);
   if (!ad || !linCmtSensIsAD(RXS(rx, sensType)) || wsp.hessUnsupported) {
     wsp.hessHave[idx] = 2; // NA, and so is anything inheriting from it
     wsp.hessCur = -1;
-    return false;
+    return;
   }
   int m = ncmt + oral0, n = 2*ncmt + oral0;
   // The prior Hessians are those of the last step taken.  The solver always
@@ -3528,30 +4165,35 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // the buffer pointer does not say which step wrote it), through same-time
   // records it copies forward, through steady-state iterations on one
   // record, and from a steady-state bolus's closed-form pass into its
-  // advance -- exactly as the Jacobian it carries.  None yet in this solve or
-  // since a reset: the parameter-free initial conditions.  It can be this
-  // record's own slot, which the step overwrites, so that is copied first; a
-  // repeated call of one advance starts from the same Hessians.
-  if (wsp.seqFresh) {
-    wsp.hessFrom = (wsp.hessLast >= 0 && wsp.hessLast < (int)wsp.hessHave.size() &&
-                    wsp.hessHave[wsp.hessLast] == 1) ? wsp.hessLast : -1;
-    if (wsp.hessFrom == idx) {
-      wsp.hessEntry.assign(slot, slot + wsp.hessStride);
-      wsp.hessFrom = -2;
+  // advance -- exactly as the Jacobian it carries.  None yet in this solve:
+  // the parameter-free initial conditions.  It can be this record's own
+  // slot, which the step overwrites, so that is copied first.
+  int from = (wsp.hessLast >= 0 && wsp.hessLast < (int)wsp.hessHave.size() &&
+              wsp.hessHave[wsp.hessLast] == 1) ? wsp.hessLast : -1;
+  std::vector<double> HprevCopy;
+  const double *Hprev = NULL;
+  if (from >= 0) {
+    Hprev = &wsp.hessHist[(size_t)from*wsp.hessStride];
+    if (from == idx) {
+      HprevCopy.assign(Hprev, Hprev + wsp.hessStride);
+      Hprev = HprevCopy.data();
     }
   }
-  const double *Hprev = NULL;
-  if (wsp.hessFrom == -2) Hprev = wsp.hessEntry.data();
-  if (wsp.hessFrom >= 0) Hprev = &wsp.hessHist[(size_t)wsp.hessFrom*wsp.hessStride];
+  if (Hprev != NULL &&
+      !linCmtBhessEvents(ind, op, from, idx - 1, idx, m, n, Hprev, HprevCopy,
+                         wsp.hessStride)) {
+    wsp.hessUnsupported = 1;
+    wsp.hessHave[idx] = 2;
+    wsp.hessCur = -1;
+    return;
+  }
   Eigen::Matrix<double, Eigen::Dynamic, 1> th0 = theta;
-  // the pass's value and Jacobian land in the row's fx / J: the first-order pass reads them
-  lcb.lc.linCmtFwdHess(th0, Hprev, true, lcb.fx, lcb.J, slot, slot + (size_t)m*n*n);
+  Eigen::Matrix<double, Eigen::Dynamic, 1> fx;
+  Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J;
+  lcb.lc.linCmtFwdHess(th0, Hprev, true, fx, J, slot, slot + (size_t)m*n*n);
   wsp.hessHave[idx] = 1;
-  wsp.hessCen[idx] = lcb.fx(oral0);
-  memcpy(&wsp.hessTh[(size_t)idx*7], wsp.hessTheta, sizeof(wsp.hessTheta));
   wsp.hessCur = idx;
   wsp.hessLast = idx;
-  return true;
 }
 
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
@@ -3565,14 +4207,16 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens) {
   if ((!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) || IND(ind, _rxFlag) == 11) {
-    lcBump(linCmtValRestN);
+#pragma omp atomic
+    linCmtValRestN++;
     double *acur = getAdvan(idx);
     lcb.lc.restoreJacTo(acur, lcb.J);
     lcb.lc.restoreFxTo(acur, lcb.fx);
     linCmtBhessRestore(lcb, rx, ind, op, wsp, idx, ncmt, oral0, theta);
     return;
   }
-  lcBump(linCmtValCompN);
+#pragma omp atomic
+  linCmtValCompN++;
   lcb.lc.setDt(IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior)));
   if (IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
     // the parameters this record is advanced with (the eta-space carry
@@ -3581,16 +4225,13 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
       wsp.solveTh.resize((size_t)(idx + 1)*7, 0.0);
       wsp.solveThHave.resize(idx + 1, 0);
     }
-    double *st = &wsp.solveTh[(size_t)idx*7];
-    const int nth = (int)theta.size();
-    memcpy(st, theta.data(), (size_t)nth*sizeof(double));
-    for (int i = nth; i < 7; i++) st[i] = 0.0;
+    for (int i = 0; i < 7; i++) wsp.solveTh[(size_t)idx*7 + i] = i < theta.size() ? theta(i) : 0.0;
     wsp.solveThHave[idx] = 1;
   }
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
-  const bool hessDone = linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
+  linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
   if (adRow) {
-    linCmtBjac(lcb, wsp, rx, ind, RXS(rx, sensType), id, idx, theta, thetaSens, hessDone);
+    linCmtBjac(lcb, wsp, rx, ind, RXS(rx, sensType), id, idx, theta, thetaSens);
     return;
   }
   if (RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) >= 0) {
@@ -3633,7 +4274,6 @@ static inline void linCmtBliteRestore(linB_t &lcb, linCmtBind &wsp,
   lcb.lc.restoreJacTo(acur, lcb.J);
   lcb.lc.restoreFxTo(acur, lcb.fx);
   lcb.lc.getJacCp(lcb.J, lcb.fx, theta, lcb.Jg);
-  lcb.jgStale = false;
   wsp.liteIdx = -1;
 }
 
@@ -3696,7 +4336,8 @@ static double linCmtBlite(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   lcb.lc.restoreFxTo(getAdvan(idx), lcb.fx);
   linCmtBhessRestore(lcb, rx, ind, op, wsp, idx, ncmt, oral0, thetaL);
   double val = lcb.lc.adjustF(lcb.fx, thetaL, IND(ind, linCmtHV));
-  lcBump(linCmtValLiteN);
+#pragma omp atomic
+  linCmtValLiteN++;
   wsp.liteIdx = idx;
   linCmtBmemoStore(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka, val);
   return val;
@@ -3720,7 +4361,7 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
     // trueTheta() takes a Matrix, and thetaSens is a Map over lcb's buffer.
     Eigen::Matrix<double, Eigen::Dynamic, 1> tsOrig = thetaSens;
     linCmtOriginAdvance(lcb.lc, ind, op, a, lcb.fx, r,
-                        lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans);
+                        lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans, idx);
   } else {
     // A restored row advances nothing, but the FIRST record of a subject
     // only ever restores -- its amounts are still the initial conditions --
@@ -3733,17 +4374,14 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
     if (slot != NULL && slot[mOrig*RX_LINCMT_ORIGIN_MAX] == 0.0) {
       // the entry state, as the rows: the identity before any advance
       const linCmtBind &b = linCmtBindGet(ind);
-      double P[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX], lj[RX_LINCMT_ORIGIN_MAX*7] = {0};
+      double P[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
       if (IND(ind, linCmtOriginSeeded) == 0) {
         linCmtOriginPident(P);
       } else {
         memcpy(P, b.originP, sizeof(P));
-        memcpy(lj, b.lagJ, sizeof(lj));
       }
-      // lagMixed -1: this slot is written once and kept across solves, so the read decides
-      // from the initial amounts then
       linCmtOriginCacheRow(ind, idx, mOrig, IND(ind, linCmtOrigin), P,
-                           IND(ind, linCmtOriginSeeded), lj, -1, b.vary);
+                           IND(ind, linCmtOriginSeeded));
     }
   }
 }
@@ -3767,9 +4405,9 @@ static double linCmtBrow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   if (OPT(op, linCmtOriginMask) != 0 && IND(ind, _rxFlag) != 11) {
     linCmtBoriginRow(lcb, ind, op, idx, a, r, thetaSens, ncmt, oral0, trans);
   }
-  lcb.jgStale = true;
+  lcb.lc.getJacCp(lcb.J, lcb.fx, theta, lcb.Jg);
   double val = lcb.lc.adjustF(lcb.fx, theta, IND(ind, linCmtHV));
-  // fx/J are fresh for this row; no lazy restore may overwrite them
+  // fx/J/Jg are fresh for this row; no lazy restore may overwrite them
   wsp.liteIdx = -1;
   linCmtBmemoStore(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka, val);
   return val;
@@ -3802,9 +4440,6 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
     // linCmtB() already missed the value memo
     lcb.lc.setSsType(IND(ind, linSS));
   }
-  if (OPT(op, linCmtOriginMask) != 0 || linCmtHessOn(lcb, rx)) {
-    linCmtBseqNote(wsp, ind, op, idx, ncmt + oral0);
-  }
   if (which1 == -1 && which2 == -1 && linCmtBliteOk(ind, op, idx)) {
     return linCmtBlite(lcb, wsp, rx, ind, op, id, idx, _t, ncmt, oral0,
                        p1, v1, p2, p3, p4, p5, ka);
@@ -3823,27 +4458,6 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
                                  double p1, double v1, double p2, double p3,
                                  double p4, double p5, double ka);
 
-// The last-row value memo test of linCmtB(): every input the value depends on, bitwise.
-static inline bool linCmtBmemoArgs(const linCmtBind &wsp, double p1, double v1, double p2,
-                                   double p3, double p4, double p5, double ka) {
-  return linCmtSameBits(wsp.memoArgs[0], p1) && linCmtSameBits(wsp.memoArgs[1], v1) &&
-    linCmtSameBits(wsp.memoArgs[2], p2) && linCmtSameBits(wsp.memoArgs[3], p3) &&
-    linCmtSameBits(wsp.memoArgs[4], p4) && linCmtSameBits(wsp.memoArgs[5], p5) &&
-    linCmtSameBits(wsp.memoArgs[6], ka);
-}
-static inline bool linCmtBmemoHit(const linB_t &lcb, const linCmtBind &wsp,
-                                  rx_solving_options_ind *ind, int idx, double _t,
-                                  double p1, double v1, double p2, double p3,
-                                  double p4, double p5, double ka) {
-  return lcb.memoOwner == &wsp && wsp.memoIdx == idx && linCmtSameBits(wsp.memoT, _t) &&
-    (wsp.memoFlag == IND(ind, _rxFlag) || IND(ind, _rxFlag) == 11) &&
-    wsp.memoDoSS == (int)IND(ind, doSS) &&
-    wsp.memoHpar == IND(ind, linCmtHparIndex) &&
-    linCmtSameBits(wsp.memoH, IND(ind, linCmtH)) &&
-    linCmtSameBits(wsp.memoHV, IND(ind, linCmtHV)) &&
-    linCmtBmemoArgs(wsp, p1, v1, p2, p3, p4, p5, ka);
-}
-
 extern "C" double linCmtB(rx_solve *rx, int id,
                           double _t, int linCmt,
                           int ncmt, int oral0,
@@ -3857,14 +4471,6 @@ extern "C" double linCmtB(rx_solve *rx, int id,
   (void)linCmt;
   // Per-thread linCmtB state (matching linCmtA pattern for thread safety)
   rx_solving_options_ind *ind = RX_IND(rx, id);
-  // The individual's own carried state: window + value memo.  Because it
-  // belongs to the individual, none of the keys below need the subject id
-  // any more -- this block IS the subject.
-  linCmtBind &wsp = linCmtBindGet(ind);
-  // second-order reads come first: a model makes dozens per row and they need no thread slot
-  if (which1 == -20 || which1 == -21) {
-    return linCmtBhessRead(wsp, ncmt, oral0, which1, which2);
-  }
   int _tid = lcIndThread(ind, (int)__linCmtB.size());
   linB_t &lcb = __linCmtB[_tid];
   // Diagnostic only (linCmtBThreads()).  The plain read in front of the
@@ -3875,6 +4481,13 @@ extern "C" double linCmtB(rx_solve *rx, int id,
   if (_tid < RX_LINCMTB_THREAD_SEEN && !linCmtBThreadSeen[_tid]) {
 #pragma omp atomic write
     linCmtBThreadSeen[_tid] = 1;
+  }
+  // The individual's own carried state: window + value memo.  Because it
+  // belongs to the individual, none of the keys below need the subject id
+  // any more -- this block IS the subject.
+  linCmtBind &wsp = linCmtBindGet(ind);
+  if (which1 == -20 || which1 == -21) {
+    return linCmtBhessRead(wsp, ncmt, oral0, which1, which2);
   }
   if (which1 <= -30 && which1 >= -39) {
     return linCmtBetaSentinel(rx, ind, wsp, _t, ncmt, oral0, which1, which2, trans,
@@ -3889,54 +4502,47 @@ extern "C" double linCmtB(rx_solve *rx, int id,
     // standing for the reads.  The key covers every input the value
     // depends on; sentinels and reshapes invalidate (see linCmtBquery /
     // linCmtBsetModel).  Doubles compare bitwise: rxode2 leaves
-    // ind->linCmtH NaN on AD solves, which never equals itself.  The output pass
-    // (_rxFlag 11) restores the amounts the solve stored, so it hits the row
-    // the solve (or its calc_lhs pass) memoised.  The row's
+    // ind->linCmtH NaN on AD solves, which never equals itself.  The row's
     // fx/J/Jg live with the thread slot, so the hit also needs this slot to
     // hold this individual's row.
-    if (linCmtBmemoHit(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
-      lcBump(linCmtMemoHitN);
-      // the calc_lhs pass of the record just advanced: its events may have changed the rates
-      if (IND(ind, _rxFlag) == 11 && wsp.memoFlag != 11) {
-        rx_solving_options *op = RXS(rx, op);
-        if (OPT(op, linCmtOriginMask) != 0) linCmtBseqNote(wsp, ind, op, idx, ncmt + oral0);
-      }
+    if (lcb.memoOwner == &wsp && wsp.memoIdx == idx && linCmtSameBits(wsp.memoT, _t) &&
+        wsp.memoFlag == IND(ind, _rxFlag) && wsp.memoDoSS == (int)IND(ind, doSS) &&
+        wsp.memoHpar == IND(ind, linCmtHparIndex) &&
+        linCmtSameBits(wsp.memoH, IND(ind, linCmtH)) &&
+        linCmtSameBits(wsp.memoHV, IND(ind, linCmtHV)) &&
+        linCmtSameBits(wsp.memoArgs[0], p1) && linCmtSameBits(wsp.memoArgs[1], v1) &&
+        linCmtSameBits(wsp.memoArgs[2], p2) && linCmtSameBits(wsp.memoArgs[3], p3) &&
+        linCmtSameBits(wsp.memoArgs[4], p4) && linCmtSameBits(wsp.memoArgs[5], p5) &&
+        linCmtSameBits(wsp.memoArgs[6], ka)) {
+#pragma omp atomic
+      linCmtMemoHitN++;
       return wsp.memoVal;
     }
   }
-  const double ans = linCmtBbody(lcb, wsp, rx, ind, id, idx, _t, ncmt, oral0, which1, which2,
-                                 trans, p1, v1, p2, p3, p4, p5, ka);
-  linCmtBpubHessRx(rx, wsp);
-  return ans;
+  return linCmtBbody(lcb, wsp, rx, ind, id, idx, _t, ncmt, oral0, which1, which2,
+                     trans, p1, v1, p2, p3, p4, p5, ka);
 }
 
-// Second-order reads (see linCmtBhessStep).  Offsets of which2 = row*49 + k*7 + l (-20) and
-// k*7 + l (-21) in the record's block, for the shape (ncmt, oral0).
-static void linCmtBhessTables(linCmtBind &wsp, int ncmt, int oral0) {
-  const int m = ncmt + oral0, n = 2*ncmt + oral0;
-  wsp.hessOff.assign((size_t)m*49, -1);
-  wsp.hessOffC.assign(49, -1);
-  for (int k = 0; k < n; ++k) {
-    for (int l = 0; l < n; ++l) {
-      for (int r = 0; r < m; ++r) wsp.hessOff[(size_t)r*49 + k*7 + l] = r*n*n + k + l*n;
-      wsp.hessOffC[k*7 + l] = m*n*n + k + l*n;  // concentration block
-    }
-  }
-  wsp.hessKey = 2*ncmt + oral0;
-  wsp.hessKeyStride = m*n*n + n*n;
-}
-
+// Second-order reads (see linCmtBhessStep).
 static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
                               int which1, int which2) {
-  if (__builtin_expect(wsp.hessKey != 2*ncmt + oral0, 0)) linCmtBhessTables(wsp, ncmt, oral0);
-  if (wsp.hessCur == -1 || wsp.hessStride != wsp.hessKeyStride) return NA_REAL;
-  const std::vector<int> &tab = which1 == -20 ? wsp.hessOff : wsp.hessOffC;
-  if ((unsigned)which2 >= tab.size()) return NA_REAL;
-  const int off = tab[which2];
-  if (off < 0) return NA_REAL;
+  int m = ncmt + oral0, n = 2*ncmt + oral0;
+  if (which2 < 0 || wsp.hessCur == -1 || wsp.hessStride != m*n*n + n*n) {
+    return NA_REAL;
+  }
   const double *row = wsp.hessCur < 0 ? wsp.hessEv.data() :
     &wsp.hessHist[(size_t)wsp.hessCur*wsp.hessStride];
-  return row[off];
+  int r = 0, kl = which2;
+  if (which1 == -20) {
+    r = which2 / 49;
+    kl = which2 % 49;
+    if (r >= m) return NA_REAL;
+  } else {
+    row += (size_t)m*n*n; // concentration block
+  }
+  int k = kl / 7, l = kl % 7;
+  if (k >= n || l >= n) return NA_REAL;
+  return row[(size_t)r*n*n + k + l*n];
 }
 
 // ---- eta-space second-order carry (time-varying parameters) ---------------
@@ -3985,8 +4591,7 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 // (which1 = -5) does; a record index not after the last one advanced is a
 // new pass (each record advances once per pass).  Reads
 // are NA for subjects whose doses take paths this does not follow (steady
-// state, modeled lag/rate/duration (the origin redistribution),
-// replace/multiply).
+// state, modeled lag/rate/duration (the origin redistribution)).
 
 // The eta-space carry's buffers (allocated on first use).
 static inline void linCmtBetaAlloc(linCmtBind &wsp) {
