@@ -507,10 +507,10 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   return r;
 }
 
-// Test hook of linCmtAdjObs with dose lanes: ev: matrix with the columns at (0-based step it comes before), type, cmt, amt,
-// rate, on (0-based row of ev, -1); dt [step]; one observation per step.  list(g, H, p, central amount per step)
-extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP val, SEXP ev, SEXP dt,
-                                           SEXP wH, SEXP wA) {
+// Test hook of linCmtAdjObs with dose lanes: ev: matrix with the columns at (0-based step it comes before), type,
+// cmt, amt, rate, on (0-based row of ev, -1); dt [step]; one observation per step.  list(g, H, p, central amount per step)
+extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP val,
+                                           SEXP ev, SEXP dt, SEXP wH, SEXP wA) {
   const int nL = Rf_length(lane), n = Rf_length(dt), nE = Rf_nrows(ev);
   if (Rf_length(val) != nL || Rf_length(wH) != n || Rf_length(wA) != n * nL || Rf_ncols(ev) != 6)
     (Rf_error)("lcAdjObsDose: arguments of the wrong length");
