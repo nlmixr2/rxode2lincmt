@@ -47,7 +47,7 @@
 #' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 #'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 #'   send it
-#' @param adj list (th, lane, nSet, obsRow, seed) for the costate sweep entry on the tape, or empty
+#' @param adj list (th, lane, obsRow, wH, wA) for the costate sweep entry on the tape, or empty
 #' @return list with `val` (solve pass value per record), `lhs` (output pass
 #'   value), `state` (solve buffer, one row per record) and `calls` (output
 #'   pass results of `calls`, one row per record)

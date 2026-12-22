@@ -1,5 +1,5 @@
-# Eigenbasis adjoint on the PK slots (src/linCmtAdj.h) against the forward lanes of the same kernel
-# (second-order jets), central differences of the forward objective, and isolated record changes.
+# Eigenbasis adjoint on the PK slots (src/linCmtAdjObs.h) against the forward lanes of the same kernel
+# (second-order jets).
 
 .eaTheta <- list(
   P1 = list(ncmt = 1L, oral = 1L, th = c(2, 10, 1.5), lane = c(0L, 1L, 2L)),
@@ -43,152 +43,37 @@
 }
 .eaScn <- c("bolus", "inf", "ss1", "ss2", "ss3")
 
-# seeds [set][rec][amount][1 + Q], none on the records that end in an event (kinks of the time bars)
-.eaSeed <- function(rec, nA, nQ, nSet = 2L) {
-  nr <- nrow(rec)
-  ev <- vapply(
-    seq_len(nr),
-    function(k) {
-      k < nr &&
-        (rec[k + 1, 7] != 0 ||
-          rec[k + 1, 4] != 0 ||
-          ((rec[k + 1, 2] + rec[k + 1, 3] != 0) != (rec[k, 2] + rec[k, 3] != 0)))
-    },
-    logical(1)
-  )
-  a <- array(0, c(1 + nQ, nA, nr, nSet))
-  for (s in seq_len(nSet)) {
-    for (k in seq_len(nr)) {
-      if (ev[k]) {
-        next
-      }
-      a[seq_len(1 + nQ), seq_len(nA), k, s] <- outer(
-        seq_len(1 + nQ),
-        seq_len(nA),
-        function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s)
-      )
-    }
-  }
-  a
-}
-.eaRun <- function(m, rec, seed, th = m$th, lane = m$lane) {
-  .lcAdjEig(m$ncmt, m$oral, 1L, th, lane, rec, dim(seed)[4], seed)
-}
-.eaObj <- function(m, rec, seed, th = m$th) .eaRun(m, rec, seed, th)$S
-
-test_that("slot bars equal the forward lanes (all amounts seeded, every lane count)", {
-  for (nm in names(.eaTheta)) {
-    m <- .eaTheta[[nm]]
-    nA <- m$ncmt + m$oral
-    for (sc in .eaScn) {
-      rec <- .eaRec(sc, m$oral)
-      for (lane in list(integer(0), m$lane[1], m$lane)) {
-        seed <- .eaSeed(rec, nA, length(lane))
-        o <- .eaRun(m, rec, seed, lane = lane)
-        expect_equal(o$pbar, o$ref, tolerance = 1e-9, info = paste(nm, sc, length(lane)))
-      }
-    }
-  }
-})
-
-# k21 == k31 exactly (th 4, 40, 8, 80, 3, 30), and gaps of 1e-8 and 1e-4 (V3 = 30 / (1 + gap)): the eigenvectors
-# are cross products of the rows of K - lam, finite and exact at the tie
-test_that("slot bars equal the forward lanes at k21 == k31 and next to it", {
-  for (gap in c(0, 1e-8, 1e-4)) {
-    th <- c(4, 40, 8, 80, 3, 30 / (1 + gap), 1)
-    m <- list(ncmt = 3L, oral = 1L, th = th)
-    for (sc in .eaScn) {
-      rec <- .eaRec(sc, 1L)
-      for (lane in list(integer(0), 0L, 0:6)) {
-        seed <- .eaSeed(rec, 4L, length(lane))
-        o <- .eaRun(m, rec, seed, lane = lane)
-        expect_equal(o$pbar, o$ref, tolerance = 1e-10, info = paste(gap, sc, length(lane)))
-      }
-    }
-  }
-})
-
-test_that("slot bars equal central differences of the forward objective", {
-  for (nm in c("P1", "P2", "P3", "IV2")) {
-    m <- .eaTheta[[nm]]
-    rec <- .eaRec("ss2", m$oral)
-    seed <- .eaSeed(rec, m$ncmt + m$oral, length(m$lane))
-    o <- .eaRun(m, rec, seed)
-    for (l in seq_along(m$th)) {
-      h <- 1e-5 * m$th[l]
-      up <- dn <- m$th
-      up[l] <- up[l] + h
-      dn[l] <- dn[l] - h
-      fd <- (.eaObj(m, rec, seed, up) - .eaObj(m, rec, seed, dn)) / (2 * h)
-      expect_equal(unname(o$pbar[, l]), fd, tolerance = 1e-6, info = paste(nm, l))
-    }
-  }
-})
-
-# record bars against isolated changes of the record inputs: S linear in the dose and the rates, shifts of the
-# interval between two records for the times (lag of a bolus, of an ss record; infusion start and stop)
-test_that("record bars: dose, rates, lag (also with ss), infusion start and stop", {
-  for (nm in c("P1", "P2", "P3", "IV2")) {
-    m <- .eaTheta[[nm]]
-    nA <- m$ncmt + m$oral
-    sTot <- function(rec, seed) .eaObj(m, rec, seed)
-    for (sc in c("bolus", "ss1", "ss2", "ss3", "inf")) {
-      rec <- .eaRec(sc, m$oral)
-      seed <- .eaSeed(rec, nA, length(m$lane))
-      o <- .eaRun(m, rec, seed)
-      nr <- nrow(rec)
-      for (k in seq_len(nr)) {
-        b <- o$rbar[(seq_len(2) - 1) * nr + k, , drop = FALSE]
-        if (rec[k, 4] == 0 && rec[k, 7] != 0) {
-          # dose bar per unit amount, F bar = dose * amt
-          rec0 <- rec
-          rec0[k, 7] <- 0
-          expect_equal(b[, 1] * rec[k, 7], sTot(rec, seed) - sTot(rec0, seed), tolerance = 1e-10)
-        }
-        if (rec[k, 3] != 0 && rec[k, 4] == 0) {
-          h <- 1e-4 * rec[k, 3]
-          recU <- recD <- rec
-          recU[k, 3] <- recU[k, 3] + h
-          recD[k, 3] <- recD[k, 3] - h
-          expect_equal(b[, 5], (sTot(recU, seed) - sTot(recD, seed)) / (2 * h), tolerance = 1e-7)
-        }
-        if (rec[k, 2] != 0 && rec[k, 4] == 0) {
-          h <- 1e-4 * rec[k, 2]
-          recU <- recD <- rec
-          recU[k, 2] <- recU[k, 2] + h
-          recD[k, 2] <- recD[k, 2] - h
-          expect_equal(b[, 6], (sTot(recU, seed) - sTot(recD, seed)) / (2 * h), tolerance = 1e-7)
-        }
-        if (k > 1 && ((rec[k, 4] != 0 && rec[k, 4] < 3) || (sc == "bolus" && rec[k, 4] == 0 && rec[k, 7] != 0))) {
-          h <- 1e-4 # lag: the record starts later, the interval before it is longer
-          recU <- recD <- rec
-          recU[k - 1, 1] <- recU[k - 1, 1] + h
-          recU[k, 1] <- recU[k, 1] - h
-          recD[k - 1, 1] <- recD[k - 1, 1] - h
-          recD[k, 1] <- recD[k, 1] + h
-          expect_equal(
-            b[, 2],
-            (sTot(recU, seed) - sTot(recD, seed)) / (2 * h),
-            tolerance = 1e-7,
-            info = paste(nm, sc, k)
-          )
-        }
-      }
-    }
-  }
-})
-
 test_that("the hook refuses inputs that do not fit the model", {
   m <- .eaTheta$P1
   rec <- .eaRec("bolus", m$oral)
-  nA <- m$ncmt + m$oral
-  seed <- .eaSeed(rec, nA, length(m$lane))
-  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, c(m$th, 1), m$lane, rec, 2L, seed), "bad model")
-  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, 0:7, rec, 2L, seed), "bad model")
-  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, c(0L, NA_integer_), rec, 2L, seed), "lane out of range")
-  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, c(0L, 3L), rec, 2L, seed), "lane out of range")
-  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, m$lane, rec, -1L, seed), "bad model")
-  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, m$lane, rec, 3L, seed), "seed of the wrong length")
+  n <- nrow(rec)
+  run <- function(th = m$th, lane = m$lane, wH = numeric(n)) {
+    .lcAdjObs(m$ncmt, m$oral, 1L, th, lane, rec, wH, numeric(n * length(lane)))
+  }
+  expect_error(run(th = c(m$th, 1)), "bad model")
+  expect_error(run(lane = 0:7), "bad model")
+  expect_error(run(lane = integer(0)), "bad model")
+  expect_error(run(lane = c(0L, NA_integer_)), "lane out of range")
+  expect_error(run(lane = c(0L, 3L)), "lane out of range")
+  expect_error(run(wH = numeric(n - 1)), "wrong length")
+})
+
+# k21 == k31 exactly, and gaps of 1e-8 and 1e-4 (V3 = 30 / (1 + gap)): the eigenvectors are cross products of the rows
+# of K - lam, finite and exact at the tie
+test_that("the FOCEi contractions hold at k21 == k31 and next to it", {
+  for (gap in c(0, 1e-8, 1e-4)) {
+    th <- c(4, 40, 8, 80, 3, 30 / (1 + gap), 1)
+    for (sc in .eaScn) {
+      rec <- .eaRec(sc, 1L)
+      n <- nrow(rec)
+      for (lane in list(0L, 0:6)) {
+        o <- .lcAdjObs(3L, 1L, 1L, th, lane, rec, sin(seq_len(n)), cos(seq_len(n * length(lane))))
+        for (i in 1:3) {
+          expect_equal(o[[i]], o[[i + 3]], tolerance = 1e-9, info = paste(gap, sc, length(lane), i))
+        }
+      }
+    }
+  }
 })
 
 test_that("the FOCEi contractions of the central amount equal the second-order forward lanes", {
@@ -204,35 +89,6 @@ test_that("the FOCEi contractions of the central amount equal the second-order f
         expect_equal(o$H, o$H0, tolerance = 1e-9, info = info)
         expect_equal(o$p, o$p0, tolerance = 1e-9, info = info)
       }
-    }
-  }
-})
-
-# a carried steady state (rxode2 ss = 2, column 9) is added to the amounts the record starts from: the slot bars equal
-# the forward lanes, and its lag shifts only the added steady state
-test_that("a carried steady state: slot bars and lag bar", {
-  for (nm in c("P1", "P2", "P3", "IV2")) {
-    m <- .eaTheta[[nm]]
-    nA <- m$ncmt + m$oral
-    for (sc in c("ss1", "ss2")) {
-      rec <- cbind(.eaRec(sc, m$oral), 0)
-      rec[9, 9] <- 1
-      seed <- .eaSeed(rec, nA, length(m$lane))
-      o <- .eaRun(m, rec, seed)
-      info <- paste(nm, sc)
-      expect_equal(o$pbar, o$ref, tolerance = 1e-9, info = info)
-      rec0 <- rec
-      rec0[9, 9] <- 0
-      expect_false(isTRUE(all.equal(o$S, .eaObj(m, rec0, seed))), info = info)
-      nr <- nrow(rec)
-      b <- o$rbar[(seq_len(2) - 1) * nr + 9, , drop = FALSE]
-      h <- 1e-4
-      recU <- recD <- rec
-      recU[8, 1] <- recU[8, 1] + h
-      recU[9, 1] <- recU[9, 1] - h
-      recD[8, 1] <- recD[8, 1] - h
-      recD[9, 1] <- recD[9, 1] + h
-      expect_equal(b[, 2], (.eaObj(m, recU, seed) - .eaObj(m, recD, seed)) / (2 * h), tolerance = 1e-7, info = info)
     }
   }
 })

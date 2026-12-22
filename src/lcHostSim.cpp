@@ -31,7 +31,7 @@ extern "C" void linCmtFreeInd(rx_solving_options_ind *ind);
 extern "C" void linCmtBindFree(rx_solving_options_ind *ind);
 extern "C" void linCmtAdjTape(rx_solving_options_ind *ind, int on);
 extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n);
-extern "C" int linCmtAdjSweep(rx_solving_options_ind *ind, linCmtAdjArgs *a);
+extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a);
 
 // One struct per host prefix, with exactly the listed fields
 #define LCSIM_FLD_(s, f, t, d) LCSIM_##s(f, t, d)
@@ -441,14 +441,12 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 
 // the costate sweep request (read from R before bind()) and its result (made into R objects after unbind())
 struct lcSimAdjReq {
-  std::vector<double> th, seed;
+  std::vector<double> th, wH, wA;
   std::vector<int> lane, obsRow;
-  int nSet = 0;
 };
 struct lcSimAdjRes {
-  std::vector<double> pb, rb;
-  std::vector<int> ti;
-  int nt = 0, why = 0, ok = 0, N = 0, nSet = 0;
+  std::vector<double> g, H, p;  // [obs][lane], [lane][lane], [lane]
+  int ok, why;
 };
 static lcSimAdjReq lcSimAdjRead(List adj, int ncmt, int oral0);
 static lcSimAdjRes lcSimAdj(lcSim& sim, const lcSimAdjReq& q);
@@ -523,7 +521,7 @@ struct lcSimTapeRun {
 //' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 //'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 //'   send it
-//' @param adj list (th, lane, nSet, obsRow, seed) for the costate sweep entry on the tape, or empty
+//' @param adj list (th, lane, obsRow, wH, wA) for the costate sweep entry on the tape, or empty
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
 //'   value), `state` (solve buffer, one row per record) and `calls` (output
 //'   pass results of `calls`, one row per record)
@@ -584,55 +582,53 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                       _["calls"] = callOut, _["tape"] = tr.tapeList(sim), _["adj"] = tr.adjList());
 }
 
-// adj: th, lane, nSet, obsRow (record indices), seed (the layout of linCmtAdjApi.h); lengths are checked here, the
-// values (counts, lanes, rows) by the entry
+// adj: th, lane, obsRow (record indices), wH [obs], wA [lane][obs]; lengths are checked here, the values (lanes, rows)
+// by the entry
 static lcSimAdjReq lcSimAdjRead(List adj, int ncmt, int oral0) {
   lcSimAdjReq q;
-  NumericVector th = adj["th"], seed = adj["seed"];
-  IntegerVector lane = adj["lane"], obsRow = adj["obsRow"];
-  q.nSet = as<int>(adj["nSet"]);
-  const size_t nA = ncmt + oral0;
-  // too short would be read past; nSet < 1 is left to the entry, which refuses it
-  if (th.size() < 2 * ncmt + oral0 ||
-      (size_t)seed.size() < (size_t)std::max(q.nSet, 0) * obsRow.size() * nA * (1 + lane.size())) {
-    Rcpp::stop("linCmtHostSim: adj inputs too short");
+  q.th = as<std::vector<double> >(adj["th"]);
+  q.wH = as<std::vector<double> >(adj["wH"]);
+  q.wA = as<std::vector<double> >(adj["wA"]);
+  q.lane = as<std::vector<int> >(adj["lane"]);
+  q.obsRow = as<std::vector<int> >(adj["obsRow"]);
+  if (q.th.size() < (size_t)(2 * ncmt + oral0) || q.wH.size() != q.obsRow.size() ||
+      q.wA.size() != q.obsRow.size() * q.lane.size()) {
+    Rcpp::stop("linCmtHostSim: adj inputs of the wrong length");
   }
-  q.th.assign(th.begin(), th.end());
-  q.seed.assign(seed.begin(), seed.end());
-  q.lane.assign(lane.begin(), lane.end());
-  q.obsRow.assign(obsRow.begin(), obsRow.end());
   return q;
 }
 
-// The entry linCmtAdjSweep on the simulated subject's tape (bound; no R allocation)
+struct lcSimAdjCtx { const lcSimAdjReq *q; lcSimAdjRes *r; };
+static int lcSimAdjSeed(void *ctx, const double *g, double *wH, double *wA) {
+  lcSimAdjCtx& c = *(lcSimAdjCtx*)ctx;
+  std::copy(g, g + c.r->g.size(), c.r->g.begin());
+  std::copy(c.q->wH.begin(), c.q->wH.end(), wH);
+  std::copy(c.q->wA.begin(), c.q->wA.end(), wA);
+  return 1;
+}
+
+// The entry linCmtAdjObs on the simulated subject's tape (bound; no R allocation)
 static lcSimAdjRes lcSimAdj(lcSim& sim, const lcSimAdjReq& q) {
   lcSimAdjRes r;
-  r.N = 2 * sim.ncmt + sim.oral0;
-  r.nSet = q.nSet;
-  linCmtAdjTapeRows((rx_solving_options_ind*)&sim.ind, &r.nt);
-  linCmtAdjArgs a;
-  r.pb.assign((size_t)q.nSet * r.N, 0.0);
-  r.rb.assign((size_t)q.nSet * r.nt * 7, 0.0);
-  r.ti.assign(r.nt, 0);
+  const size_t nL = q.lane.size();
+  r.g.assign(q.wA.size(), 0.0);
+  r.H.assign(nL * nL, 0.0);
+  r.p.assign(nL, 0.0);
+  lcSimAdjCtx c{&q, &r};
+  linCmtAdjObsArgs a = linCmtAdjObsArgs();
   a.ncmt = sim.ncmt; a.oral = sim.oral0; a.trans = sim.trans; a.th = q.th.data();
-  a.nLane = (int)q.lane.size(); a.lane = q.lane.data(); a.nSet = q.nSet; a.nObs = (int)q.obsRow.size();
-  a.obsRow = q.obsRow.data(); a.seed = q.seed.data(); a.pbar = r.pb.data(); a.rbar = r.rb.data();
-  a.tapeIdx = r.ti.data();
-  r.ok = linCmtAdjSweep((rx_solving_options_ind*)&sim.ind, &a);
+  a.nLane = (int)nL; a.lane = q.lane.data(); a.nObs = (int)q.obsRow.size(); a.obsRow = q.obsRow.data();
+  a.seed = lcSimAdjSeed; a.ctx = &c; a.H = r.H.data(); a.p = r.p.data();
+  r.ok = linCmtAdjObs((rx_solving_options_ind*)&sim.ind, &a);
   r.why = a.why;
   return r;
 }
 
-// pbar [nSet x slot], rbar [(nSet * nTape) x 7], nTape, tapeIdx, why, ok
+// g [lane x obs], H [lane x lane], p [lane], why, ok
 static List lcSimAdjList(const lcSimAdjRes& r) {
-  NumericMatrix P(r.nSet, r.N), Rb(r.nSet * r.nt, 7);
-  for (int s = 0; s < r.nSet; s++) {
-    for (int l = 0; l < r.N; l++) P(s, l) = r.pb[(size_t)s * r.N + l];
-    for (int k = 0; k < r.nt; k++)
-      for (int j = 0; j < 7; j++) Rb(s * r.nt + k, j) = r.rb[((size_t)s * r.nt + k) * 7 + j];
-  }
-  return List::create(_["pbar"] = P, _["rbar"] = Rb, _["nTape"] = r.nt,
-                      _["tapeIdx"] = IntegerVector(r.ti.begin(), r.ti.end()), _["why"] = r.why, _["ok"] = r.ok);
+  const int nL = (int)r.p.size(), nO = nL > 0 ? (int)r.g.size() / nL : 0;
+  return List::create(_["g"] = NumericMatrix(nL, nO, r.g.begin()), _["H"] = NumericMatrix(nL, nL, r.H.begin()),
+                      _["p"] = r.p, _["why"] = r.why, _["ok"] = r.ok);
 }
 
 // linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's default stride (no -39)
