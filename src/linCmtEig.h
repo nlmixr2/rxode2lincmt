@@ -505,8 +505,6 @@ namespace lck {
       for (int c = 0; c < NC; ++c) cmadd(sw.u[j], sy[1 + c], s.V[c][j]);
     cadd(sw.ud, sy[0]);
   }
-  // no dose or event-time bars wanted (fixed doses): they are not computed
-  struct EigNoBar {};
   // the steady-state start of a record; a carried one leaves the costate of the amounts it was added to as it is
   template <int NC, class T, class C> void eigSsRecAdj(const Rec& rc, const T *wk, EigSweep<NC, T, C>& sw,
                                                        EigRecBar<T, C> *b) {
@@ -531,11 +529,6 @@ namespace lck {
       const Rec& rc = R[k];
       seedFn(k, sy);
       eigSeed<NC>(s, sy, sw);
-      if constexpr (std::is_same<typename std::decay<BarFn>::type, EigNoBar>::value) {
-        sw.interval(rc.dt, rc.rd, rc.rc, &w[k * S], nullptr);
-        if (rc.ss != 0) eigSsRecAdj<NC>(rc, rc.carry ? &ws[k * S] : &w[k * S], sw, (EigRecBar<T, C> *)nullptr);
-        continue;
-      } else {
       czero(bar.rc); czero(bar.rd); czero(bar.stop); czero(bar.ssStop);
       sw.interval(rc.dt, rc.rd, rc.rc, &w[k * S], &bar);
       // a carried steady state: its lag moves only the steady state added, not the amounts it was added to
@@ -543,7 +536,6 @@ namespace lck {
       eigStartBars<NC>(s, rc, wk, sw.u, sw.ud, bar);
       if (rc.ss != 0) eigSsRecAdj<NC>(rc, wk, sw, &bar);
       barFn(k, bar, rc.ss != 0 || rc.amt != 0.0, rc.rd != 0.0 || rc.rc != 0.0);
-      }
       if (hasDrop(rc)) eigDropAdj<NC>(s, rc, sw.u, sw.ud);
     }
     eigMapBars<NC>(s, sw.M, Ab);

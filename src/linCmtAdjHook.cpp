@@ -299,14 +299,18 @@ namespace {
 
 namespace {
   // both runs over the records in.rec; row: the record of every observation (-1: none)
-  bool obsRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {
-    lck::ObsSweep k(in);
+  template <int n> bool obsRunN(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {
+    lck::ObsSweep<n> k(in);
     const size_t nw = row.size() * in.nLane;
     std::vector<double> g(nw, 0.0), wA(nw, 0.0), wH(row.size(), 0.0);
     k.run(row, g.data());
     if (!a->seed(a->ctx, g.data(), wH.data(), wA.data())) return false;
     k.sweep(row, wH.data(), wA.data(), a->H, a->p);
     return true;
+  }
+  bool obsRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {
+    if (in.ncmt == 1) return obsRunN<1>(in, row, a);
+    return in.ncmt == 2 ? obsRunN<2>(in, row, a) : obsRunN<3>(in, row, a);
   }
 }  // namespace
 
