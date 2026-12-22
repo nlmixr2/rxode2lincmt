@@ -16,7 +16,8 @@
   passes,
   ssIn = NULL,
   ssTauIn = NULL,
-  ssVarIn = NULL
+  ssVarIn = NULL,
+  locf = FALSE
 )
 }
 \arguments{
@@ -49,6 +50,10 @@ Each may instead hold one such block per record, record-major.}
 \item{ssIn, ssTauIn, ssVarIn}{per-record steady-state type, interval and
 infusion duration or bolus amount as for \code{.linCmtHostSim()} (\code{NULL}:
 none), into the record's dose compartment}
+
+\item{locf}{solve each record's interval with the previous record's
+parameters, as rxode2 does with \code{covsInterpolation = "locf"} (needs
+\code{trans} 1); \code{val} stays over the record's own volume}
 }
 \value{
 list with \code{val} (solve pass value per record) and \code{passes}, per

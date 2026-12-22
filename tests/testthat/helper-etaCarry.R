@@ -35,7 +35,7 @@
 
 # ss: NULL or data.frame(type, tau, var) as for .hsRun() (the steady state
 # goes into the record's dose compartment)
-.ecRun <- function(ev, theta, ncmt, oral0, passes, ss = NULL) {
+.ecRun <- function(ev, theta, ncmt, oral0, passes, ss = NULL, locf = FALSE) {
   .linCmtEtaCarrySim(
     as.double(ev$time),
     as.integer(ev$cmt),
@@ -48,7 +48,8 @@
     passes,
     if (is.null(ss)) NULL else as.integer(ss$type),
     if (is.null(ss)) NULL else as.double(ss$tau),
-    if (is.null(ss)) NULL else as.double(ss$var)
+    if (is.null(ss)) NULL else as.double(ss$var),
+    locf
   )
 }
 
@@ -100,9 +101,13 @@
 # central finite differences of the advanced concentration (linCmtA()'s
 # `val`) in the first nE directions: list(C1 = records x nE, C2 = records x
 # nE x nE)
-.ecFd <- function(ev, theta, ncmt, oral0, layout, nE, h1 = 1e-5, h2 = 1e-3, ss = NULL) {
+.ecFd <- function(ev, theta, ncmt, oral0, layout, nE, h1 = 1e-5, h2 = 1e-3, ss = NULL, locf = FALSE) {
   .val <- function(eta) {
     .x <- .ecAt(ev, theta, layout, eta, ncmt, oral0, ss)
+    if (locf) {
+      # .hsRun() solves an interval with the record's own parameters only
+      return(.ecRun(.x$ev, .x$theta, ncmt, oral0, list(), .x$ss, locf)$val)
+    }
     .hsRun(.x$ev, .x$theta, ncmt, oral0, ss = .ecSsFull(.x$ss, .x$ev))$val
   }
   .u <- function(a, h) {
@@ -147,16 +152,28 @@
   list(C1 = pass$C1[, seq_len(nE), drop = FALSE], C2 = .c2)
 }
 
+# the layout of CL = tvCL cov exp(eta_1), V = tvV cov exp(eta_2) (cov within
+# theta): the derivatives change with the record's parameters
+.ecLayoutExp <- function(theta) {
+  .ecRows(lapply(seq_len(nrow(theta)), function(.i) {
+    .p <- theta[.i, 1:2]
+    .ecLayout(
+      data.frame(r = 0:1, a = 0:1, g = .p),
+      data.frame(r = 0:1, a = 0:1, b = 0:1, g = .p)
+    )
+  }))
+}
+
 # the carry against finite differences on every advanced record
-.ecExpectFd <- function(cs, ncmt, oral0, layout, nE, before = list()) {
-  .r <- .ecRun(cs$ev, cs$theta, ncmt, oral0, c(before, list(layout)), cs$ss)
+.ecExpectFd <- function(cs, ncmt, oral0, layout, nE, before = list(), locf = FALSE) {
+  .r <- .ecRun(cs$ev, cs$theta, ncmt, oral0, c(before, list(layout)), cs$ss, locf)
   .p <- .r$passes[[length(before) + 1L]]
   if (length(before) == 0L) {
     # driven by the solve's own calc_lhs pass, the carry is the output pass's
     testthat::expect_equal(.r$inSolve, .p, tolerance = 1e-12)
   }
   .c <- .ecCarry(.p, nE)
-  .fd <- .ecFd(cs$ev, cs$theta, ncmt, oral0, layout, nE, ss = cs$ss)
+  .fd <- .ecFd(cs$ev, cs$theta, ncmt, oral0, layout, nE, ss = cs$ss, locf = locf)
   .w <- !is.na(.r$val)
   testthat::expect_true(sum(.w) > 5L)
   testthat::expect_equal(.c$C1[.w, ], .fd$C1[.w, ], tolerance = 1e-6)
