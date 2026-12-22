@@ -18,6 +18,12 @@
 
 ## Performance
 
+- The lag reads of `linCmtB()` (`which1 = -3`, `-9`, `-12` to `-14`) are no
+  longer `NA` for a regimen with a steady-state infusion (`ss = 1` or `2` with
+  a rate or duration, or a constant infusion): rxode2 keeps the infusion rate
+  in force there, so the reads are exact.  Before, the sensitivity to an
+  estimated lag was `NaN` in such a model.
+
 - One templated modal-form kernel with divided differences now solves every
   `linCmt()` model (1, 2 and 3 compartments, oral and IV, infusions, steady
   states, time-varying parameters).  It replaces the closed-form families, the

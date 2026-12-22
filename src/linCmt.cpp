@@ -46,20 +46,12 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 //
 // The dose-time sensitivity (linCmtB which1 = -3) needs dA/dt, which includes
 // the infusion rate feeding the LINEAR system (ind->InfusionRate +
-// op->linOffset), so only a steady-state infusion into a linCmt() compartment
-// matters -- one into a mixed model's ODE compartment never touches that
-// slice and must not refuse the answer.  A regular (non-SS) infusion's rate is recovered at
-// output time via the linCmtRateHist cache (see linCmtBRateSlot() /
-// linCmtBdoseTime() below, nlmixr2/rxode2#1236).  A steady-state infusion
-// establishes its amounts analytically (handleSSinf8()/solveSSinf(), setting
-// ind->linSS only transiently around that single call) and, for a one-shot
-// SS dose with no following schedule, deliberately leaves ind->InfusionRate
-// at 0 afterward -- the closed-form amount is exact but is not the limit of
-// an ongoing rate, so -dA/dt is not well defined by the cache at the SS
-// dose's own index; report NA there instead of a value that depends on
-// solve-order happenstance.  A steady-state BOLUS (linCmtSsBolus) never
-// touches InfusionRate and is unaffected -- it stays exact (see
-// test-lincmt-dose-time-sens.R).
+// op->linOffset).  rxode2 keeps that rate in force at every record, at a
+// steady-state infusion too (the running infusion, the ones overlapping it
+// and a constant one), and the linCmtRateHist cache returns it on a re-query
+// (see linCmtBRateSlot() / linCmtBdoseTime() below, nlmixr2/rxode2#1236).  So
+// a steady state needs no case of its own: the periodic solution moves with
+// the delay like any other.
 //
 // Dosed compartments:
 //
@@ -86,24 +78,11 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 // direction (a loud NA, not a wrong number).
 //
 // Both answers come out of ONE pass over ind->idose.
-// `ssInfMask` (optional, may be NULL) narrows the steady-state-infusion
-// answer to the compartments it actually reaches, which the PER-COMPARTMENT
-// modes (which1 = -9/-10) can use to refuse only the affected origin instead
-// of the whole model.  `unsplit` (optional) reports whether the regimen
-// carries a record the decomposition cannot follow at all -- one that changes
-// a compartment holding several origins' mass in a way the amounts alone
-// cannot divide among them, so the whole decomposition, not just one row of
-// it, stops being recoverable (see linCmtBorigin()):
-//
-//   REPLACE / MULTIPLY  rewrites or rescales a compartment outright.
-//   ss = 2 (EVID0_SS2 / EVID0_SS20)  ADDS a steady state to whatever was
-//     already there, so the result is neither a fresh SS solution to
-//     attribute to the SS compartment nor a dose the amounts reveal.
 static inline void linCmtDoseScan(rx_solving_options_ind *ind,
                                   rx_solving_options *op,
                                   int *dosedMask, int *ssInf,
-                                  int *ssInfMask = NULL, int *unsplit = NULL) {
-  int mask = 0, ss = 0, ssMask = 0, rm = 0;
+                                  int *unsplit = NULL) {
+  int mask = 0, ss = 0, rm = 0;
   int nLin = OPT(op, numLin) < 31 ? OPT(op, numLin) : 31;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     int wh, cmt, wh100, whI, wh0;
@@ -114,7 +93,6 @@ static inline void linCmtDoseScan(rx_solving_options_ind *ind,
          wh0 == EVID0_SS2 || wh0 == EVID0_SSINF) &&
         whI != EVIDF_NORMAL && whI != EVIDF_REPLACE && whI != EVIDF_MULT) {
       ss = 1;
-      ssMask |= (1 << c);
     }
     if (whI == EVIDF_REPLACE || whI == EVIDF_MULT ||
         wh0 == EVID0_SS2 || wh0 == EVID0_SS20) {
@@ -127,7 +105,6 @@ static inline void linCmtDoseScan(rx_solving_options_ind *ind,
   }
   *dosedMask = mask;
   *ssInf = ss;
-  if (ssInfMask != NULL) *ssInfMask = ssMask;
   if (unsplit != NULL) *unsplit = rm;
 }
 
@@ -1395,7 +1372,7 @@ struct linCmtLagView {
 
 // Is the one-shared-delay read decided without the system's own arithmetic?  true with *val set
 // to NA_REAL (a call that does not describe the model, a mixed regimen without a readable
-// lagged state, no recoverable rate, a steady-state infusion) or to an exact 0 (no dose reaches a lagged
+// lagged state, no recoverable rate) or to an exact 0 (no dose reaches a lagged
 // compartment).  false: the caller computes the read.
 static inline bool linCmtBlagGate(stan::math::linCmtStan &lc, int nAmt,
                                   rx_solving_options_ind *ind, rx_solving_options *op,
@@ -1419,8 +1396,7 @@ static inline bool linCmtBlagGate(stan::math::linCmtStan &lc, int nAmt,
       // No dose reaches a lagged compartment, so the amounts do not depend on
       // the delay at all: the derivative is exactly 0, whatever the rest of
       // the regimen looks like.  (The IV arm of a paired IV/oral design lands
-      // here, and it is exact even for the steady-state infusion refused
-      // below.)  This covers an individual with no linCmt() dose at all,
+      // here.)  This covers an individual with no linCmt() dose at all,
       // whose amounts are whatever the initial conditions put there -- those
       // are not delayed either, so -dA/dt would be a nonzero answer to a
       // question whose answer is 0.
@@ -1434,7 +1410,7 @@ static inline bool linCmtBlagGate(stan::math::linCmtStan &lc, int nAmt,
     if (lv != NULL && !lv->ok) return true;
     if ((dosed & ~OPT(op, linCmtLagMask)) != 0 && lv == NULL) return true;
   }
-  return rate == NULL || ssInf;
+  return rate == NULL;
 }
 
 // The lag reads' range of which2: which1 = -3 / -14 take -3 (the concentration) or a row;
@@ -1936,8 +1912,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
 // the decomposition cannot follow (a REPLACE/MULTIPLY into the linCmt() block,
 // or an ss = 2 steady state, which ADDS to whatever was already there -- see
 // linCmtDoseScan()), or -- for which1 = -9 -- a rate that could not be
-// recovered or a steady-state infusion into q itself (its rate is not carried
-// past the SS solve; see linCmtDoseScan()).
+// recovered.
 #define RX_LINCMT_ORIGIN_W2   8
 #define RX_LINCMT_ORIGIN_CONC 7
 // Is this a call the decomposition can answer, and which (origin, output) does
@@ -1965,14 +1940,11 @@ static inline bool linCmtOriginDecode(stan::math::linCmtStan &lc, const double *
 // Can this individual's regimen be split into origins at all?  A REPLACE or
 // MULTIPLY into the linCmt() block, or an ss = 2 steady state, changes a
 // compartment holding several origins' mass in a way the amounts alone cannot
-// divide among them -- see linCmtDoseScan().  `ssInfQ` additionally reports a
-// steady-state infusion reaching origin `q`, whose rate is not carried past
-// the SS solve.
+// divide among them -- see linCmtDoseScan().
 static inline bool linCmtOriginFollows(rx_solving_options_ind *ind,
-                                       rx_solving_options *op, int q, int *ssInfQ) {
-  int dosed, ssInf, ssInfMask, unsplit;
-  linCmtDoseScan(ind, op, &dosed, &ssInf, &ssInfMask, &unsplit);
-  if (ssInfQ != NULL) *ssInfQ = (ssInfMask & (1 << q)) != 0;
+                                       rx_solving_options *op) {
+  int dosed, ssInf, unsplit;
+  linCmtDoseScan(ind, op, &dosed, &ssInf, &unsplit);
   return unsplit == 0;
 }
 
@@ -2023,12 +1995,11 @@ static inline double linCmtBorigin(stan::math::linCmtStan &lc,
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) {
     return NA_REAL;
   }
-  int ssInfQ = 0;
-  if (!linCmtOriginFollows(ind, op, q, &ssInfQ)) return NA_REAL;
+  if (!linCmtOriginFollows(ind, op)) return NA_REAL;
   if (which1 == -10) {
     return linCmtOriginAmount(lc, origin, th, oral0, q, out);
   }
-  if (rate == NULL || ssInfQ) return NA_REAL;
+  if (rate == NULL) return NA_REAL;
   return linCmtOriginDoseTime(lc, origin, th, rate, ncmt, oral0, trans, q, out, ka);
 }
 
@@ -2057,7 +2028,7 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) {
     return NA_REAL;
   }
-  if (!linCmtOriginFollows(ind, op, j, NULL)) return NA_REAL;
+  if (!linCmtOriginFollows(ind, op)) return NA_REAL;
   return linCmtOriginAmount(lc, P, th, oral0, j, out);
 }
 
@@ -2903,7 +2874,7 @@ static inline const linCmtLagView *linCmtLagViewGet(linB_t &lcb, rx_solving_opti
   const int lm = v.lagMixed >= 0 ? v.lagMixed : linCmtLagMixed(ind, op, m);
   if (lm != 1) return NULL;
   lv.ok = m > 0 && m <= RX_LINCMT_ORIGIN_MAX && v.seeded == 1 && v.LJ != NULL &&
-    linCmtOriginFollows(ind, op, 0, NULL);
+    linCmtOriginFollows(ind, op);
   for (int i = 0; lv.ok && i < m*7; ++i) lv.ok = std::isfinite(v.LJ[i]);
   if (!lv.ok) return &lv;
   linCmtLagAmounts(v.O, OPT(op, linCmtLagMask), m, lv.a);
@@ -3111,7 +3082,7 @@ static inline int linCmtSecondOrderUnsupported(rx_solving_options_ind *ind,
                                                rx_solving_options *op,
                                                int ssCounts) {
   int dosed = 0, ssInf = 0, rm = 0;
-  linCmtDoseScan(ind, op, &dosed, &ssInf, NULL, &rm);
+  linCmtDoseScan(ind, op, &dosed, &ssInf, &rm);
   // The eta-space carry (ssCounts) applies replace and multiply records
   // itself (linCmtBetaSentinel); an added steady state (ss = 2) it does not.
   if (rm && !ssCounts) return 1;

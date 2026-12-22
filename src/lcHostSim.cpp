@@ -164,7 +164,8 @@ struct lcSim {
       ix[i] = i;
       if (doseCmt[i] >= 0) {
         int inf = doseRate[i] != 0.0;
-        evid[i] = lcSimEvid(doseCmt[i], inf);
+        // an ss record carries rxode2's EVID0_SS flag, as the regimen scan reads it
+        evid[i] = lcSimEvid(doseCmt[i], inf) + (ss[i] != 0 ? EVID0_SS - EVID0_REGULAR : 0);
         dose[i] = inf ? doseRate[i] : doseAmt[i];
         idose.push_back(i);
       }
