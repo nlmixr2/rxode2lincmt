@@ -12,7 +12,9 @@
   infusion doses, oral, one to three compartments, steady-state records in the kernel.  The entries are registered
   with `R_RegisterCCallable()`; nothing in the forward solve changes.  Values agree with the forward sensitivity
   lanes to 1e-12.  Reset, replace, multiply and compartment-off records, doses
-  into any compartment and (in `linCmtAdjObs()`) several doses on one record are transposed.  Refused (`why = 4`):
+  into any compartment and (in `linCmtAdjObs()`) several doses on one record are transposed.  A multiply
+  record scales by `f()` times its amount, as rxode2 applies it (from rxode2's `rxode2LinCmtDoseRec()`; without it
+  such a subject is refused).  Refused (`why = 4`):
   a depot steady-state infusion next to a central rate.
 - `linCmtAdjObs()` takes bioavailability, lag time, rate and duration of a dose as more parameters next to the slots
   (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).
