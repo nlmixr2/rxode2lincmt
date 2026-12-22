@@ -1,11 +1,13 @@
 #ifndef __LINCMTADJDOSE_H__
 #define __LINCMTADJDOSE_H__
-// The dosing records of one subject whose f(), alag(), rate() or dur() carry an eta, as the event list of
-// linCmtAdjObs.h.  A dose parameter is a lane next to the slots of the kernel (its kind and compartment, laneDose()).
+// The dosing records of one subject as a list of events and steps, for the one jump rule of linCmtAdjObs.h; nothing here
+// is about a backward run.  An estimated f(), alag(), rate() or dur() is a lane next to the slots of the kernel (its kind
+// and compartment, laneDose()).
 // One event moves the amounts and the infusion rates b at the time t:
 //   x+ = (1 - drop) x- + d e_cmt,   b+ = b- + r,   with d, drop, r and t functions of the lanes of its compartment;
 // between two events the amounts follow x' = K x + b, so a lane also enters through b while an infusion runs.
 #include "linCmtTape.h"
+#include <algorithm>
 #include <vector>
 
 namespace lck {
@@ -29,8 +31,10 @@ namespace lck {
     double t1[4] = {0.0}, d1[4] = {0.0}, m1[4] = {0.0}; // first derivatives: time, d and the kept share 1 - drop
     double t2[4][4] = {{0.0}};                          // second derivatives of the time (d and drop are linear)
     int b0 = 0, b1 = 0;                                 // the rates before and after (DoseSeq::rate)
+    bool drops = false;                                 // any drop
   };
-  struct DoseSeg { double dt = 0.0; int b = 0, e0 = 0, e1 = 0; };  // the events [e0, e1), then a step of dt at rates b
+  // the events [e0, e1), a steady state (ss: its record, -1 without), then a step of dt at rates b
+  struct DoseSeg { double dt = 0.0; int b = 0, e0 = 0, e1 = 0, ss = -1; };
 
   struct DoseSeq {
     int mk = 0, m = 0;                                  // kernel lanes (first), all lanes
@@ -44,6 +48,29 @@ namespace lck {
     static const double *r1(const double *b, int z) { return b + 2 * (1 + z); }
     const double *r2(const double *b, int z, int y) const { return b + 2 * (1 + (m - mk) * (1 + z) + y); }
   };
+
+  // the records of a solve without an estimated dose parameter (their doses and rates hold f(), lag and length): events
+  // without lanes
+  inline void doseSeqOf(const std::vector<Rec>& R, int nSlot, DoseSeq& q) {
+    q.mk = q.m = nSlot;
+    q.seg.resize(R.size()); q.ev.clear(); q.rb.resize(2 * R.size());
+    auto put = [&](const Rec& r, int cmt, double d, bool drops) {
+      q.ev.emplace_back();
+      DoseEv& e = q.ev.back();
+      e.cmt = cmt; e.d = d; e.drops = drops;
+      if (drops) std::copy(r.drop, r.drop + 4, e.drop);
+    };
+    for (size_t k = 0; k < R.size(); ++k) {
+      const Rec& r = R[k];
+      DoseSeg& s = q.seg[k];
+      s.dt = r.dt; s.b = (int)k; s.ss = r.ss != 0 ? (int)k : -1; s.e0 = (int)q.ev.size();
+      q.rb[2 * k] = r.rd; q.rb[2 * k + 1] = r.rc;
+      const bool drops = hasDrop(r);
+      if (drops || (r.ss == 0 && r.amt != 0.0)) put(r, r.cmt, r.ss == 0 ? r.amt : 0.0, drops);
+      for (int i = 0; i < TAPE_N && r.ss == 0; ++i) if (r.more[i] != 0.0) put(r, i, r.more[i], false);
+      s.e1 = (int)q.ev.size();
+    }
+  }
 
   class DoseBuild {
     DoseSeq& q;
@@ -152,6 +179,7 @@ namespace lck {
       inf.push_back(r.type >= DoseRec::FIXED_RATE && r.type < DoseRec::STOP ? f : Inf());
       fixedRate.push_back(r.type == DoseRec::FIXED_RATE);
       e.b1 = cur;
+      for (double x : e.drop) e.drops = e.drops || x != 0.0;
       q.ev.push_back(e);
     }
     // the step after the events so far

@@ -227,9 +227,6 @@ namespace lck {
     if (s.oral && cmt == 0) cur[0] += amt;
     else for (int j = 0; j < s.nc; ++j) cur[1 + j] += s.L[j][cmt - s.oral] * amt;
   }
-  inline bool hasDrop(const Rec& r) {
-    return r.drop[0] != 0.0 || r.drop[1] != 0.0 || r.drop[2] != 0.0 || r.drop[3] != 0.0;
-  }
   // remove the dropped share of each physical amount (depot cur[0], modes cur[1..])
   template <int NC, class T> void eigDrop(const EigSys<T>& s, const Rec& r, T *cur) {
     if (s.oral && r.drop[0] != 0.0) cur[0] = cur[0] * (1.0 - r.drop[0]);
