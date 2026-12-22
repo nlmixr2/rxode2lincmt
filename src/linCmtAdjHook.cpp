@@ -300,12 +300,14 @@ namespace {
 namespace {
   // both runs over the records in.rec; row: the record of every observation (-1: none)
   template <int n> bool obsRunN(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {
-    lck::ObsSweep<n> k(in);
+    static thread_local lck::ObsScratch w;
+    static thread_local std::vector<typename lck::ObsSweep<n>::St> start;
+    lck::ObsSweep<n> k(in, w, start);
     const size_t nw = row.size() * in.nLane;
-    std::vector<double> g(nw, 0.0), wA(nw, 0.0), wH(row.size(), 0.0);
-    k.run(row, g.data());
-    if (!a->seed(a->ctx, g.data(), wH.data(), wA.data())) return false;
-    k.sweep(row, wH.data(), wA.data(), a->H, a->p);
+    w.g.assign(nw, 0.0); w.wA.assign(nw, 0.0); w.wH.assign(row.size(), 0.0);
+    k.run(row, w.g.data());
+    if (!a->seed(a->ctx, w.g.data(), w.wH.data(), w.wA.data())) return false;
+    k.sweep(row, w.wH.data(), w.wA.data(), a->H, a->p);
     return true;
   }
   bool obsRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {

@@ -91,6 +91,20 @@ namespace lck {
     double P1[3][3], Pd[3][3], G1[3], Gd[3], K1[3], Kd[3], Q1[3], Qd[3], D1, DD1, DDD1, DDDd;  // see ObsSweep::row
   };
 
+  // elements that stay allocated between subjects; references stay valid
+  template <class T> struct ObsPool {
+    std::deque<T> v;
+    size_t used = 0;
+    T& next() {
+      if (used == v.size()) v.emplace_back();
+      return v[used++];
+    }
+  };
+  struct ObsScratch {                                   // one per thread
+    ObsPool<ObsTab> tab;
+    ObsPool<ObsRow> rows;                               // per distinct (dt, rates)
+    std::vector<double> g, wA, wH;
+  };
   template <int n> struct ObsSweep {                    // n: modes
     enum { D = ObsTab::DEP, U = ObsTab::ONE, M = ADJ_MAXQ };
     struct X { double d, w[3]; };                       // depot and modes of one vector
@@ -102,13 +116,15 @@ namespace lck {
     EigSys<double> s;
     Micro<AdjJet2> m2;
     double B[M][3][3], c[3];                            // L K_s V; ka L e_central
-    std::deque<ObsTab> tab;
-    std::deque<ObsRow> rows;                            // per distinct (dt, rates)
-    std::vector<St> st;                                 // start of every row
+    ObsPool<ObsTab>& tab;
+    ObsPool<ObsRow>& rows;
+    std::vector<St>& st;                                // start of every row
     // accumulators: h with T_r and with x (first and second order), a_s with x, mu and the sum over s
     double HT[M][3][3], HTd[M], Hx[3][3], Hz[3][3][3], Hp[3][3], Hk, Ax[M][3][3], P[3][3], Pk;
 
-    ObsSweep(const AdjIn& i) : in(i), R(*i.rec), m(i.nLane), m2(slotMicro(i)) {
+    ObsSweep(const AdjIn& i, ObsScratch& w, std::vector<St>& start)
+      : in(i), R(*i.rec), m(i.nLane), m2(slotMicro(i)), tab(w.tab), rows(w.rows), st(start) {
+      tab.used = rows.used = 0;
       makeEig(adjMicroD(in.ncmt, in.oral, in.trans, in.th), s);
       for (int j = 0; j < n; ++j) c[j] = in.oral ? s.ka * s.L[j][0] : 0.0;
       for (int e = 0; e < m; ++e) {
@@ -147,10 +163,10 @@ namespace lck {
       K[2][0] = k13; K[2][1] = 0.0; K[2][2] = -k31;
     }
     const ObsTab& table(double dt, bool one) {
-      for (const ObsTab& t : tab) if (t.dt == dt && (t.E[U] == 1.0) == one) return t;
+      for (size_t i = 0; i < tab.used; ++i)
+        if (tab.v[i].dt == dt && (tab.v[i].E[U] == 1.0) == one) return tab.v[i];
       int use[5], k = 0;
-      tab.emplace_back();
-      ObsTab& t = tab.back();
+      ObsTab& t = tab.next();
       for (int j = 0; j < n; ++j) { t.nu[j] = s.mu[j]; use[k++] = j; }
       t.E[U] = 0.0; t.nu[D] = -s.ka; t.nu[U] = 0.0;
       if (in.oral) use[k++] = D;
@@ -159,10 +175,12 @@ namespace lck {
       return t;
     }
     const ObsRow& row(double dt, double rd, double rc) {
-      for (const ObsRow& r : rows) if (r.t->dt == dt && r.rd == rd && r.rc == rc) return r;
+      for (size_t i = 0; i < rows.used; ++i) {
+        const ObsRow& r = rows.v[i];
+        if (r.t->dt == dt && r.rd == rd && r.rc == rc) return r;
+      }
       const ObsTab& t = table(dt, rd != 0.0 || rc != 0.0);
-      rows.emplace_back();
-      ObsRow& r = rows.back();
+      ObsRow& r = rows.next();
       r = ObsRow();
       r.t = &t; r.rd = rd; r.rc = rc;
       rowModes(t, r);
