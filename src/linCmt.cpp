@@ -4065,14 +4065,6 @@ static inline int linCmtBhessFrom(linCmtBind &wsp, int idx) {
   return -1;
 }
 
-// Whether record idx itself replaces or multiplies an amount (after its row's
-// solve, so its Hessians do not hold them yet).
-static inline bool linCmtBhessOwnEvent(rx_solving_options_ind *ind, int idx) {
-  int wh, cmt, wh100, whI, wh0;
-  getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
-  return whI == EVIDF_REPLACE || whI == EVIDF_MULT;
-}
-
 // linCmtWalkEvents() on the carried Hessians: they change as the amounts do.
 // H (`from`'s, or zeros) is copied to `copy` before its first change.
 static inline bool linCmtBhessEvents(rx_solving_options_ind *ind, rx_solving_options *op,
@@ -4111,14 +4103,10 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
     wsp.hessCur = -1;
     return;
   }
-  if (from == idx && !linCmtBhessOwnEvent(ind, idx)) {
-    wsp.hessCur = idx;
-    return;
-  }
-  // The record is not the one solved: amounts have changed since (a replace,
-  // multiply or reset record, or a dose at the same time), which the
-  // concentration's Hessian reads.  A step of length 0 gives the Hessians of
-  // the amounts as they are now.
+  // Has a replace, multiply or reset record, or a dose at the same time,
+  // changed the amounts since the step?  The concentration's Hessian reads
+  // them, so a step of length 0 then gives the Hessians of the amounts as they
+  // are now.
   int m = ncmt + oral0, n = 2*ncmt + oral0;
   std::vector<double> copy;
   const double *H = NULL;
@@ -4133,7 +4121,9 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
     wsp.hessCur = -1;
     return;
   }
-  if (!linCmtSensIsAD(RXS(rx, sensType))) {
+  double central = from < 0 ? 0.0 : (getAdvan(from))[oral0];
+  if ((copy.empty() && (getAdvan(idx))[oral0] == central) ||
+      !linCmtSensIsAD(RXS(rx, sensType))) {
     wsp.hessCur = from < 0 ? idx : from;
     return;
   }
