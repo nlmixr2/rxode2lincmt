@@ -488,7 +488,8 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.originPSet = b->originPSet;
       // the adjoint tape records through a steady-state reset (the record is part of the sweep)
       keep.tapeOn = b->tapeOn; keep.tape.swap(b->tape);
-      keep.tapeOff = b->tapeOff; keep.tapeN = b->tapeN; keep.tapeBad = b->tapeBad; keep.tapeSkip = b->tapeSkip; keep.tapeIter = b->tapeIter; keep.tapeSs = b->tapeSs;
+      keep.tapeOff = b->tapeOff; keep.tapeN = b->tapeN;
+      keep.tapeBad = b->tapeBad; keep.tapeSkip = b->tapeSkip; keep.tapeIter = b->tapeIter; keep.tapeSs = b->tapeSs;
       *b = std::move(keep);
       linCmtBpubHess(*b);
       return;

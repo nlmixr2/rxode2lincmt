@@ -34,7 +34,8 @@ namespace {
   bool hookShapeOk(int nc, int o, int ns, int nl, SEXP th, SEXP rec) {
     const bool model = nc >= 1 && nc <= 3 && (o == 0 || o == 1);
     const bool counts = ns >= 1 && nl <= lck::ADJ_MAXQ;
-    const bool cols = Rf_isMatrix(rec) && (Rf_ncols(rec) == 8 || Rf_ncols(rec) == 9 || Rf_ncols(rec) == 13 || Rf_ncols(rec) == 17);
+    const int nr = Rf_isMatrix(rec) ? Rf_ncols(rec) : 0;
+    const bool cols = nr == 8 || nr == 9 || nr == 13 || nr == 17;
     return model && counts && cols && Rf_length(th) == 2 * nc + o;
   }
   bool hookLanesOk(SEXP lane, int nSlot) {
