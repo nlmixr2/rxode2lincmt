@@ -9,6 +9,7 @@
 #define USE_FC_LEN_T
 #include <R.h>
 #include <Rinternals.h>
+#include <string.h>
 #include "lcHost.h"
 
 #define LC_MINUS1_(s, f, t, d) -1,
@@ -72,11 +73,20 @@ lcIndInt_t _lcIndNAllTimes = NULL;
 lcOpInt_t _lcOpNumLinCarry = NULL;
 lcIndIntP_t _lcIndLinCmtCarryRow = NULL;
 lcIndDblP_t _lcIndLinCmtIni = NULL;
+lcDoseRec_t _lcDoseRec = NULL;
 
 static DL_FUNC lcRxode2Ptr(SEXP p, int i) {
   if (TYPEOF(p) != VECSXP || Rf_length(p) <= i) return NULL;
   SEXP e = VECTOR_ELT(p, i);
   return TYPEOF(e) == EXTPTRSXP ? R_ExternalPtrAddrFn(e) : NULL;
+}
+
+static DL_FUNC lcRxode2PtrNamed(SEXP p, const char *name) {
+  SEXP nm = Rf_getAttrib(p, R_NamesSymbol);
+  for (int i = 0; TYPEOF(nm) == STRSXP && i < Rf_length(nm); ++i) {
+    if (strcmp(CHAR(STRING_ELT(nm, i)), name) == 0) return lcRxode2Ptr(p, i);
+  }
+  return NULL;
 }
 
 SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
@@ -90,6 +100,7 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
   _lcOpNumLinCarry = all ? nCarry : NULL;
   _lcIndLinCmtCarryRow = all ? row : NULL;
   _lcIndLinCmtIni = (lcIndDblP_t) lcRxode2Ptr(p, LC_RXODE2_PTR_IND_LIN_CMT_INI);
+  _lcDoseRec = (lcDoseRec_t) lcRxode2PtrNamed(p, "rxode2LinCmtDoseRec");
   return R_NilValue;
 }
 
