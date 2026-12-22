@@ -35,7 +35,7 @@ typedef struct {
                               4 an event or dose the sweep does not follow */
 } linCmtAdjArgs;
 
-/* The FOCEi contractions of one subject with fixed doses ("linCmtAdjObs"), over the same tape: the central amount's
+/* The FOCEi contractions of one subject ("linCmtAdjObs"), over the same tape: the central amount's
  * slot derivatives g go to the caller's seed(), which fills the weights, and one backward sweep gives
  *   H[s][r] = sum_o wH[o] d2A(o)/ds dr   and   p[r] = sum_o sum_s wA[o][s] d2A(o)/ds dr   (s, r: lanes). */
 typedef struct {
@@ -50,7 +50,10 @@ typedef struct {
   void *ctx;
   double *H;               /* out, nLane * nLane */
   double *p;               /* out, nLane */
-  int why;                 /* as in linCmtAdjArgs */
+  int why;                 /* as in linCmtAdjArgs; 6: the dosing records do not give the amounts of the solve */
+  /* Lanes >= 7 are dose parameters: 7 + 4 * compartment (depot first) + 0 f(), 1 alag(), 2 rate(), 3 dur(), behind the
+   * slots; laneVal [nLane]: their values (slots: not read).  Not read without such a lane. */
+  const double *laneVal;
 } linCmtAdjObsArgs;
 #ifdef __cplusplus
 }
