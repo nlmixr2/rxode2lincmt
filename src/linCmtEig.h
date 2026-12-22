@@ -458,6 +458,8 @@ namespace lck {
       for (int c = 0; c < NC; ++c) cmadd(sw.u[j], sy[1 + c], s.V[c][j]);
     cadd(sw.ud, sy[0]);
   }
+  // no dose or event-time bars wanted (fixed doses): they are not computed
+  struct EigNoBar {};
   // seedFn(k, sy): fills the S seeds of record k; barFn(k, bar, lagOn, startOn): takes the bars of record k as soon as
   // it is done (bar.lag only holds a value when lagOn, bar.start when startOn; every other bar is zero-based)
   template <int NC, class T, class C, class SeedFn, class BarFn>
@@ -471,11 +473,17 @@ namespace lck {
       const Rec& rc = R[k];
       seedFn(k, sy);
       eigSeed<NC>(s, sy, sw);
+      if constexpr (std::is_same<typename std::decay<BarFn>::type, EigNoBar>::value) {
+        sw.interval(rc.dt, rc.rd, rc.rc, &w[k * S], nullptr);
+        if (rc.ss != 0) eigSsAdj<NC>(rc, &w[k * S], sw, (EigRecBar<T, C> *)nullptr);
+        continue;
+      } else {
       czero(bar.rc); czero(bar.rd); czero(bar.stop); czero(bar.ssStop);
       sw.interval(rc.dt, rc.rd, rc.rc, &w[k * S], &bar);
       eigStartBars<NC>(s, rc, &w[k * S], sw.u, sw.ud, bar);
       if (rc.ss != 0) eigSsAdj<NC>(rc, &w[k * S], sw, &bar);
       barFn(k, bar, rc.ss != 0 || rc.amt != 0.0, rc.rd != 0.0 || rc.rc != 0.0);
+      }
     }
     eigMapBars<NC>(s, sw.M, Ab);
     b.ka = sw.bka;

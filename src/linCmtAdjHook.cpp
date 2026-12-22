@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include "linCmtAdj.h"
+#include "linCmtAdjObs.h"
 #include "linCmtTape.h"
 #include "linCmtExt.h"
 #include "linCmtAdjApi.h"
@@ -255,4 +257,125 @@ extern "C" int linCmtAdjSweepRows(const void *rows, int nt, linCmtAdjArgs *a) {
     for (int k = 0; k < nt; ++k) a->tapeIdx[k] = tr[k].idx;
   a->why = 0;
   return 1;
+}
+
+namespace {
+  // the tape row of every observation (-1: none at or before it, nothing depends on a slot there)
+  bool obsRows(const linCmtAdjObsArgs *a, const lck::TapeRow *tr, int nt, std::vector<int>& row) {
+    int k = -1, last = -1;
+    for (int o = 0; o < a->nObs; ++o) {
+      if (a->obsRow[o] < last) return false;
+      last = a->obsRow[o];
+      while (k + 1 < nt && tr[k + 1].idx <= last) ++k;
+      row[o] = k;
+    }
+    return true;
+  }
+  bool obsArgsOk(const linCmtAdjObsArgs *a) {
+    double none = 0.0;
+    linCmtAdjArgs b = linCmtAdjArgs();
+    b.ncmt = a->ncmt; b.oral = a->oral; b.th = a->th; b.nLane = a->nLane; b.lane = a->lane; b.pbar = &none;
+    return a->nLane > 0 && a->nObs > 0 && a->obsRow && a->seed && a->H && a->p && modelOk(&b) && lanesOk(&b);
+  }
+  // lanes in chunks of at most ADJ_CHUNK, each at width 2 or 4
+  void obsChunks(const lck::AdjIn& in, const lck::Micro<lck::AdjJet2>& m2,
+                 std::vector<std::unique_ptr<lck::ObsLanes> >& c) {
+    for (int c0 = 0; c0 < in.nLane; c0 += lck::ADJ_CHUNK) {
+      const int n = std::min(lck::ADJ_CHUNK, in.nLane - c0);
+      if (n <= 2) {
+        auto *q = new lck::ObsLanesQ<2>(in, c0, n, m2);
+        c.emplace_back(q);
+        q->lanes = in.lane;
+      } else {
+        auto *q = new lck::ObsLanesQ<lck::ADJ_CHUNK>(in, c0, n, m2);
+        c.emplace_back(q);
+        q->lanes = in.lane;
+      }
+    }
+  }
+}  // namespace
+
+namespace {
+  // both runs over the records in.rec; row: the record of every observation (-1: none)
+  bool obsRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {
+    const lck::Micro<lck::AdjJet2> m2 = lck::adjSlotMicro(in);
+    std::vector<std::unique_ptr<lck::ObsLanes> > chunk;
+    obsChunks(in, m2, chunk);
+    const size_t nw = row.size() * in.nLane;
+    std::vector<double> g(nw), wA(nw, 0.0), wH(row.size(), 0.0);
+    for (auto& c : chunk) c->forward(row, in.nLane, g.data());
+    if (!a->seed(a->ctx, g.data(), wH.data(), wA.data())) return false;
+    std::fill(a->H, a->H + in.nLane * in.nLane, 0.0);
+    std::fill(a->p, a->p + in.nLane, 0.0);
+    for (auto& c : chunk) c->sweep(row, in.nLane, wH.data(), wA.data(), a->H, a->p);
+    return true;
+  }
+}  // namespace
+
+extern "C" int linCmtAdjObsRows(const void *rows, int nt, linCmtAdjObsArgs *a) {
+  a->why = 1;
+  if (nt < 1 || !obsArgsOk(a)) return 0;
+  const lck::TapeRow *tr = (const lck::TapeRow*)rows;
+  std::vector<lck::Rec> rec(nt);
+  std::vector<int> row(a->nObs);
+  const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec);
+  if (bad != 0) { a->why = bad; return 0; }
+  if (!obsRows(a, tr, nt, row)) return 0;
+  lck::AdjIn in;
+  in.ncmt = a->ncmt; in.oral = a->oral; in.trans = a->trans; in.nLane = a->nLane; in.rec = &rec;
+  std::copy(a->th, a->th + 2 * a->ncmt + a->oral, in.th);
+  std::copy(a->lane, a->lane + a->nLane, in.lane);
+  a->why = obsRun(in, row, a) ? 0 : 5;
+  return a->why == 0;
+}
+
+namespace {
+  struct ObsHook { const double *wH, *wA; std::vector<double> g; int nObs, nLane; };
+  int obsHookSeed(void *ctx, const double *g, double *wH, double *wA) {
+    ObsHook& h = *(ObsHook*)ctx;
+    const size_t n = (size_t)h.nObs * h.nLane;
+    h.g.assign(g, g + n);
+    std::copy(h.wH, h.wH + h.nObs, wH);
+    std::copy(h.wA, h.wA + n, wA);
+    return 1;
+  }
+}  // namespace
+// one observation per record, weights wH [obs] and wA [obs][lane]: list(g, H, p) of the sweep, then of the
+// second-order forward lanes
+extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP rec, SEXP wH,
+                                       SEXP wA) {
+  SEXP one = PROTECT(Rf_ScalarInteger(1));
+  const int nL = Rf_length(lane), n = Rf_nrows(rec), nA = INTEGER(ncmt)[0] + INTEGER(oral)[0];
+  SEXP sd = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n * nA * (1 + nL)));
+  std::fill(REAL(sd), REAL(sd) + Rf_xlength(sd), 0.0);
+  hookCheck(ncmt, oral, th, lane, rec, one, sd);
+  if (nL < 1 || Rf_length(wH) != n || Rf_length(wA) != n * nL) (Rf_error)("lcAdjObs: weights of the wrong length");
+  HookIn h;
+  hookIn(h, ncmt, oral, trans, th, lane, rec, one, sd);
+  std::vector<double> H((size_t)nL * nL), p(nL), g2((size_t)n * nL), H2((size_t)nL * nL, 0.0), p2(nL, 0.0);
+  std::vector<int> row(n);
+  for (int k = 0; k < n; ++k) row[k] = k;
+  ObsHook o{REAL(wH), REAL(wA), std::vector<double>(), n, nL};
+  linCmtAdjObsArgs a = linCmtAdjObsArgs();
+  a.seed = obsHookSeed; a.ctx = &o; a.H = H.data(); a.p = p.data();
+  obsRun(h.in, row, &a);
+  lck::Disp<lck::AdjJet2> dp;
+  lck::makeDisp(dp, lck::adjSlotMicro(h.in));
+  lck::Amts<lck::AdjJet2> yp, yk;
+  lck::recForward(dp, h.rec, yp, yk);
+  for (int k = 0; k < n; ++k)
+    for (int s = 0; s < nL; ++s) {
+      const lck::AdjJet2& y = yk[k][h.in.oral];
+      g2[(size_t)k * nL + s] = y.g_[h.in.lane[s]];
+      for (int r = 0; r < nL; ++r) {
+        const double d2 = y.h_[lck::AdjJet2::at(h.in.lane[s], h.in.lane[r])];
+        H2[(size_t)s * nL + r] += o.wH[k] * d2;
+        p2[r] += o.wA[(size_t)k * nL + s] * d2;
+      }
+    }
+  SEXP r = PROTECT(Rf_allocVector(VECSXP, 6));
+  SET_VECTOR_ELT(r, 0, vec(o.g, n, nL)); SET_VECTOR_ELT(r, 1, vec(H, nL, nL)); SET_VECTOR_ELT(r, 2, vec(p, 1, nL));
+  SET_VECTOR_ELT(r, 3, vec(g2, n, nL)); SET_VECTOR_ELT(r, 4, vec(H2, nL, nL)); SET_VECTOR_ELT(r, 5, vec(p2, 1, nL));
+  UNPROTECT(3);
+  return r;
 }

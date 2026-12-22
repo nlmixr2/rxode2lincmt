@@ -190,3 +190,20 @@ test_that("the hook refuses inputs that do not fit the model", {
   expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, m$lane, rec, -1L, seed), "bad model")
   expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, m$lane, rec, 3L, seed), "seed of the wrong length")
 })
+
+test_that("the FOCEi contractions of the central amount equal the second-order forward lanes", {
+  for (nm in names(.eaTheta)) {
+    m <- .eaTheta[[nm]]
+    for (sc in .eaScn) {
+      rec <- .eaRec(sc, m$oral)
+      n <- nrow(rec)
+      for (lane in unique(list(m$lane[1], m$lane, seq_along(m$th) - 1L))) {
+        o <- .lcAdjObs(m$ncmt, m$oral, 1L, m$th, lane, rec, sin(seq_len(n)), cos(seq_len(n * length(lane))))
+        info <- paste(nm, sc, length(lane))
+        expect_equal(o$g, o$g0, tolerance = 1e-10, info = info)
+        expect_equal(o$H, o$H0, tolerance = 1e-9, info = info)
+        expect_equal(o$p, o$p0, tolerance = 1e-9, info = info)
+      }
+    }
+  }
+})

@@ -36,6 +36,24 @@ typedef struct {
   int why;                 /* 0 ok; 1 bad arguments; 2 a row with a dose in more than one compartment; 3 no tape;
                               4 an event or dose the sweep does not follow */
 } linCmtAdjArgs;
+
+/* The FOCEi contractions of one subject with fixed doses ("linCmtAdjObs"), over the same tape: the central amount's
+ * slot derivatives g go to the caller's seed(), which fills the weights, and one backward sweep gives
+ *   H[s][r] = sum_o wH[o] d2A(o)/ds dr   and   p[r] = sum_o sum_s wA[o][s] d2A(o)/ds dr   (s, r: lanes). */
+typedef struct {
+  int ncmt, oral, trans;
+  const double *th;
+  int nLane;               /* 1..7 */
+  const int *lane;
+  int nObs;
+  const int *obsRow;       /* in record order */
+  /* g [obs][nLane] in; wH [obs] and wA [obs][nLane] out (zero on entry); 0 stops the call (why 5) */
+  int (*seed)(void *ctx, const double *g, double *wH, double *wA);
+  void *ctx;
+  double *H;               /* out, nLane * nLane */
+  double *p;               /* out, nLane */
+  int why;                 /* as in linCmtAdjArgs */
+} linCmtAdjObsArgs;
 #ifdef __cplusplus
 }
 #endif
