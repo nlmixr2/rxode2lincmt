@@ -97,13 +97,13 @@
   list(ev = ev, theta = .th, ss = ss)
 }
 
-# central finite differences of the record's concentration after its dose
-# (linCmtA()'s `lhs`, what the model outputs) in the first nE directions: list(C1 = records x nE, C2 = records x
+# central finite differences of the advanced concentration (linCmtA()'s
+# `val`) in the first nE directions: list(C1 = records x nE, C2 = records x
 # nE x nE)
 .ecFd <- function(ev, theta, ncmt, oral0, layout, nE, h1 = 1e-5, h2 = 1e-3, ss = NULL) {
   .val <- function(eta) {
     .x <- .ecAt(ev, theta, layout, eta, ncmt, oral0, ss)
-    .hsRun(.x$ev, .x$theta, ncmt, oral0, ss = .ecSsFull(.x$ss, .x$ev))$lhs
+    .hsRun(.x$ev, .x$theta, ncmt, oral0, ss = .ecSsFull(.x$ss, .x$ev))$val
   }
   .u <- function(a, h) {
     .x <- numeric(nE)

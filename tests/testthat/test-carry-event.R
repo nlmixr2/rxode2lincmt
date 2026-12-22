@@ -34,6 +34,16 @@ test_that("a replace, multiply or reset gives the hand-computed carry", {
   # a reset at row 3 zeroes the carry on its own row
   .ev[3] <- 3L
   expect_equal(.carryRun1(.ev, rep(0, .n)), c(1, 1.5, 1, 1.5, 1.75, 1.875))
+  # so does a steady state (ss = 1, 3 and a constant infusion), not ss = 2
+  for (.wh in c(110L, 111L, 10140L, 10113L)) {
+    .ev[3] <- .wh
+    expect_equal(.carryRun1(.ev, c(100, 0, 50, 0, 0, 0)), c(1, 1.5, 1, 1.5, 1.75, 1.875))
+  }
+  .ev[3] <- 120L
+  expect_equal(
+    .carryRun1(.ev, c(100, 0, 50, 0, 0, 0)),
+    c(1, 1.5, 1.75, 1.875, 1.9375, 1.96875)
+  )
 })
 
 test_that("replace and multiply follow the reference for every shape and compartment", {
