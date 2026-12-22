@@ -11,6 +11,7 @@
 #include <R.h>
 #include <Rinternals.h>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -361,6 +362,16 @@ namespace {
     *mk = k;
     return true;
   }
+  // the events rebuilt here have to give the amounts of the solve (end: NaN where it has none)
+  bool sameAmounts(const std::vector<double>& y, const double *end) {
+    double top = 0.0, off = 0.0;
+    for (size_t i = 0; i < y.size(); ++i) {
+      if (std::isnan(end[i])) continue;
+      top = std::max(top, std::fabs(end[i]));
+      off = std::isnan(y[i]) ? INFINITY : std::max(off, std::fabs(y[i] - end[i]));
+    }
+    return off <= 1e-8 * top;
+  }
   template <int n> int obsDoseN(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
                                 const double *end, linCmtAdjObsArgs *a, double *got) {
     static thread_local lck::ObsScratch w;
@@ -371,16 +382,14 @@ namespace {
     std::vector<double> y(q.seg.size());
     k.runDose(row, w.g.data(), y.data());
     if (got) std::copy(y.begin(), y.end(), got);
-    // the events rebuilt here have to give the amounts of the solve (end: NaN where it has none)
-    double top = 0.0;
-    for (size_t i = 0; end && i < y.size(); ++i) if (!std::isnan(end[i])) top = std::max(top, std::fabs(end[i]));
-    for (size_t i = 0; end && i < y.size(); ++i) if (!std::isnan(end[i]) && !(std::fabs(y[i] - end[i]) <= 1e-8 * top)) return 6;
+    if (end && !sameAmounts(y, end)) return 6;
     if (!a->seed(a->ctx, w.g.data(), w.wH.data(), w.wA.data())) return 5;
     k.sweepDose(row, w.wH.data(), w.wA.data(), a->H, a->p);
     return 0;
   }
   // got (NULL: not wanted): the central amount at the end of every step
-  int obsDose(const lck::DoseSeq& q, const std::vector<int>& row, const double *end, linCmtAdjObsArgs *a, double *got) {
+  int obsDose(const lck::DoseSeq& q, const std::vector<int>& row, const double *end, linCmtAdjObsArgs *a,
+              double *got) {
     lck::AdjIn in;
     std::vector<lck::Rec> none;
     in.ncmt = a->ncmt; in.oral = a->oral; in.trans = a->trans; in.nLane = q.mk; in.rec = &none;
@@ -391,37 +400,56 @@ namespace {
   }
 }  // namespace
 
-// The rows of the tape with the dosing records ev (at: the record's sorted position; a reset acts before the row of its
-// position, everything else after it).  An observation behind an event with no row between them gets a step of length 0.
+namespace {
+  bool obsDoseArgsOk(const linCmtAdjObsArgs *a) {
+    const bool in = a->nLane > 0 && a->nObs > 0 && a->obsRow && a->lane && a->th, out = a->seed && a->H && a->p;
+    int mk = 0;
+    return in && out && a->ncmt >= 1 && a->ncmt <= 3 && (a->oral == 0 || a->oral == 1) && doseLanesOk(a, &mk);
+  }
+  // The rows of the tape with the dosing records ev (at: the record's sorted position; a reset acts before the row of
+  // its position, everything else after it).  An observation behind an event with no row between them gets a step of
+  // length 0.
+  struct DoseMerge {
+    const linCmtAdjObsArgs *a;
+    const lck::DoseRec *ev;
+    int nEv, e, o;
+    lck::DoseSeq& q;
+    lck::DoseBuild& b;
+    std::vector<int> row;     // [obs]: its step
+    std::vector<double> end;  // [step]: the solve's central amount, NaN without a row
+    // the events before the step that ends at position idx; their number
+    int events(int idx) {
+      const int e0 = e;
+      for (; e < nEv && ev[e].at + (ev[e].type == lck::DoseRec::RESET ? 0 : 1) <= idx; ++e) b.event(ev[e]);
+      return e - e0;
+    }
+    // the observations before position idx
+    bool obs(int idx) {
+      for (; o < a->nObs && a->obsRow[o] < idx; ++o) {
+        if (o > 0 && a->obsRow[o] < a->obsRow[o - 1]) return false;
+        if (events(a->obsRow[o]) > 0) { b.step(0.0); end.push_back(NAN); }
+        row[o] = (int)q.seg.size() - 1;
+      }
+      return true;
+    }
+  };
+}  // namespace
 extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtAdjObsArgs *a) {
   a->why = 1;
-  int mk = 0;
-  if (nt < 1 || a->nLane < 1 || a->nObs < 1 || !a->obsRow || !a->seed || !a->H || !a->p || !a->lane || !a->th) return 0;
-  if (a->ncmt < 1 || a->ncmt > 3 || a->oral < 0 || a->oral > 1 || !doseLanesOk(a, &mk)) return 0;
+  if (nt < 1 || !obsDoseArgsOk(a)) return 0;
   const lck::TapeRow *tr = (const lck::TapeRow*)rows;
   lck::DoseSeq q;
   lck::DoseBuild b(q, a->oral, a->lane, a->laneVal, a->nLane);
-  std::vector<int> row(a->nObs);
-  std::vector<double> end;
-  int e = 0, o = 0;
-  auto events = [&](int idx) {  // those before the step that ends at position idx; their number
-    const int e0 = e;
-    for (; e < nEv && (ev[e].at < idx || (ev[e].at == idx && ev[e].type == lck::DoseRec::RESET)); ++e) b.event(ev[e]);
-    return e - e0;
-  };
-  for (int k = 0; k <= nt; ++k) {
-    for (; o < a->nObs && (k == nt || a->obsRow[o] < tr[k].idx); ++o) {
-      if (o > 0 && a->obsRow[o] < a->obsRow[o - 1]) return 0;
-      if (events(a->obsRow[o]) > 0) { b.step(0.0); end.push_back(NAN); }
-      row[o] = (int)q.seg.size() - 1;
-    }
-    if (k == nt) break;
+  DoseMerge m{a, ev, nEv, 0, 0, q, b, std::vector<int>(a->nObs), std::vector<double>()};
+  for (int k = 0; k < nt; ++k) {
+    if (!m.obs(tr[k].idx)) return 0;
     if (tr[k].rec.ss != 0) { a->why = 4; return 0; }
-    events(tr[k].idx);
+    m.events(tr[k].idx);
     b.step(tr[k].rec.dt);
-    end.push_back(tr[k].after[a->oral]);
+    m.end.push_back(tr[k].after[a->oral]);
   }
-  a->why = obsDose(q, row, end.data(), a, nullptr);
+  if (!m.obs(INT_MAX)) return 0;
+  a->why = obsDose(q, m.row, m.end.data(), a, nullptr);
   return a->why == 0;
 }
 

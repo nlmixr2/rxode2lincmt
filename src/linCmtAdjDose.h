@@ -9,7 +9,8 @@
 #include <vector>
 
 namespace lck {
-  enum { LANE_DOSE = 7, OBS_MAXQ = LANE_DOSE + 16 };    // lane codes >= LANE_DOSE: LANE_DOSE + 4 * compartment + kind
+  // lane codes >= LANE_DOSE: LANE_DOSE + 4 * compartment + kind
+  enum { LANE_DOSE = 7, OBS_MAXQ = LANE_DOSE + 16 };
   enum { DOSE_F = 0, DOSE_LAG, DOSE_RATE, DOSE_DUR };
   inline int laneDose(int cmt, int kind) { return LANE_DOSE + 4 * cmt + kind; }
 
@@ -35,7 +36,8 @@ namespace lck {
     int mk = 0, m = 0;                                  // kernel lanes (first), all lanes
     std::vector<DoseSeg> seg;
     std::vector<DoseEv> ev;
-    std::vector<double> rb;                             // sets of rates: value, lanes, pairs of lanes; each (depot, central)
+    // sets of rates: value, lanes, pairs of lanes; each (depot, central)
+    std::vector<double> rb;
     size_t width() const { return 2 * (size_t)(1 + (m - mk) + (m - mk) * (m - mk)); }
     const double *rate(int i) const { return &rb[(size_t)i * width()]; }
     static bool any(const double *r) { return r[0] != 0.0 || r[1] != 0.0; }

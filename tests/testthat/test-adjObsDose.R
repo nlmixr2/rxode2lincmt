@@ -50,7 +50,9 @@
 
 .dcase <- function(ncmt, oral, rec, kinds, val, seedNo = 1) {
   .th <- c(2.1, 21, 3.3, 43, 0.9, 61)[seq_len(2 * ncmt)]
-  if (oral) .th <- c(.th, 1.3)
+  if (oral) {
+    .th <- c(.th, 1.3)
+  }
   .ns <- length(.th)
   .lane <- c(seq_len(.ns) - 1, 7 + kinds)
   .obs <- c(0.4, 1.1, 2.3, 3.6, 4.4, 5.3, 6.1, 7.7, 9.6, 10.4, 12.7, 14.6, 16.1, 19)
@@ -132,7 +134,13 @@ test_that("estimated f(), alag(), rate() and dur(): derivatives equal central di
     for (.ncmt in 1:3) {
       .s <- .dscen(.oral)
       for (.n in names(.s)) {
-        .k <- if (.n == "both") 0:7 else if (startsWith(.n, "depot")) 0:3 else 4 * .oral + 0:3
+        .k <- if (.n == "both") {
+          0:7
+        } else if (startsWith(.n, "depot")) {
+          0:3
+        } else {
+          4 * .oral + 0:3
+        }
         .r <- .dcase(.ncmt, .oral, .s[[.n]], .k, .dval)
         expect_lt(max(.r), 1e-8, label = paste(.ncmt, .oral, .n, paste(names(.r), signif(.r, 2), collapse = " ")))
       }
