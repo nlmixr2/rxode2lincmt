@@ -227,7 +227,9 @@ namespace lck {
     if (s.oral && cmt == 0) cur[0] += amt;
     else for (int j = 0; j < s.nc; ++j) cur[1 + j] += s.L[j][cmt - s.oral] * amt;
   }
-  inline bool hasDrop(const Rec& r) { return r.drop[0] != 0.0 || r.drop[1] != 0.0 || r.drop[2] != 0.0 || r.drop[3] != 0.0; }
+  inline bool hasDrop(const Rec& r) {
+    return r.drop[0] != 0.0 || r.drop[1] != 0.0 || r.drop[2] != 0.0 || r.drop[3] != 0.0;
+  }
   // remove the dropped share of each physical amount (depot cur[0], modes cur[1..])
   template <int NC, class T> void eigDrop(const EigSys<T>& s, const Rec& r, T *cur) {
     if (s.oral && r.drop[0] != 0.0) cur[0] = cur[0] * (1.0 - r.drop[0]);
@@ -278,6 +280,7 @@ namespace lck {
   }
   // ws (rows of S amounts): the steady state alone of a record that carries it (the virtual cycle starts from it)
   template <int NC, class T> void eigStart(const EigSys<T>& s, EigCache<T>& ch, const Rec& rc, T *cur, T *ws) {
+    if (hasDrop(rc)) eigDrop<NC>(s, rc, cur);
     if (rc.ss == 0) {
       eigDose(s, rc.amt, rc.cmt, cur);
       for (int c = 0; c < s.oral + NC; ++c) eigDose(s, rc.more[c], c, cur);
@@ -301,7 +304,6 @@ namespace lck {
     for (int i = 0; i < S; ++i) cur[i] = 0.0;
     for (size_t k = 0; k < R.size(); ++k) {
       const Rec& rc = R[k];
-      if (hasDrop(rc)) eigDrop<NC>(s, rc, cur);
       eigStart<NC>(s, ch, rc, cur, carry ? &ws[k * S] : nullptr);
       for (int i = 0; i < S; ++i) w[k * S + i] = cur[i];
       eigAdvance<NC>(s, ch, cur, rc.dt, rc.rd, rc.rc);

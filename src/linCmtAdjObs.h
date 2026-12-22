@@ -405,8 +405,36 @@ namespace lck {
       backAll(r, u);
     }
     void dose(const Rec& k, X& x) const {
-      if (in.oral && k.cmt == 0) x.d += k.amt;
-      else for (int j = 0; j < n; ++j) x.w[j] += s.L[j][k.cmt - in.oral] * k.amt;
+      add1(k.amt, k.cmt, x);
+      for (int i = 0; i < in.oral + n; ++i) if (k.more[i] != 0.0) add1(k.more[i], i, x);
+    }
+    void add1(double amt, int cmt, X& x) const {
+      if (in.oral && cmt == 0) x.d += amt;
+      else for (int j = 0; j < n; ++j) x.w[j] += s.L[j][cmt - in.oral] * amt;
+    }
+
+    // ---- records that remove a share of an amount (reset, replace, multiply, compartment off) ------------------------
+    // x+ = D x- with D = L diag(1 - drop) V in the eigenbasis, which carries no derivative: the same map of every
+    // T_s, and its transpose of every costate
+    void drop(const Rec& k, X& x) const {
+      if (in.oral) x.d *= 1.0 - k.drop[0];
+      double y[3];
+      for (int c = 0; c < n; ++c) {
+        y[c] = 0.0;
+        for (int j = 0; j < n; ++j) y[c] += s.V[c][j] * x.w[j];
+        y[c] *= k.drop[in.oral + c];
+      }
+      for (int j = 0; j < n; ++j) for (int c = 0; c < n; ++c) x.w[j] -= s.L[j][c] * y[c];
+    }
+    void dropAdj(const Rec& k, X& u) const {
+      if (in.oral) u.d *= 1.0 - k.drop[0];
+      double g[3];
+      for (int c = 0; c < n; ++c) {
+        g[c] = 0.0;
+        for (int i = 0; i < n; ++i) g[c] += s.L[i][c] * u.w[i];
+        g[c] *= k.drop[in.oral + c];
+      }
+      for (int j = 0; j < n; ++j) for (int c = 0; c < n; ++c) u.w[j] -= s.V[c][j] * g[c];
     }
 
     // ---- steady state: the fixed point of a cycle (1: a bolus every tau; 2: an infusion of tinf every tau) ------------
