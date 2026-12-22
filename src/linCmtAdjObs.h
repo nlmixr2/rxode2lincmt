@@ -18,7 +18,7 @@
 
 namespace lck {
   // Divided differences of nu -> exp(nu dt) at up to 5 of the nodes 0 .. 2 (modes), DEP (-ka), ONE (0: a rate).
-  // With the nodes in ascending order (ONE is the highest) a difference is a multiset of positions.  Its two parts are
+  // With the nodes in ascending order (ONE is the highest unless a mode grows) a difference is a multiset of positions.  Its two parts are
   // the multiset without its first and without its last one: the same for every subject and row, so DdSets has them.
   struct DdSets {
     enum { N = 5 };
@@ -96,7 +96,8 @@ namespace lck {
     // (four: neither DEP nor ONE in it, five: not both) is left out
     void fill(const ObsNodes<Num>& nodes, double dt, bool one, int size) {
       const Num *x = nodes.x;
-      const int nn = nodes.n - (one ? 0 : 1), both = nodes.bit(DEP) | nodes.bit(ONE);
+      const int nn = nodes.n - (one || nodes.use[nodes.n - 1] != ONE ? 0 : 1);  // ONE is below a growing mode
+      const int both = nodes.bit(DEP) | nodes.bit(ONE);
       T = &DdSets::get(); pos = nodes.pos;
       for (int i = 0; i < nn; ++i) E[nodes.use[i]] = v[1][i] = Real<Num>::exp(x[i] * dt);
       Num pw = 1.0;                                    // dt^(k-1) / (k-1)!
@@ -452,16 +453,18 @@ namespace lck {
       r[1] = &row(k.tau - k.tinf, 0.0, 0.0);
       return 2;
     }
+    // a / b for the mode of a rate b; a rate of 0 that nothing feeds (no exchange with that compartment) holds nothing
+    static Num over(const Num& a, const Num& b) { return val(a) == 0.0 && val(b) == 0.0 ? Num(0.0) : a / b; }
     void close(double tau, X& x) {
       const Tab& t = *row(tau, 0.0, 0.0).t;
       if (in.oral) x.d /= -Real<Num>::expm1(-s.ka * tau);
       for (int i = 0; i < n; ++i)
-        x.w[i] = (x.w[i] + (in.oral ? c[i] * t.f2[i][D] * x.d : 0.0)) / -Real<Num>::expm1(s.mu[i] * tau);
+        x.w[i] = over(x.w[i] + (in.oral ? c[i] * t.f2[i][D] * x.d : 0.0), -Real<Num>::expm1(s.mu[i] * tau));
     }
     void closeAdj(double tau, X& u) {
       const Tab& t = *row(tau, 0.0, 0.0).t;
       for (int i = 0; i < n; ++i) {
-        u.w[i] /= -Real<Num>::expm1(s.mu[i] * tau);
+        u.w[i] = over(u.w[i], -Real<Num>::expm1(s.mu[i] * tau));
         if (in.oral) u.d += c[i] * t.f2[i][D] * u.w[i];
       }
       if (in.oral) u.d /= -Real<Num>::expm1(-s.ka * tau);
@@ -499,19 +502,19 @@ namespace lck {
       const Num ka = s.ka;
       y = St();
       if (in.oral) y.x.d = k.rd / ka;
-      for (int j = 0; j < n; ++j) y.x.w[j] = -s.L[j][0] * (k.rd + k.rc) / s.mu[j];
+      for (int j = 0; j < n; ++j) y.x.w[j] = over(-s.L[j][0] * (k.rd + k.rc), s.mu[j]);
       for (int e = 0; e < m; ++e) {
         if (e == dl) { y.T[e].d = -y.x.d / ka; continue; }  // the flow out of the depot stays rd
         for (int i = 0; i < n; ++i) {
           Num v = 0.0;
           for (int j = 0; j < n; ++j) v += B[e][i][j] * y.x.w[j];
-          y.T[e].w[i] = -v / s.mu[i];
+          y.T[e].w[i] = over(-v, s.mu[i]);
         }
       }
     }
     void ssInfiniteAdj(const Rec&, const St& y, Cs& u) {
       auto inv = [&](X& v) {  // -K^-T v
-        for (int i = 0; i < n; ++i) v.w[i] /= -s.mu[i];
+        for (int i = 0; i < n; ++i) v.w[i] = over(v.w[i], -s.mu[i]);
         if (!in.oral) return;
         for (int i = 0; i < n; ++i) v.d += c[i] * v.w[i];
         v.d /= s.ka;
