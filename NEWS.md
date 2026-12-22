@@ -1,5 +1,13 @@
 # rxode2lincmt (development version)
 
+## Bug fixes
+
+- The eta-space carry (`linCmtB()` `which1 = -33`, `-34`) divides a row's
+  concentration derivatives by that row's volume.  With a volume that
+  changes between records (a time-varying covariate under `locf`) it used
+  the previous record's volume on the row of the change, so the exact
+  Hessian and gradient of such a fit were wrong there.
+
 ## Performance
 
 - Solves of `linCmt()` without sensitivities keep the model's rates and
