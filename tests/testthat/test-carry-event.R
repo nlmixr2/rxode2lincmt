@@ -39,11 +39,14 @@ test_that("a replace, multiply or reset gives the hand-computed carry", {
     .ev[3] <- .wh
     expect_equal(.carryRun1(.ev, c(100, 0, 50, 0, 0, 0)), c(1, 1.5, 1, 1.5, 1.75, 1.875))
   }
-  .ev[3] <- 120L
-  expect_equal(
-    .carryRun1(.ev, c(100, 0, 50, 0, 0, 0)),
-    c(1, 1.5, 1.75, 1.875, 1.9375, 1.96875)
-  )
+  # nor the record that stops a steady state's infusion
+  for (.x in list(c(120, 50), c(10110, -50), c(10111, -50))) {
+    .ev[3] <- as.integer(.x[1])
+    expect_equal(
+      .carryRun1(.ev, c(100, 0, .x[2], 0, 0, 0)),
+      c(1, 1.5, 1.75, 1.875, 1.9375, 1.96875)
+    )
+  }
 })
 
 test_that("replace and multiply follow the reference for every shape and compartment", {
