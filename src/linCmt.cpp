@@ -3025,9 +3025,9 @@ static inline lck::Rec linCmtTapeSsKind(rx_solving_options_ind *ind, int idx, bo
 }
 
 // A solve inside a steady-state dose (doSS) has no row of its own.  The closed-form solve (the kind) is kept for the
-// record's zero-length row, written when the next solve starts from the dose's amounts (linCmtTapeSsRow).  rxode2 makes up to three more advances after it (the trough,
-// same record);
-// any other iterated solve means the steady state was found by iteration, which the tape does not follow (refused).
+// record's zero-length row, written when the next solve starts from the dose's amounts (linCmtTapeSsRow).  rxode2
+// makes up to three more advances after it (the trough, same record); any other iterated solve means the steady state
+// was found by iteration, which the tape does not follow (refused).
 static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, const double *r,
                                      int oral0) {
   bool lagged = false;
@@ -3136,7 +3136,7 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
   const bool again = !wsp.tape.empty() && wsp.tape.back().idx == idx;
   if (again) std::copy(wsp.tape.back().rec.drop, wsp.tape.back().rec.drop + lck::TAPE_N, w.rec.drop);
   else if (!wsp.tape.empty()) linCmtTapeDrop(ind, wsp.tape.back().idx, idx, n, OPT(op, linOffset), w.rec);
-  if (!wsp.tape.empty() && wsp.tape.back().idx == idx) wsp.tape.back() = w; else wsp.tape.push_back(w);
+  if (again) wsp.tape.back() = w; else wsp.tape.push_back(w);
 }
 
 // The amounts the row's interval ended with (the kernel's output buffer), for the row just pushed.
