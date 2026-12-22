@@ -177,6 +177,7 @@ namespace stan {
       ThetaCtx<stan::math::jet2<3> > hessCtx3_;
       ThetaCtx<stan::math::jet2<5> > hessCtx5_;
       ThetaCtx<stan::math::jet2<7> > hessCtx7_;
+      ThetaCtx<double> valueCtx_;  // valuePass
       template <int NM> ThetaCtx<stan::math::jet2<NM> >& hessCtx() {
         if constexpr (NM == 3) return hessCtx3_;
         else if constexpr (NM == 5) return hessCtx5_;
@@ -1657,6 +1658,31 @@ namespace stan {
           for (int j = 0; j < p; j++) Js(k, j) = cx.ret(k, 0).g_[j];
         }
         for (int i = 0; i < m; i++) Asave_[i] = fx(i, 0);
+      }
+
+      // The dual pass without directions: the same kernel with the scalar double, its own context.  The saved
+      // Jacobian is zero.
+      void valuePass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn, Eigen::Matrix<double, Eigen::Dynamic, 1>& fx) {
+        const int m = ncmt_ + oral0_;
+        ThetaCtx<double>& cx = valueCtx_;
+        cx.yp.resize(m);
+        cx.ret.resize(m);
+        fx.resize(m);
+        ctxKeyBegin();
+        ctxKey_.append(thetaIn.data(), (int)thetaIn.size());
+        ctxKey_.append(trueTheta_.data(), (int)trueTheta_.size());
+        if (ctxStale(cx)) {
+          cx.pc.clear();
+          cx.th.resize(ncmt_*2 + oral0_);
+          trueThetaInplace<double>(thetaIn, cx.th);
+          Eigen::Matrix<double, Eigen::Dynamic, 2> g(ncmt_, 2);
+          stan::math::macros2microsInplace(cx.th, ncmt_, trans_, g);
+          linCmtDisp<double>(g, oral0_ ? cx.th[ncmt_*2] : 0.0, cx.dp);
+        }
+        for (int i = 0; i < m; i++) cx.yp(i) = A_[i];
+        linCmtKernel<double>(cx.dp, cx.yp, cx.ret, &cx.pc);
+        for (int i = 0; i < m; i++) Asave_[i] = fx(i) = cx.ret(i);
+        std::fill(Asave_ + m, Asave_ + m + ncmt_*(2*ncmt_ + oral0_) + oral0_, 0.0);
       }
 
       Eigen::Matrix<double, Eigen::Dynamic, 1>

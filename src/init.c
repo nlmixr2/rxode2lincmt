@@ -94,6 +94,7 @@ extern const void *linCmtAdjTapeRows(void *ind, int *n);
 extern int linCmtAdjTapeRowSize(void);
 extern int linCmtAdjSweep(void *ind, void *args);
 extern int linCmtAdjObs(void *ind, void *args);
+extern void linCmtAdjValueOnly(int on);
 
 void R_init_rxode2lincmt(DllInfo *info) {
   R_registerRoutines(info, NULL, callMethods, NULL, NULL);
@@ -103,5 +104,6 @@ void R_init_rxode2lincmt(DllInfo *info) {
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjTapeRowSize", (DL_FUNC) &linCmtAdjTapeRowSize);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjSweep", (DL_FUNC) &linCmtAdjSweep);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjObs", (DL_FUNC) &linCmtAdjObs);
+  R_RegisterCCallable("rxode2lincmt", "linCmtAdjValueOnly", (DL_FUNC) &linCmtAdjValueOnly);
   R_useDynamicSymbols(info, FALSE);
 }
