@@ -27,6 +27,7 @@ test_that("second-order sensitivities follow reset, replace and multiply records
     ))
   }
   pk <- c("cl <- exp(1 + eta.cl)", "v <- exp(3)", "q <- exp(0.5)", "v2 <- exp(3.5)", "ka <- exp(0.1)")
+  unscaled <- character(0)
   for (pars in list(c("cl", "v"), c("cl", "v", "q", "v2", "ka"))) {
     m <- .model(pk, paste0("cp <- linCmt(", paste(pars, collapse = ", "), ")"))
     cen <- 1 + ("ka" %in% pars)
@@ -44,12 +45,16 @@ test_that("second-order sensitivities follow reset, replace and multiply records
       up <- .solve(0.1 + 1e-5)
       dn <- .solve(0.1 - 1e-5)
       # an rxode2 that does not scale the first-order sensitivities at the
-      # record has nothing right to carry on from
+      # record (before nlmixr2/rxode2#2927) has nothing right to carry on from
       if (max(abs(r$g - (up$cp - dn$cp) / 2e-5)) > 1e-6) {
+        unscaled <- c(unscaled, paste(c(pars, e), collapse = " "))
         next
       }
       expect_equal(r$h, (up$g - dn$g) / 2e-5, tolerance = 1e-6, info = paste(c(pars, e), collapse = " "))
     }
+  }
+  if (length(unscaled) > 0) {
+    skip(paste("needs nlmixr2/rxode2#2927 for:", paste(unscaled, collapse = "; ")))
   }
 })
 
@@ -104,4 +109,73 @@ test_that("dose lag and bioavailability sensitivities follow the event records",
   .check(3, 0, TRUE)
   .check(5, 30, FALSE)
   .check(6, 0.4, FALSE)
+})
+
+# A replace or multiply before the first advance (at the subject's first time, or
+# at the time of a reset) acts on the initial amounts, which are no dose.
+
+test_that("the event records before the first advance act on the initial amounts", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  .call <- function(w1, w2) {
+    sprintf("linCmtB(rx__PTR__, t, 2, 1, 1, %d, %d, 1, cl, v, 0, 0, 0, 0, ka)", w1, w2)
+  }
+  # f() on the depot (q = 0) or the central compartment (q = 1).  A multiply
+  # is declined where central(0) is modeled, so the depot's model takes the
+  # initial amount from rxSolve(inits=).
+  .model <- function(q) {
+    rxode2::rxode2(paste(
+      c(
+        "cl <- exp(0.5)",
+        "v <- exp(3)",
+        "ka <- exp(0.1)",
+        sprintf("f(%s) <- fd", c("depot", "central")[q + 1]),
+        if (q == 1) "central(0) <- a0",
+        paste0("cp <- ", .call(-1, -1)),
+        paste0("dbio <- ", .call(-10, 8 * q + 7), " / fd"),
+        paste0("dini <- ", .call(-11, 8 + 7))
+      ),
+      collapse = "\n"
+    ))
+  }
+  p <- c(fd = 0.7, a0 = 48.9)
+  .check <- function(m, time, evid, amt, cmt) {
+    ev <- data.frame(time = time, evid = evid, amt = amt, cmt = cmt)
+    .solve <- function(p) {
+      as.data.frame(rxode2::rxSolve(
+        m,
+        p,
+        ev,
+        inits = c(central = p[["a0"]]),
+        returnType = "data.frame",
+        addDosing = FALSE
+      ))
+    }
+    r <- .solve(p)
+    .fd <- function(i) {
+      h <- replace(c(0, 0), i, 1e-3)
+      (.solve(p + h)$cp - .solve(p - h)$cp) / 2e-3
+    }
+    info <- paste(evid, collapse = " ")
+    expect_equal(r$dbio, .fd(1), tolerance = 1e-7, info = info)
+    expect_equal(r$dini, .fd(2), tolerance = 1e-7, info = info)
+  }
+  .cen <- .model(1)
+  # replace of central at the first record, with observations at that time
+  .check(.cen, c(0, 0, 1, 2, 3, 5), c(5, 0, 0, 1, 0, 0), c(30, 0, 0, 40, 0, 0), 2)
+  # a replace after a bolus at the first time, and after a reset
+  .check(.cen, c(0, 0, 0, 1, 4), c(1, 5, 0, 0, 0), c(40, 30, 0, 0, 0), 2)
+  .check(.cen, c(0, 1, 2, 2, 2, 3, 6), c(1, 0, 3, 5, 0, 0, 0), c(40, 0, 0, 30, 0, 0, 0), 2)
+  # the depot is dosed; the replace and the multiply are of central
+  .dep <- .model(0)
+  .check(.dep, c(0, 0, 0, 1, 4), c(1, 5, 0, 0, 0), c(100, 30, 0, 0, 0), c(1, 2, 2, 2, 2))
+  .check(.dep, c(0, 0, 0, 1, 4), c(1, 6, 0, 0, 0), c(100, 0.4, 0, 0, 0), c(1, 2, 2, 2, 2))
+  .check(
+    .dep,
+    c(0, 1, 2, 2, 2, 3, 6),
+    c(1, 0, 3, 6, 0, 0, 0),
+    c(100, 0, 0, 0.4, 0, 0, 0),
+    2 - (c(0, 1, 2, 2, 2, 3, 6) == 0)
+  )
+  .check(.dep, c(0, 1, 2, 2, 2, 3, 6), c(1, 0, 3, 1, 0, 0, 0), c(100, 0, 0, 50, 0, 0, 0), c(1, 2, 2, 1, 2, 2, 2))
 })

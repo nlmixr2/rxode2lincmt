@@ -2704,6 +2704,16 @@ static inline bool linCmtWalkEvents(rx_solving_options_ind *ind, rx_solving_opti
   return true;
 }
 
+// The record linCmtWalkEvents() starts from for a decomposition with no advance
+// behind it: the last reset up to idx, or the subject's first record.  The
+// initial amounts are in place there, and a replace or multiply before the
+// first advance changes them too.
+static inline int linCmtOriginStart(rx_solving_options_ind *ind, int idx) {
+  int j = idx;
+  while (j > 0 && getEvid(ind, IND(ind, ix)[j]) != 3) --j;
+  return j;
+}
+
 // The per-origin decomposition of the linCmt() amounts, kept in step with the
 // solve one interval at a time.
 //
@@ -2796,18 +2806,17 @@ static inline void linCmtOriginCarryRow(stan::math::linCmtStan &lc,
 
 // Attribute whatever entered the compartments since the last advance, then
 // carry every row over this interval seeing only its own rate, and the
-// rows of the initial-amount propagator `P` seeing none.  The first advance
-// (`sIn` == 0) sets `P` to the identity, so neither the initial amounts nor
-// what is left of them later is booked as a dose.  Returns the seeded state
-// to record.
+// rows of the initial-amount propagator `P` seeing none.  `P` is the identity
+// at the first advance (linCmtOriginAdvance()), so neither the initial amounts
+// nor what is left of them later is booked as a dose.  Returns the seeded
+// state to record.
 static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
                                    rx_solving_options_ind *ind,
                                    rx_solving_options *op, double *O, double *P,
                                    const double *aPrev, const double *rate,
                                    const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                   int ncmt, int oral0, int trans, int m, int sIn) {
+                                   int ncmt, int oral0, int trans, int m) {
   const int st = RX_LINCMT_ORIGIN_MAX;
-  if (sIn == 0) linCmtOriginPident(P);
   for (int j = 0; j < m; ++j) {
     double sum = linCmtOriginIniAmt(ind, op, P, m, j);
     for (int q = 0; q < m; ++q) sum += O[q*st + j];
@@ -2845,9 +2854,10 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   memcpy(P, b.originP, sizeof(b.originPOut));
   b.originPSet = 1;
   int sIn = IND(ind, linCmtOriginSeeded), sOut;
+  if (sIn == 0) linCmtOriginPident(P);
   // a reset, replace or multiply record acts on the rows as on the amounts
-  if (b.originFrom >= 0 &&
-      !linCmtWalkEvents(ind, op, b.originFrom, idx - 1, idx, m, [&](int c, double keep) {
+  const int from = b.originFrom >= 0 ? b.originFrom : linCmtOriginStart(ind, idx);
+  if (!linCmtWalkEvents(ind, op, from, idx - 1, idx, m, [&](int c, double keep) {
         linCmtOriginEvent(O, P, m, c, keep);
         if (c < 0 && sIn == 2) sIn = 1;
       })) {
@@ -2860,7 +2870,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
     // there is nothing to attribute the amounts to any more.
     sOut = 2;
   } else {
-    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn);
+    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m);
   }
   IND(ind, linCmtOriginOutSeeded) = sOut;
   linCmtOriginCacheRow(ind, idx, m, O, P, sOut);
@@ -3776,8 +3786,8 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
     std::copy(slot + RX_LINCMT_ORIGIN_SLOTP(m), slot + RX_LINCMT_ORIGIN_SLOTP(m) + m*st, P);
   }
   // the reset, replace and multiply records since the cached one
-  if (from >= 0 &&
-      !linCmtWalkEvents(ind, op, from, idx, idx, m, [&](int c, double keep) {
+  const int start = from >= 0 ? from : linCmtOriginStart(ind, idx);
+  if (!linCmtWalkEvents(ind, op, start, idx, idx, m, [&](int c, double keep) {
         linCmtOriginEvent(O, P, m, c, keep);
       })) {
     return 2;
