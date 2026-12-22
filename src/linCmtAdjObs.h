@@ -18,32 +18,49 @@ namespace lck {
   struct ObsTab {
     enum { DEP = 3, ONE = 4, N = 5 };
     double dt = -1.0, nu[N], E[N], f2[N][N], f3[N][N][N];
-    static double series(const double *x, int k, double dt) {  // Taylor at the mean node
-      double c = 0.0, h[19] = {1.0}, f = 1.0, v = 0.0;
-      for (int i = 0; i < k; ++i) c += x[i] / k;
-      for (int i = 0; i < k; ++i)
-        for (int p = 1; p < 19; ++p) h[p] += (x[i] - c) * dt * h[p - 1];
-      for (int p = 1; p < k; ++p) f *= dt / p;
-      for (int p = 0; p < 19; ++p) { v += f * h[p]; f /= p + k; }
-      return v * std::exp(c * dt);
+    // 1 / p!
+    static const double *invFact() {
+      static const struct T { double f[32]; T() { f[0] = 1.0; for (int p = 1; p < 32; ++p) f[p] = f[p - 1] / p; } } t;
+      return t.f;
     }
-    // the difference at the nodes i[0 .. k): the two of one node less, split at the widest pair
+    // the difference at the nodes i[0 .. k): Taylor at a node when they are close (a repeated node leaves the fewest
+    // terms), else from the two of one node less, split at the widest pair
     double dd(const int *i, int k) const {
-      if (k == 1) return E[i[0]];
-      int lo = 0, hi = 0;
-      double x[N];
-      for (int j = 0; j < k; ++j) {
-        x[j] = nu[i[j]];
-        if (x[j] < x[lo]) lo = j;
-        if (x[j] > x[hi]) hi = j;
+      int lo = i[0], hi = i[0], c = i[0];
+      for (int j = 1; j < k; ++j) {
+        if (nu[i[j]] < nu[lo]) lo = i[j];
+        if (nu[i[j]] > nu[hi]) hi = i[j];
+        for (int l = 0; l < j; ++l) if (i[l] == i[j]) c = i[j];
       }
-      if ((x[hi] - x[lo]) * dt < 1.0) return series(x, k, dt);
+      if ((nu[hi] - nu[lo]) * dt < 1.0) return series(i, k, c);
       int a[N], b[N], na = 0, nb = 0;
+      bool l = false, h = false;
       for (int j = 0; j < k; ++j) {
-        if (j != lo) a[na++] = i[j];
-        if (j != hi) b[nb++] = i[j];
+        if (i[j] == lo && !l) l = true; else a[na++] = i[j];
+        if (i[j] == hi && !h) h = true; else b[nb++] = i[j];
       }
-      return (low(a, k - 1) - low(b, k - 1)) / (x[hi] - x[lo]);
+      return (low(a, k - 1) - low(b, k - 1)) / (nu[hi] - nu[lo]);
+    }
+    // sum_p h_p(x) dt^(k-1) / (p + k - 1)!, h_p the complete homogeneous polynomials of the nodes' distances to node c
+    double series(const int *i, int k, int c) const {
+      const double *f = invFact() + (k - 1);
+      double x[N], h[N], v = f[0], big = 0.0, u = 1.0, scale = E[c];
+      int r = 0;
+      for (int j = 0; j < k; ++j) {
+        if (j > 0) scale *= dt;
+        if (i[j] == c) continue;
+        x[r] = (nu[i[j]] - nu[c]) * dt;
+        big = std::max(big, std::fabs(x[r]));
+        h[r++] = 1.0;
+      }
+      for (int p = 1; r > 0 && p < 26; ++p) {
+        h[0] *= x[0];
+        for (int j = 1; j < r; ++j) h[j] = h[j - 1] + x[j] * h[j];
+        v += f[p] * h[r - 1];
+        u *= big;
+        if (u * f[p] < 1e-18) break;
+      }
+      return v * scale;
     }
     double low(const int *i, int k) const {
       return k == 1 ? E[i[0]] : (k == 2 ? f2[i[0]][i[1]] : (k == 3 ? f3[i[0]][i[1]][i[2]] : dd(i, k)));
@@ -74,14 +91,14 @@ namespace lck {
     double P1[3][3], Pd[3][3], G1[3], Gd[3], K1[3], Kd[3], Q1[3], Qd[3], D1, DD1, DDD1, DDDd;  // see ObsSweep::row
   };
 
-  struct ObsSweep {
+  template <int n> struct ObsSweep {                    // n: modes
     enum { D = ObsTab::DEP, U = ObsTab::ONE, M = ADJ_MAXQ };
     struct X { double d, w[3]; };                       // depot and modes of one vector
     struct St { X x, T[M]; };                           // amounts and their slot derivatives
     struct Cs { X h, mu, a[M]; };                       // costates
     const AdjIn& in;
     const std::vector<Rec>& R;
-    int n, m, dl = -1;                                  // modes, slots, the ka lane
+    int m, dl = -1;                                     // slots, the ka lane
     EigSys<double> s;
     Micro<AdjJet2> m2;
     double B[M][3][3], c[3];                            // L K_s V; ka L e_central
@@ -91,7 +108,7 @@ namespace lck {
     // accumulators: h with T_r and with x (first and second order), a_s with x, mu and the sum over s
     double HT[M][3][3], HTd[M], Hx[3][3], Hz[3][3][3], Hp[3][3], Hk, Ax[M][3][3], P[3][3], Pk;
 
-    ObsSweep(const AdjIn& i) : in(i), R(*i.rec), n(i.ncmt), m(i.nLane), m2(adjSlotMicro(i)) {
+    ObsSweep(const AdjIn& i) : in(i), R(*i.rec), m(i.nLane), m2(slotMicro(i)) {
       makeEig(adjMicroD(in.ncmt, in.oral, in.trans, in.th), s);
       for (int j = 0; j < n; ++j) c[j] = in.oral ? s.ka * s.L[j][0] : 0.0;
       for (int e = 0; e < m; ++e) {
@@ -101,11 +118,28 @@ namespace lck {
         dK(m2.k10.g_[l], n > 1 ? m2.k12.g_[l] : 0.0, n > 1 ? m2.k21.g_[l] : 0.0, n > 2 ? m2.k13.g_[l] : 0.0,
            n > 2 ? m2.k31.g_[l] : 0.0, K);
         for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
-          double v = 0.0;
-          for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b) v += s.L[i][a] * K[a][b] * s.V[b][j];
-          B[e][i][j] = v;
+          B[e][i][j] = 0.0;
+          for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b) B[e][i][j] += s.L[i][a] * K[a][b] * s.V[b][j];
         }
       }
+    }
+    // the slot map of the micro constants; clearances and volumes (trans 1) in closed form
+    static Micro<AdjJet2> slotMicro(const AdjIn& in) {
+      if (in.trans != 1) return adjSlotMicro(in);
+      Micro<AdjJet2> r;
+      const double *th = in.th;
+      auto ratio = [&](int a, int b) {  // th[a] / th[b]
+        const double w = 1.0 / th[b];
+        AdjJet2 q(th[a] * w);
+        q.g_[a] = w; q.g_[b] = -q.v_ * w;
+        q.h_[AdjJet2::at(a, b)] = -w * w; q.h_[AdjJet2::at(b, b)] = 2.0 * q.v_ * w * w;
+        return q;
+      };
+      r.ncmt = in.ncmt; r.oral = in.oral;
+      r.k10 = ratio(0, 1);
+      if (n > 1) { r.k12 = ratio(2, 1); r.k21 = ratio(2, 3); }
+      if (n > 2) { r.k13 = ratio(4, 1); r.k31 = ratio(4, 5); }
+      return r;
     }
     static void dK(double k10, double k12, double k21, double k13, double k31, double (*K)[3]) {
       K[0][0] = -k10 - k12 - k13; K[0][1] = k21; K[0][2] = k31;
@@ -438,9 +472,11 @@ namespace lck {
     }
     // sum_ij (L K_sr V)_ij Y_ij for all slots r: Y onto the micro constants, then their second derivatives
     void second(const double (*Y)[3], int e, double *out) const {
-      double A[3][3] = {{0.0}};
+      double T[3][3] = {{0.0}}, A[3][3] = {{0.0}};
+      for (int i = 0; i < n; ++i) for (int b = 0; b < n; ++b)
+        for (int j = 0; j < n; ++j) T[i][b] += Y[i][j] * s.V[b][j];
       for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b)
-        for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) A[a][b] += s.L[i][a] * Y[i][j] * s.V[b][j];
+        for (int i = 0; i < n; ++i) A[a][b] += s.L[i][a] * T[i][b];
       for (int r = 0; r < m; ++r) {
         const int q = AdjJet2::at(in.lane[e], in.lane[r]);
         double v = -A[0][0] * m2.k10.h_[q];
@@ -449,7 +485,7 @@ namespace lck {
         out[r] += v;
       }
     }
-    static double dot(const double (*a)[3], const double (*b)[3], int n) {
+    static double dot(const double (*a)[3], const double (*b)[3]) {
       double v = 0.0;
       for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) v += a[i][j] * b[i][j];
       return v;
@@ -457,7 +493,7 @@ namespace lck {
     // K_s applied inside a row and K_r before it (the other order is the transpose)
     double inRow(int e, int r) const {
       if (e == dl) return r == dl ? 0.5 * Hk : 0.0;
-      if (r == dl) return dot(B[e], Hp, n);
+      if (r == dl) return dot(B[e], Hp);
       double v = 0.0;
       for (int i = 0; i < n; ++i) for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j) v += B[e][i][k] * B[r][k][j] * Hz[i][k][j];
@@ -469,10 +505,10 @@ namespace lck {
         second(Hx, e, H + e * m);
         second(Ax[e], e, p);
         for (int r = 0; r < m; ++r) {
-          const double v = (e == dl ? HTd[r] : dot(B[e], HT[r], n)) + inRow(e, r);
+          const double v = (e == dl ? HTd[r] : dot(B[e], HT[r])) + inRow(e, r);
           H[e * m + r] += v; H[r * m + e] += v;
         }
-        p[e] += e == dl ? Pk : dot(B[e], P, n);
+        p[e] += e == dl ? Pk : dot(B[e], P);
       }
     }
   };
