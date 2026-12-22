@@ -12,6 +12,9 @@ namespace lck {
     // cmt on this record (several doses at one time; not with ss)
     double drop[4] = {0.0, 0.0, 0.0, 0.0};
     double more[4] = {0.0, 0.0, 0.0, 0.0}; };
+  inline bool hasDrop(const Rec& r) {
+    return r.drop[0] != 0.0 || r.drop[1] != 0.0 || r.drop[2] != 0.0 || r.drop[3] != 0.0;
+  }
   constexpr int TAPE_N = 4;  // most amounts: depot, central, two peripherals
   // `before` are the amounts the row was advanced from (the dose that rxode2 added is in them), `after` the amounts
   // the interval ended with (before the next dose), idx the record (observation) index.
