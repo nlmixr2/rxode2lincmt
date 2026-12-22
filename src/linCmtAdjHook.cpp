@@ -340,6 +340,91 @@ extern "C" int linCmtAdjObsRows(const void *rows, int nt, const double *keep, li
   return a->why == 0;
 }
 
+// ---- estimated f(), alag(), rate() and dur(): the dosing records apart, with their lanes (linCmtAdjDose.h) ------------
+namespace {
+  // slots first, then dose lanes, each once
+  bool doseLanesOk(const linCmtAdjObsArgs *a, int *mk) {
+    bool seen[lck::OBS_MAXQ] = {false};
+    int k = 0;
+    if (a->nLane > lck::OBS_MAXQ || !a->laneVal) return false;
+    for (int e = 0; e < a->nLane; ++e) {
+      const int l = a->lane[e];
+      if (l < 0 || l >= lck::OBS_MAXQ || seen[l]) return false;
+      seen[l] = true;
+      if (l >= lck::LANE_DOSE) {
+        if ((l - lck::LANE_DOSE) / 4 >= a->ncmt + a->oral) return false;
+        continue;
+      }
+      if (k != e || l >= 2 * a->ncmt + a->oral) return false;
+      ++k;
+    }
+    *mk = k;
+    return true;
+  }
+  template <int n> int obsDoseN(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
+                                const double *end, linCmtAdjObsArgs *a, double *got) {
+    static thread_local lck::ObsScratch w;
+    static thread_local std::vector<typename lck::ObsSweep<n>::St> start;
+    lck::ObsSweep<n> k(in, w, start, &q);
+    const size_t nw = row.size() * q.m;
+    w.g.assign(nw, 0.0); w.wA.assign(nw, 0.0); w.wH.assign(row.size(), 0.0);
+    std::vector<double> y(q.seg.size());
+    k.runDose(row, w.g.data(), y.data());
+    if (got) std::copy(y.begin(), y.end(), got);
+    // the events rebuilt here have to give the amounts of the solve (end: NaN where it has none)
+    double top = 0.0;
+    for (size_t i = 0; end && i < y.size(); ++i) if (!std::isnan(end[i])) top = std::max(top, std::fabs(end[i]));
+    for (size_t i = 0; end && i < y.size(); ++i) if (!std::isnan(end[i]) && !(std::fabs(y[i] - end[i]) <= 1e-8 * top)) return 6;
+    if (!a->seed(a->ctx, w.g.data(), w.wH.data(), w.wA.data())) return 5;
+    k.sweepDose(row, w.wH.data(), w.wA.data(), a->H, a->p);
+    return 0;
+  }
+  // got (NULL: not wanted): the central amount at the end of every step
+  int obsDose(const lck::DoseSeq& q, const std::vector<int>& row, const double *end, linCmtAdjObsArgs *a, double *got) {
+    lck::AdjIn in;
+    std::vector<lck::Rec> none;
+    in.ncmt = a->ncmt; in.oral = a->oral; in.trans = a->trans; in.nLane = q.mk; in.rec = &none;
+    std::copy(a->th, a->th + 2 * a->ncmt + a->oral, in.th);
+    std::copy(a->lane, a->lane + q.mk, in.lane);
+    if (in.ncmt == 1) return obsDoseN<1>(in, q, row, end, a, got);
+    return in.ncmt == 2 ? obsDoseN<2>(in, q, row, end, a, got) : obsDoseN<3>(in, q, row, end, a, got);
+  }
+}  // namespace
+
+// The rows of the tape with the dosing records ev (at: the record's sorted position; a reset acts before the row of its
+// position, everything else after it).  An observation behind an event with no row between them gets a step of length 0.
+extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtAdjObsArgs *a) {
+  a->why = 1;
+  int mk = 0;
+  if (nt < 1 || a->nLane < 1 || a->nObs < 1 || !a->obsRow || !a->seed || !a->H || !a->p || !a->lane || !a->th) return 0;
+  if (a->ncmt < 1 || a->ncmt > 3 || a->oral < 0 || a->oral > 1 || !doseLanesOk(a, &mk)) return 0;
+  const lck::TapeRow *tr = (const lck::TapeRow*)rows;
+  lck::DoseSeq q;
+  lck::DoseBuild b(q, a->oral, a->lane, a->laneVal, a->nLane);
+  std::vector<int> row(a->nObs);
+  std::vector<double> end;
+  int e = 0, o = 0;
+  auto events = [&](int idx) {  // those before the step that ends at position idx; their number
+    const int e0 = e;
+    for (; e < nEv && (ev[e].at < idx || (ev[e].at == idx && ev[e].type == lck::DoseRec::RESET)); ++e) b.event(ev[e]);
+    return e - e0;
+  };
+  for (int k = 0; k <= nt; ++k) {
+    for (; o < a->nObs && (k == nt || a->obsRow[o] < tr[k].idx); ++o) {
+      if (o > 0 && a->obsRow[o] < a->obsRow[o - 1]) return 0;
+      if (events(a->obsRow[o]) > 0) { b.step(0.0); end.push_back(NAN); }
+      row[o] = (int)q.seg.size() - 1;
+    }
+    if (k == nt) break;
+    if (tr[k].rec.ss != 0) { a->why = 4; return 0; }
+    events(tr[k].idx);
+    b.step(tr[k].rec.dt);
+    end.push_back(tr[k].after[a->oral]);
+  }
+  a->why = obsDose(q, row, end.data(), a, nullptr);
+  return a->why == 0;
+}
+
 namespace {
   struct ObsHook { const double *wH, *wA; std::vector<double> g; int nObs, nLane; };
   int obsHookSeed(void *ctx, const double *g, double *wH, double *wA) {
@@ -388,5 +473,40 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   SET_VECTOR_ELT(r, 0, vec(o.g, n, nL)); SET_VECTOR_ELT(r, 1, vec(H, nL, nL)); SET_VECTOR_ELT(r, 2, vec(p, 1, nL));
   SET_VECTOR_ELT(r, 3, vec(g2, n, nL)); SET_VECTOR_ELT(r, 4, vec(H2, nL, nL)); SET_VECTOR_ELT(r, 5, vec(p2, 1, nL));
   UNPROTECT(3);
+  return r;
+}
+
+// Test hook of linCmtAdjObs with dose lanes: ev: matrix with the columns at (0-based step it comes before), type, cmt, amt,
+// rate, on (0-based row of ev, -1); dt [step]; one observation per step.  list(g, H, p, central amount per step)
+extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP val, SEXP ev, SEXP dt,
+                                           SEXP wH, SEXP wA) {
+  const int nL = Rf_length(lane), n = Rf_length(dt), nE = Rf_nrows(ev);
+  if (Rf_length(val) != nL || Rf_length(wH) != n || Rf_length(wA) != n * nL || Rf_ncols(ev) != 6)
+    (Rf_error)("lcAdjObsDose: arguments of the wrong length");
+  linCmtAdjObsArgs a = linCmtAdjObsArgs();
+  a.ncmt = INTEGER(ncmt)[0]; a.oral = INTEGER(oral)[0]; a.trans = INTEGER(trans)[0];
+  a.th = REAL(th); a.nLane = nL; a.lane = INTEGER(lane); a.laneVal = REAL(val); a.nObs = n;
+  int mk = 0;
+  if (Rf_length(th) != 2 * a.ncmt + a.oral || !doseLanesOk(&a, &mk)) (Rf_error)("lcAdjObsDose: bad model or lanes");
+  SEXP r = PROTECT(Rf_allocVector(VECSXP, 4));
+  {
+    ObsHook o{REAL(wH), REAL(wA), std::vector<double>(), n, nL};
+    std::vector<double> H((size_t)nL * nL), p(nL), y(n);
+    a.seed = obsHookSeed; a.ctx = &o; a.H = H.data(); a.p = p.data();
+    lck::DoseSeq q;
+    lck::DoseBuild b(q, a.oral, a.lane, a.laneVal, nL);
+    const double *m = REAL(ev);
+    std::vector<int> row(n);
+    for (int k = 0, e = 0; k < n; ++k) {
+      for (; e < nE && m[e] <= k; ++e)
+        b.event(lck::DoseRec{k, (int)m[nE + e], (int)m[2 * nE + e], m[3 * nE + e], m[4 * nE + e], (int)m[5 * nE + e]});
+      b.step(REAL(dt)[k]);
+      row[k] = k;
+    }
+    obsDose(q, row, nullptr, &a, y.data());
+    SET_VECTOR_ELT(r, 0, vec(o.g, n, nL)); SET_VECTOR_ELT(r, 1, vec(H, nL, nL)); SET_VECTOR_ELT(r, 2, vec(p, 1, nL));
+    SET_VECTOR_ELT(r, 3, vec(y, 1, n));
+  }
+  UNPROTECT(1);
   return r;
 }

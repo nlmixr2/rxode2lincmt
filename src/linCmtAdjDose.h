@@ -1,0 +1,166 @@
+#ifndef __LINCMTADJDOSE_H__
+#define __LINCMTADJDOSE_H__
+// The dosing records of one subject whose f(), alag(), rate() or dur() carry an eta, as the event list of
+// linCmtAdjObs.h.  A dose parameter is a lane next to the slots of the kernel (its kind and compartment, laneDose()).
+// One event moves the amounts and the infusion rates b at the time t:
+//   x+ = (1 - drop) x- + d e_cmt,   b+ = b- + r,   with d, drop, r and t functions of the lanes of its compartment;
+// between two events the amounts follow x' = K x + b, so a lane also enters through b while an infusion runs.
+#include "linCmtTape.h"
+#include <vector>
+
+namespace lck {
+  enum { LANE_DOSE = 7, OBS_MAXQ = LANE_DOSE + 16 };    // lane codes >= LANE_DOSE: LANE_DOSE + 4 * compartment + kind
+  enum { DOSE_F = 0, DOSE_LAG, DOSE_RATE, DOSE_DUR };
+  inline int laneDose(int cmt, int kind) { return LANE_DOSE + 4 * cmt + kind; }
+
+  // a dosing record: at, the segment it comes before; amt: the amount (bolus, replace, multiply, modeled rate or
+  // duration) before f(), or the rate of a fixed infusion before f(); rate: the rate of a modeled infusion; on: the start
+  // of the infusion a STOP ends (-1: none is running)
+  struct DoseRec {
+    enum { BOLUS, REPLACE, MULT, OFF, RESET, FIXED_RATE, FIXED_DUR, MODEL_RATE, MODEL_DUR, STOP };
+    int at, type, cmt;
+    double amt, rate;
+    int on;
+  };
+  struct DoseEv {
+    int cmt = 0, n = 0, lane[4] = {0, 0, 0, 0};         // the lanes that move this event
+    double d = 0.0, drop[4] = {0.0, 0.0, 0.0, 0.0};
+    double t1[4] = {0.0}, d1[4] = {0.0}, m1[4] = {0.0}; // first derivatives: time, d and the kept share 1 - drop
+    double t2[4][4] = {{0.0}};                          // second derivatives of the time (d and drop are linear)
+    int b0 = 0, b1 = 0;                                 // the rates before and after (DoseSeq::rate)
+  };
+  struct DoseSeg { double dt = 0.0; int b = 0, e0 = 0, e1 = 0; };  // the events [e0, e1), then a step of dt at rates b
+
+  struct DoseSeq {
+    int mk = 0, m = 0;                                  // kernel lanes (first), all lanes
+    std::vector<DoseSeg> seg;
+    std::vector<DoseEv> ev;
+    std::vector<double> rb;                             // sets of rates: value, lanes, pairs of lanes; each (depot, central)
+    size_t width() const { return 2 * (size_t)(1 + (m - mk) + (m - mk) * (m - mk)); }
+    const double *rate(int i) const { return &rb[(size_t)i * width()]; }
+    static bool any(const double *r) { return r[0] != 0.0 || r[1] != 0.0; }
+    static const double *r1(const double *b, int z) { return b + 2 * (1 + z); }
+    const double *r2(const double *b, int z, int y) const { return b + 2 * (1 + (m - mk) * (1 + z) + y); }
+  };
+
+  class DoseBuild {
+    DoseSeq& q;
+    const int oral;
+    int at[4][4];                                       // [compartment][kind]: its lane, -1 without
+    double val[4][4];
+    struct Inf { bool on = false; int cmt = 0; double r = 0.0, r1[4], r2[4][4], t1[4], t2[4][4], t0 = 0.0; };
+    std::vector<Inf> inf;                               // per record: the infusion it started
+    int cur = 0;                                        // the running rates
+    double clock = 0.0;
+
+    // one more set of rates, the running one plus sign times the infusion
+    void addRate(const Inf& f, double sign) {
+      const size_t w = q.width();
+      const int nz = q.m - q.mk;
+      const std::vector<double> old(q.rate(cur), q.rate(cur) + w);
+      cur = (int)(q.rb.size() / w);
+      q.rb.insert(q.rb.end(), old.begin(), old.end());
+      double *b = &q.rb[(size_t)cur * w];
+      const int c = oral && f.cmt == 0 ? 0 : 1;
+      b[c] += sign * f.r;
+      for (int i = 0; i < 4; ++i) {
+        const int z = at[f.cmt][i] - q.mk;
+        if (at[f.cmt][i] < 0) continue;
+        b[2 * (1 + z) + c] += sign * f.r1[i];
+        for (int j = 0; j < 4; ++j)
+          if (at[f.cmt][j] >= 0) b[2 * (1 + nz * (1 + z) + at[f.cmt][j] - q.mk) + c] += sign * f.r2[i][j];
+      }
+    }
+    // the rate and the length of an infusion as functions of (f, lag, rate, dur)
+    Inf start(const DoseRec& r) const {
+      Inf f;
+      f.on = true; f.cmt = r.cmt; f.t0 = clock;
+      std::fill(f.r1, f.r1 + 4, 0.0); std::fill(&f.r2[0][0], &f.r2[0][0] + 16, 0.0);
+      std::fill(f.t1, f.t1 + 4, 0.0); std::fill(&f.t2[0][0], &f.t2[0][0] + 16, 0.0);
+      f.t1[DOSE_LAG] = 1.0;
+      const double F = val[r.cmt][DOSE_F], R = r.rate, D = val[r.cmt][DOSE_DUR];
+      if (r.type == DoseRec::FIXED_RATE) f.r = r.amt;   // the length f (table's length): see stop()
+      if (r.type == DoseRec::FIXED_DUR) { f.r = F * r.amt; f.r1[DOSE_F] = r.amt; }
+      if (r.type == DoseRec::MODEL_RATE) {              // length f amt / rate
+        f.r = R; f.r1[DOSE_RATE] = 1.0;
+        f.t1[DOSE_F] = r.amt / R; f.t1[DOSE_RATE] = -F * r.amt / (R * R);
+        f.t2[DOSE_F][DOSE_RATE] = f.t2[DOSE_RATE][DOSE_F] = -r.amt / (R * R);
+        f.t2[DOSE_RATE][DOSE_RATE] = 2.0 * F * r.amt / (R * R * R);
+      }
+      if (r.type == DoseRec::MODEL_DUR) {               // rate f amt / dur
+        f.r = R; f.t1[DOSE_DUR] = 1.0;
+        const double w = at[r.cmt][DOSE_DUR] < 0 ? R / F : r.amt / D;
+        f.r1[DOSE_F] = w; f.r1[DOSE_DUR] = -R / D;
+        f.r2[DOSE_F][DOSE_DUR] = f.r2[DOSE_DUR][DOSE_F] = -w / D;
+        f.r2[DOSE_DUR][DOSE_DUR] = 2.0 * R / (D * D);
+      }
+      return f;
+    }
+    void lanes(DoseEv& e, const double *t1, const double (*t2)[4], const double *d1, const double *m1) const {
+      for (int i = 0; i < 4; ++i) {
+        if (at[e.cmt][i] < 0) continue;
+        int k = e.n++;
+        e.lane[k] = at[e.cmt][i];
+        e.t1[k] = t1[i]; e.d1[k] = d1[i]; e.m1[k] = m1[i];
+        for (int j = 0, l = 0; j < 4; ++j) if (at[e.cmt][j] >= 0) e.t2[k][l++] = t2 ? t2[i][j] : 0.0;
+      }
+    }
+    void off(int cmt) {                                 // the infusions into cmt (-1: all) end without a stop
+      for (Inf& f : inf) if (f.on && (cmt < 0 || f.cmt == cmt)) { addRate(f, -1.0); f.on = false; }
+    }
+  public:
+    // lane, value: the subject's lanes and the values of the dose parameters among them
+    DoseBuild(DoseSeq& s, int oral_, const int *lane, const double *value, int m) : q(s), oral(oral_) {
+      q.m = m; q.mk = 0;
+      while (q.mk < m && lane[q.mk] < LANE_DOSE) ++q.mk;
+      for (int c = 0; c < 4; ++c) for (int k = 0; k < 4; ++k) { at[c][k] = -1; val[c][k] = k == DOSE_F ? 1.0 : 0.0; }
+      for (int e = q.mk; e < m; ++e) {
+        const int l = lane[e] - LANE_DOSE;
+        at[l / 4][l % 4] = e; val[l / 4][l % 4] = value[e];
+      }
+      q.rb.assign(q.width(), 0.0);
+    }
+    void event(const DoseRec& r) {
+      static const double none[4] = {0.0, 0.0, 0.0, 0.0}, lag[4] = {0.0, 1.0, 0.0, 0.0};
+      DoseEv e;
+      e.cmt = r.cmt; e.b0 = cur;
+      double d1[4] = {0.0, 0.0, 0.0, 0.0}, m1[4] = {0.0, 0.0, 0.0, 0.0};
+      const double F = val[r.cmt][DOSE_F];
+      Inf f;
+      switch (r.type) {
+      case DoseRec::REPLACE: e.drop[r.cmt] = 1.0;       // and the amount of a bolus
+        // fall through
+      case DoseRec::BOLUS: e.d = F * r.amt; d1[DOSE_F] = r.amt; lanes(e, lag, nullptr, d1, m1); break;
+      case DoseRec::MULT: e.drop[r.cmt] = 1.0 - F * r.amt; m1[DOSE_F] = r.amt; lanes(e, lag, nullptr, d1, m1); break;
+      case DoseRec::OFF: e.drop[r.cmt] = 1.0; off(r.cmt); lanes(e, lag, nullptr, none, none); break;
+      case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); break;
+      case DoseRec::STOP:
+        if (r.on < 0 || !inf[r.on].on) break;
+        f = inf[r.on];
+        inf[r.on].on = false;
+        if (fixedRate[r.on]) f.t1[DOSE_F] = (clock - f.t0) / F;
+        addRate(f, -1.0);
+        lanes(e, f.t1, f.t2, none, none);
+        break;
+      default:
+        f = start(r);
+        addRate(f, 1.0);
+        lanes(e, lag, nullptr, none, none);
+      }
+      inf.push_back(r.type >= DoseRec::FIXED_RATE && r.type < DoseRec::STOP ? f : Inf());
+      fixedRate.push_back(r.type == DoseRec::FIXED_RATE);
+      e.b1 = cur;
+      q.ev.push_back(e);
+    }
+    // the step after the events so far
+    void step(double dt) {
+      DoseSeg s;
+      s.dt = dt; s.b = cur; s.e0 = q.seg.empty() ? 0 : q.seg.back().e1; s.e1 = (int)q.ev.size();
+      q.seg.push_back(s);
+      clock += dt;
+    }
+  private:
+    std::vector<char> fixedRate;
+  };
+}  // namespace lck
+#endif
