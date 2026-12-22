@@ -189,17 +189,26 @@ namespace lck {
     }
     // F_ij(dt) = int e^{mu_i (dt - u)} w_j(u) du = f2_ij w_j(0) + Fd_ij d(0) + F1_ij, and Z_ikj: F_kj integrated again
     void rowModes(const ObsTab& t, ObsRow& r) const {
-      const bool dep = in.oral, q = r.rc != 0.0, z = r.rd != 0.0;
+      const bool q = r.rc != 0.0, z = r.rd != 0.0;
+      double dD[3][3][3], dU[3][3][3], dDU[3][3][3];  // differences at modes i, k, j and DEP, ONE, both
+      for (int i = 0; i < n; ++i) for (int k = 0; k <= i; ++k) for (int j = 0; j <= k; ++j) {
+        if (in.oral) sym(dD, i, k, j, t.f4(i, k, j, D));
+        if (q) sym(dU, i, k, j, t.f4(i, k, j, U));
+        if (z) sym(dDU, i, k, j, t.f5(i, k, j, D, U));
+      }
       for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
         const double b = s.L[j][0] * r.rc, e = c[j] * r.rd;
-        if (dep) r.Fd[i][j] = c[j] * t.f3[i][j][D];
+        if (in.oral) r.Fd[i][j] = c[j] * t.f3[i][j][D];
         r.F1[i][j] = (q ? b * t.f3[i][j][U] : 0.0) + (z ? e * t.f4(i, j, D, U) : 0.0);
-        for (int k = 0; k <= i; ++k) {
-          r.Zw[i][k][j] = r.Zw[k][i][j] = t.f3[i][k][j];
-          if (dep) r.Zd[i][k][j] = r.Zd[k][i][j] = c[j] * t.f4(i, k, j, D);
-          r.Z1[i][k][j] = r.Z1[k][i][j] = (q ? b * t.f4(i, k, j, U) : 0.0) + (z ? e * t.f5(i, k, j, D, U) : 0.0);
+        for (int k = 0; k < n; ++k) {
+          r.Zw[i][k][j] = t.f3[i][k][j];
+          if (in.oral) r.Zd[i][k][j] = c[j] * dD[i][k][j];
+          r.Z1[i][k][j] = (q ? b * dU[i][k][j] : 0.0) + (z ? e * dDU[i][k][j] : 0.0);
         }
       }
+    }
+    static void sym(double (*f)[3][3], int i, int j, int k, double v) {
+      f[i][j][k] = f[i][k][j] = f[j][i][k] = f[j][k][i] = f[k][i][j] = f[k][j][i] = v;
     }
     // the ka direction: x(0) coefficient [d] and the depot rate's part [1] of
     //   G: mode i (first order), K: depot -> mode i twice, Q: thrice, P_ij: B then ka, D / DD / DDD: the depot itself
