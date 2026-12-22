@@ -21,7 +21,7 @@
 .dseq <- function(rec, val, obs) {
   .r <- list()
   for (.x in rec) {
-    .v <- if (.x$type == "reset") c(1, 0, 0, 0) else val[.x$cmt + 1, ]
+    .v <- if (.x$type %in% c("reset", "off")) c(1, 0, 0, 0) else val[.x$cmt + 1, ]
     .t <- .x$time + .v[2]
     .rate <- switch(.x$type, modelRate = .v[3], modelDur = .v[1] * .x$amt / .v[4], 0)
     .len <- switch(
