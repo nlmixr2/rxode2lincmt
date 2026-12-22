@@ -161,7 +161,7 @@ namespace lck {
         // fall through
       case DoseRec::BOLUS: e.d = F * r.amt; d1[DOSE_F] = r.amt; lanes(e, lag, nullptr, d1, m1); break;
       case DoseRec::MULT: e.drop[r.cmt] = 1.0 - F * r.amt; m1[DOSE_F] = r.amt; lanes(e, lag, nullptr, d1, m1); break;
-      case DoseRec::OFF: e.drop[r.cmt] = 1.0; off(r.cmt); lanes(e, lag, nullptr, none, none); break;
+      case DoseRec::OFF: e.drop[r.cmt] = 1.0; off(r.cmt); break;  // its time has no alag()
       case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); break;
       case DoseRec::STOP:
         if (r.on < 0 || !inf[r.on].on) break;

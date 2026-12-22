@@ -3960,12 +3960,16 @@ struct LinCmtDoseList {
   std::vector<lck::DoseRec> rec;
   std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
 
-  // the start of the infusion that raw record `raw` stops, -1 without
-  int startOf(int raw, bool model) {
+  // the start of the infusion that the record at sorted position at stops, -1 without: the record before it (modeled
+  // rate or duration), the start rxode2 pairs it with, or (an rxode2 that does not tell) the first one of its rate
+  int startOf(int at, bool model) {
+    const int raw = IND(ind, ix)[at];
+    double f;
+    const int mate = model ? raw - 1 : _lcDoseRec != NULL ? _lcDoseRec(ind, at, &f) : -1;
     for (size_t i = 0; i < open.size(); ++i) {
       const int on = open[i].second, start = open[i].first;
       const bool same = getEvid(ind, on) == getEvid(ind, raw) && getDose(ind, on) == -getDose(ind, raw);
-      if (model ? on != raw - 1 : !same) continue;
+      if (mate >= 0 ? on != mate : !same) continue;
       open.erase(open.begin() + i);
       return start;
     }
@@ -3976,7 +3980,7 @@ struct LinCmtDoseList {
     const bool modelOff = whI == EVIDF_MODEL_RATE_OFF || whI == EVIDF_MODEL_DUR_OFF;
     if (modelOff || (!rateOn && !durOn && r.amt < 0.0)) {
       r.type = lck::DoseRec::STOP;
-      r.on = startOf(raw, modelOff);
+      r.on = startOf(r.at, modelOff);
       return;
     }
     r.type = whI == EVIDF_INF_RATE ? lck::DoseRec::FIXED_RATE : lck::DoseRec::FIXED_DUR;
