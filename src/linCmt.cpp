@@ -3812,15 +3812,22 @@ extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n) {
   return wsp.tape.data();
 }
 
-// The costate sweep of the subject's tape (linCmtAdjApi.h): 1 ok, 0 with args->why set.
+// The costate sweeps of the subject's tape (linCmtAdjApi.h): 1 ok, 0 with args->why set.
+// the subject's tape rows, or NULL with why set
+static const void *linCmtAdjUsable(rx_solving_options_ind *ind, int *n, int *why) {
+  const void *rows = linCmtAdjTapeRows(ind, n);
+  if (*n > 0 && !linCmtBindGet(ind).tapeEvt) return rows;
+  *why = *n == 0 ? 3 : 4;
+  return NULL;
+}
 extern "C" int linCmtAdjSweepRows(const void *rows, int nt, linCmtAdjArgs *a);
 extern "C" int linCmtAdjSweep(rx_solving_options_ind *ind, linCmtAdjArgs *a) {
+  const void *rows = linCmtAdjUsable(ind, &a->nTape, &a->why);
+  return rows == NULL ? 0 : linCmtAdjSweepRows(rows, a->nTape, a);
+}
+extern "C" int linCmtAdjObsRows(const void *rows, int nt, linCmtAdjObsArgs *a);
+extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
   int n = 0;
-  const void *rows = linCmtAdjTapeRows(ind, &n);
-  a->nTape = n;
-  if (n == 0 || linCmtBindGet(ind).tapeEvt) {
-    a->why = n == 0 ? 3 : 4;
-    return 0;
-  }
-  return linCmtAdjSweepRows(rows, n, a);
+  const void *rows = linCmtAdjUsable(ind, &n, &a->why);
+  return rows == NULL ? 0 : linCmtAdjObsRows(rows, n, a);
 }
