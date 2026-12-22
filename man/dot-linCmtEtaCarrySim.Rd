@@ -45,7 +45,9 @@ element \code{k*16 + a} is dp_k/deta_a for slot k of (p1, v1, p2, p3, p4,
 p5, ka at 2*ncmt)), \code{GG} (7 * 16 * 16, element \code{(k*16 + a)*16 + b} is
 d2p_k/deta_a deta_b; only \code{a <= b} is read) and optionally \code{F} (4 * 16)
 and \code{FF} (4 * 16 * 16), the same for each compartment's bioavailability.
-Each may instead hold one such block per record, record-major.}
+Each may instead hold one such block per record, record-major.
+\code{advances} (default 1) is how often an added steady state's record is
+evaluated.}
 
 \item{ssIn, ssTauIn, ssVarIn}{per-record steady-state type, interval and
 infusion duration or bolus amount as for \code{.linCmtHostSim()} (\code{NULL}:
