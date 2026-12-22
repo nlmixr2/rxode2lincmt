@@ -19,6 +19,7 @@ ask of them without adding an entry point.  A host that needs one of them asks h
 no second-order carry value, so a first-order pass is run.
 \item \code{"sameTimeObs"}: an observation at the time of a dose record (or at an infusion stop), with no tape row of its
 own, is seeded on the last row at or before it.
+\item \code{"adjSteadyState"}: the adjoint tape has rows for closed-form steady-state doses (\code{ss = 1}, \code{ss = 2}).
 }
 }
 \examples{
