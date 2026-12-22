@@ -6,7 +6,10 @@
 namespace lck {
   // ss: 0 none, 1 bolus at steady state (amt into cmt every tau), 2 infusion at steady state (tinf, tau), 3 infinite
   // carry: the steady state is added to the amounts the record starts from (rxode2 ss = 2), not a replacement (ss = 1)
-  struct Rec { double dt, rd, rc; int ss; double tau, tinf, amt; int cmt; int carry; };
+  struct Rec { double dt, rd, rc; int ss; double tau, tinf, amt; int cmt; int carry;
+    // the share of each amount (depot first) the records before this one removed: 1 reset, replace or compartment
+    // off, 1 - m a multiply by m; zero: the amounts carry over
+    double drop[4] = {0.0, 0.0, 0.0, 0.0}; };
   constexpr int TAPE_N = 4;  // most amounts: depot, central, two peripherals
   // `before` are the amounts the row was advanced from (the dose that rxode2 added is in them), `after` the amounts
   // the interval ended with (before the next dose), idx the record (observation) index.

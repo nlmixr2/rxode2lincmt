@@ -15,5 +15,5 @@
 #' @export
 #' @keywords internal
 .linCmtCapabilities <- function() {
-  c("etaOrder1", "sameTimeObs", "adjSteadyState")
+  c("etaOrder1", "sameTimeObs", "adjSteadyState", "adjEvents")
 }
