@@ -328,8 +328,9 @@ extern "C" int linCmtAdjObsRows(const void *rows, int nt, const double *keep, li
   a->why = 1;
   if (nt < 1 || !obsArgsOk(a)) return 0;
   const lck::TapeRow *tr = (const lck::TapeRow*)rows;
-  std::vector<lck::Rec> rec(nt);
-  std::vector<int> row(a->nObs);
+  static thread_local std::vector<lck::Rec> rec;  // kept between subjects
+  static thread_local std::vector<int> row;
+  rec.resize(nt); row.resize(a->nObs);
   const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec, true);
   if (bad != 0) { a->why = bad; return 0; }
   if (!obsRows(a, tr, nt, row)) return 0;
