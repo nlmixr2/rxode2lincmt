@@ -341,7 +341,7 @@ test_that("an observation at a steady-state dose's time reads the steady state (
   }
 })
 
-test_that("a dose at a steady-state dose's time refuses the tape", {
+test_that("a bolus at a steady-state dose's time is served (slot bars equal central differences)", {
   for (nm in c("P2", "IV2")) {
     m <- .asTheta[[nm]]
     nA <- m$ncmt + m$oral
@@ -353,7 +353,19 @@ test_that("a dose at a steady-state dose's time refuses the tape", {
     )
     ss <- .asSs("none", nrow(ev))
     ss[4, ] <- list(3L, 12, 300, 0L)
-    r <- .asRun(m, ev, ss, .asSlots(m), integer(0), 1L, .asSeed(ev, nA, 0L, 1L))
-    expect_identical(r$adj$why, 3L, info = nm)
+    th <- .asSlots(m)
+    slotCol <- c(seq_len(2 * m$ncmt), if (m$oral) 7L)
+    seed <- .asSeed(ev, nA, 0L, 1L)
+    r <- .asRun(m, ev, ss, th, integer(0), 1L, seed)
+    expect_identical(r$adj$why, 0L, info = nm)
+    w0 <- t(matrix(seed, nA))
+    for (l in seq_along(th)) {
+      h <- 1e-5 * th[l]
+      up <- dn <- m
+      up$p[slotCol[l]] <- up$p[slotCol[l]] + h
+      dn$p[slotCol[l]] <- dn$p[slotCol[l]] - h
+      fd <- (.asValue(up, ev, ss, w0) - .asValue(dn, ev, ss, w0)) / (2 * h)
+      expect_equal(unname(r$adj$pbar[1, l]), fd, tolerance = 1e-6, info = paste(nm, l))
+    }
   }
 })
