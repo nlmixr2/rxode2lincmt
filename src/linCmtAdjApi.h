@@ -55,6 +55,11 @@ typedef struct {
    * slots; laneVal [nLane]: their values (slots: not read).  Not read without such a lane. */
   const double *laneVal;
 } linCmtAdjObsArgs;
+/* What a caller of "linCmtAdjObs" compares, before its first call, with the value of the entry "linCmtAdjObsLayout"
+ * (int (void)): the struct is declared on both sides.  Raise the version when a field changes its meaning or place.
+ * The tape rows have no public layout: a caller reads their number only. */
+#define LINCMT_ADJ_OBS_VERSION 1
+#define LINCMT_ADJ_OBS_LAYOUT (LINCMT_ADJ_OBS_VERSION * 1000 + (int)sizeof(linCmtAdjObsArgs))
 #ifdef __cplusplus
 }
 #endif

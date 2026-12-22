@@ -4021,3 +4021,4 @@ extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
   }
   return linCmtAdjObsRows(rows, n, keep.data(), a);
 }
+extern "C" int linCmtAdjObsLayout(void) { return LINCMT_ADJ_OBS_LAYOUT; }
