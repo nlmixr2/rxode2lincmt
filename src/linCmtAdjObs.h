@@ -15,12 +15,12 @@
 #include <algorithm>
 
 namespace lck {
-  // Divided differences of nu -> exp(nu dt) at up to 5 of the nodes 0 .. 2 (modes), DEP (-ka), ONE (0: a rate).  With the
-  // nodes in ascending order (ONE is the highest) a difference is a multiset of positions, its two parts are the multiset
-  // without its first and without its last one, and those are the same numbers for every subject and row: DdSets.
+  // Divided differences of nu -> exp(nu dt) at up to 5 of the nodes 0 .. 2 (modes), DEP (-ka), ONE (0: a rate).
+  // With the nodes in ascending order (ONE is the highest) a difference is a multiset of positions.  Its two parts are
+  // the multiset without its first and without its last one: the same for every subject and row, so DdSets has them.
   struct DdSets {
     enum { N = 5 };
-    struct Set { unsigned char at[N], lo, hi, head, tail, mid, bits; };  // head, tail: ids among the sets of one node less
+    struct Set { unsigned char at[N], lo, hi, head, tail, mid, bits; };  // head, tail: ids of one node less
     Set set[N + 1][126];                                  // [size][id]; those of the first p nodes come first
     unsigned char id2[N][N], id3[N][N][N], id4[N][N][N][N], id5[N][N][N][N][N];
     int count[N + 1][N + 1];                              // [size][nodes]
@@ -73,7 +73,12 @@ namespace lck {
       x[j] = nu; use[j] = node;
       for (int i = 0; i < n; ++i) pos[use[i]] = i;
     }
-    void close() { for (int i = 1; i < n; ++i) for (int j = 0; j < i; ++j) inv[i][j] = 1.0 / (x[i] - x[j]); }
+    void fill(int modes, const double *mu, double dep) {  // dep: 0 without a depot
+      for (int j = 0; j < modes; ++j) add(j, mu[j]);
+      if (dep != 0.0) add(DEP, dep);
+      add(ONE, 0.0);
+      for (int i = 1; i < n; ++i) for (int j = 0; j < i; ++j) inv[i][j] = 1.0 / (x[i] - x[j]);
+    }
     int bit(int node) const {
       for (int i = 0; i < n; ++i) if (use[i] == node) return 1 << i;
       return 0;
@@ -98,12 +103,14 @@ namespace lck {
         for (int i = 0; i < T->count[k][nn]; ++i) {
           const DdSets::Set& s = T->set[k][i];
           if ((k == 4 && !(s.bits & both)) || (k == 5 && (s.bits & both) != both)) continue;
-          if (s.lo == s.hi) v[k][i] = v[1][s.lo] * pw;
-          else if ((x[s.hi] - x[s.lo]) * dt < 0.3) v[k][i] = series(s, k, x, dt);
-          else v[k][i] = (v[k - 1][s.tail] - v[k - 1][s.head]) * nodes.inv[s.hi][s.lo];
+          v[k][i] = s.lo == s.hi ? v[1][s.lo] * pw : apart(nodes, s, k, dt);
         }
       }
       for (int i = 0; i < nn; ++i) for (int j = 0; j < nn; ++j) f2[nodes.use[i]][nodes.use[j]] = v[2][T->id2[i][j]];
+    }
+    double apart(const ObsNodes& nodes, const DdSets::Set& s, int k, double dt) const {
+      if ((nodes.x[s.hi] - nodes.x[s.lo]) * dt < 0.3) return series(s, k, nodes.x, dt);
+      return (v[k - 1][s.tail] - v[k - 1][s.head]) * nodes.inv[s.hi][s.lo];
     }
     // close nodes: sum_p h_p(y) dt^(k-1) / (p + k - 1)!, h_p the complete homogeneous polynomials of the distances y to
     // the most frequent node
@@ -180,10 +187,8 @@ namespace lck {
       : in(i), R(*i.rec), m(i.nLane), m2(slotMicro(i)), tab(w.tab), rows(w.rows), st(start) {
       tab.used = rows.used = 0;
       makeEig(adjMicroD(in.ncmt, in.oral, in.trans, in.th), s);
-      for (int j = 0; j < n; ++j) { c[j] = in.oral ? s.ka * s.L[j][0] : 0.0; nodes.add(j, s.mu[j]); }
-      if (in.oral) nodes.add(D, -s.ka);
-      nodes.add(U, 0.0);
-      nodes.close();
+      for (int j = 0; j < n; ++j) c[j] = in.oral ? s.ka * s.L[j][0] : 0.0;
+      nodes.fill(n, s.mu, in.oral ? -s.ka : 0.0);
       for (int e = 0; e < m; ++e) {
         const int l = in.lane[e];
         if (in.oral && l == 2 * n) dl = e;
