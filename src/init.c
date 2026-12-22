@@ -95,6 +95,7 @@ extern void linCmtAdjTape(void *ind, int on);
 extern const void *linCmtAdjTapeRows(void *ind, int *n);
 extern int linCmtAdjSweep(void *ind, void *args);
 extern int linCmtAdjObs(void *ind, void *args);
+extern int linCmtAdjObsLayout(void);
 extern void linCmtAdjValueOnly(int on);
 
 void R_init_rxode2lincmt(DllInfo *info) {
@@ -105,6 +106,7 @@ void R_init_rxode2lincmt(DllInfo *info) {
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjSweep", (DL_FUNC) &linCmtAdjSweep);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjObs", (DL_FUNC) &linCmtAdjObs);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjObsLanes", (DL_FUNC) &linCmtAdjObs);  // it knows the dose lanes
+  R_RegisterCCallable("rxode2lincmt", "linCmtAdjObsLayout", (DL_FUNC) &linCmtAdjObsLayout);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjValueOnly", (DL_FUNC) &linCmtAdjValueOnly);
   R_useDynamicSymbols(info, FALSE);
 }
