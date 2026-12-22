@@ -33,7 +33,7 @@ namespace {
   bool hookShapeOk(int nc, int o, int ns, int nl, SEXP th, SEXP rec) {
     const bool model = nc >= 1 && nc <= 3 && (o == 0 || o == 1);
     const bool counts = ns >= 1 && nl <= lck::ADJ_MAXQ;
-    const bool cols = Rf_isMatrix(rec) && (Rf_ncols(rec) == 8 || Rf_ncols(rec) == 9 || Rf_ncols(rec) == 13);
+    const bool cols = Rf_isMatrix(rec) && (Rf_ncols(rec) == 8 || Rf_ncols(rec) == 9 || Rf_ncols(rec) == 13 || Rf_ncols(rec) == 17);
     return model && counts && cols && Rf_length(th) == 2 * nc + o;
   }
   bool hookLanesOk(SEXP lane, int nSlot) {
@@ -63,7 +63,10 @@ namespace {
       h.rec.push_back(lck::Rec{m[k], m[nr + k], m[2 * nr + k], (int)m[3 * nr + k], m[4 * nr + k], m[5 * nr + k],
                                m[6 * nr + k], (int)m[7 * nr + k], nc > 8 ? (int)m[8 * nr + k] : 0});
     for (int k = 0; k < nr && nc > 9; ++k)
-      for (int i = 0; i < 4; ++i) h.rec[k].drop[i] = m[(size_t)(9 + i) * nr + k];
+      for (int i = 0; i < 4; ++i) {
+        h.rec[k].drop[i] = m[(size_t)(9 + i) * nr + k];
+        if (nc > 13) h.rec[k].more[i] = m[(size_t)(13 + i) * nr + k];
+      }
     h.in.rec = &h.rec;
     h.in.nSet = INTEGER(nSet)[0];
     h.seed.assign(REAL(seed), REAL(seed) + Rf_length(seed));
@@ -168,13 +171,14 @@ namespace {
     for (int j = 0; j < m; ++j) {
       const double p = k > 0 ? tr[k - 1].after[j] * (1.0 - r.drop[j]) : 0.0, d = tr[k].before[j] - p;
       if (d == 0.0 || std::fabs(d) <= 1e-9 * std::max(std::fabs(tr[k].before[j]), std::fabs(p))) continue;
-      r.amt = d;
-      r.cmt = j;
+      if (nz == 0) { r.amt = d; r.cmt = j; }
+      else r.more[j] = d;
       ++nz;
     }
     return nz;
   }
-  int tapeRecs(const lck::TapeRow *tr, int nt, int m, int oral, std::vector<lck::Rec>& rec) {
+  // several: rows with doses into several compartments are served (the sweep wants no bars of the doses), else 2
+  int tapeRecs(const lck::TapeRow *tr, int nt, int m, int oral, std::vector<lck::Rec>& rec, bool several) {
     for (int k = 0; k < nt; ++k) {
       if (!tapeRowOrdered(tr, k)) return 1;
       rec[k] = tr[k].rec;
@@ -182,7 +186,7 @@ namespace {
       if (ssDepotAndCentral) return 4;
       if (rec[k].ss != 0) continue;
       const int nz = tapeRecDose(tr, k, m, rec[k]);
-      if (nz > 1) return 2;
+      if (nz > 1 && !several) return 2;
     }
     return 0;
   }
@@ -250,7 +254,7 @@ extern "C" int linCmtAdjSweepRows(const void *rows, int nt, linCmtAdjArgs *a) {
   in.nSet = a->nSet;
   const lck::TapeRow *tr = (const lck::TapeRow*)rows;
   std::vector<lck::Rec> rec(nt);
-  const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec);
+  const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec, false);
   if (bad != 0) {
     a->why = bad;
     return 0;
@@ -332,7 +336,7 @@ extern "C" int linCmtAdjObsRows(const void *rows, int nt, linCmtAdjObsArgs *a) {
   const lck::TapeRow *tr = (const lck::TapeRow*)rows;
   std::vector<lck::Rec> rec(nt);
   std::vector<int> row(a->nObs);
-  const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec);
+  const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec, true);
   if (bad != 0) { a->why = bad; return 0; }
   if (!obsRows(a, tr, nt, row)) return 0;
   lck::AdjIn in;
