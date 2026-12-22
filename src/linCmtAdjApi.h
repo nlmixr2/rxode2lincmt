@@ -13,8 +13,7 @@
  *     row's interval (per unit amount), lag,
  *     infusion start, infusion stop, central rate rc, depot rate rd (both 0 on a row with no rate on),
  *     steady-state stop time.
- * The slots are one set for the whole subject (no time-varying PK parameters).  Refused (why 4): a multiply
- * that shares its row and compartment with a dose, and a depot steady-state infusion next to a central rate. */
+ * The slots are one set for the whole subject (no time-varying PK parameters).  Refused (why 4): a depot steady-state infusion next to a central rate. */
 #ifdef __cplusplus
 extern "C" {
 #endif

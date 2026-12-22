@@ -278,7 +278,11 @@ namespace lck {
   }
   // ws (rows of S amounts): the steady state alone of a record that carries it (the virtual cycle starts from it)
   template <int NC, class T> void eigStart(const EigSys<T>& s, EigCache<T>& ch, const Rec& rc, T *cur, T *ws) {
-    if (rc.ss == 0) { eigDose(s, rc.amt, rc.cmt, cur); return; }
+    if (rc.ss == 0) {
+      eigDose(s, rc.amt, rc.cmt, cur);
+      for (int c = 0; c < s.oral + NC; ++c) eigDose(s, rc.more[c], c, cur);
+      return;
+    }
     if (!rc.carry) { eigStartSs<NC>(s, ch, rc, cur); return; }
     eigStartSs<NC>(s, ch, rc, ws);
     for (int i = 0; i <= NC; ++i) cur[i] += ws[i];
