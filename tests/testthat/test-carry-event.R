@@ -218,6 +218,25 @@ test_that("the probe restores the offsets and the fast-path switch", {
   )
 })
 
+test_that("a steady-state record takes the subject off the fast path", {
+  # its Jacobian belongs to the record's own parameters, so the row after it
+  # needs M also when it is the first interval the advance sees (ss = 1 as the
+  # first record) or has the parameters of the interval before
+  .d <- c(50, 0, 0, 0, 0, 0)
+  for (.wh in c(110L, 111L, 10140L, 10113L)) {
+    .ev <- c(.wh, 0L, 0L, 0L, 0L, 0L)
+    expect_equal(.carryRun1(.ev, .d, fast = TRUE), c(1, 1.5, 1.75, 1.875, 1.9375, 1.96875))
+    .ev <- c(101L, 0L, .wh, 0L, 0L, 0L)
+    expect_equal(.carryRun1(.ev, rep(50, 6L), fast = TRUE), c(1, 2, 1, 1.5, 1.75, 1.875))
+  }
+  # an added one (ss = 2) also takes M on its own row
+  .ev <- c(101L, 0L, 120L, 0L, 0L, 0L)
+  expect_equal(.carryRun1(.ev, rep(50, 6L), fast = TRUE), c(1, 2, 2, 2, 2, 2))
+  # without one the subject stays on it
+  .ev[3] <- 0L
+  expect_equal(.carryRun1(.ev, rep(50, 6L), fast = TRUE), as.numeric(1:6))
+})
+
 test_that("advCalls counts every -5 advance, a reset row's included", {
   .linCmtCarryFastStats(TRUE)
   .carryRun1(c(101L, 0L, 3L, 0L, 0L, 0L), rep(0, 6L))
