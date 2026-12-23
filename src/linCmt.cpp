@@ -355,6 +355,10 @@ struct LinCmtDoseList {
   std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
   // after the solve (the adjoint): only the records rxode2 says it applied, and the stops it paired
   bool solved = false;
+  std::vector<lck::DoseRec> ini;           // the initial amounts (the adjoint), which a reset puts back
+  void initial(int at) {
+    for (lck::DoseRec r : ini) { r.at = at; rec.push_back(r); }
+  }
 
   // the start of the infusion that raw record `raw` (sorted position at) stops, -1 without
   int startOf(int raw, int at, bool model) {
@@ -403,7 +407,10 @@ struct LinCmtDoseList {
   // which rxode2 does not tell whether it was applied
   bool add(int at, int n, int off) {
     const int raw = IND(ind, ix)[at], ev = getEvid(ind, raw);
-    if (ev == 3) rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
+    if (ev == 3) {
+      rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
+      initial(at);
+    }
     if (ev < 100) return true;
     int wh, cmt, wh100, whI, wh0;
     getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
@@ -3991,6 +3998,9 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
   const bool oral = oral0 != 0;
   if (wsp.tapeSs.on && wsp.tapeSs.idx != idx) linCmtTapeSsRow(wsp, ind, op, n);
   if (linCmtTapeSkip(wsp, ind, idx, r, oral0)) return;
+  // nothing of the interval up to a reset is left, and with cmt(0) rxode2 calls again there for the initial amounts:
+  // no row; the next one drops what was there
+  if (idx >= 0 && getEvid(ind, IND(ind, ix)[idx]) == 3) return;
   if (wsp.tapeIter) { wsp.tapeBad = 1; wsp.tapeIter = 0; }
   lck::TapeRow w;
   w.idx = idx;
@@ -4846,8 +4856,9 @@ static int linCmtAdjObsDoseInd(rx_solving_options_ind *ind, const void *rows, in
   rx_solving_options *op = RXS(getRxSolve_(), op);
   for (int c = 0; c < wsp.tapeN; ++c) {  // the initial amounts, before the first record
     const double v = linCmtOriginIni0(ind, op, c);
-    if (v != 0.0) l.rec.push_back(lck::DoseRec{-1, lck::DoseRec::ON, c, v, 0.0, -1});
+    if (v != 0.0) l.ini.push_back(lck::DoseRec{-1, lck::DoseRec::ON, c, v, 0.0, -1});
   }
+  l.initial(-1);
   for (int j = 0; a->nObs > 0 && j < a->obsRow[a->nObs - 1]; ++j)
     if (!l.add(j, wsp.tapeN, wsp.tapeOff)) { a->why = 4; return 0; }
   return linCmtAdjObsDose(rows, nt, l.rec.data(), (int)l.rec.size(), a);
