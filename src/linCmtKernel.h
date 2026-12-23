@@ -79,7 +79,7 @@ namespace lck {
   template <class T> struct Micro {
     int ncmt, oral;
     T ka, k10, k12, k21, k13, k31;
-    int off = 0;               // OFF_SS, or turned-off compartments (bit 0 depot, bit 1 central): their amounts are held
+    int off = 0;               // OFF_SS, or turned-off compartments (bit 0 depot, bit 1 central), their amounts held
     T h12 = T(0.0), h13 = T(0.0);  // central off: k12, k13 of the held amount (the ones above are then 0)
   };
 

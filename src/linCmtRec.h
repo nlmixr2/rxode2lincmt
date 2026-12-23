@@ -9,6 +9,11 @@
 namespace lck {
   template <class T> using Amts = std::vector<std::array<T, MS> >;
 
+  // a steady state found while central is off: nothing but the depot
+  template <class T> void emptyHeldSs(const Rec& r, int oral, int n, T *x) {
+    if (r.ss != 0 && r.off == OFF_SS) for (int i = oral; i < n; ++i) x[i] = T(0.0);
+  }
+
   template <class T> void recStart(const Disp<T>& dp, const Rec& r, T *y) {
     const int n = dp.mc.oral + dp.mc.ncmt;
     for (int i = 0; i < n; ++i) if (r.drop[i] != 0.0) y[i] = y[i] * (1.0 - r.drop[i]);
@@ -20,7 +25,7 @@ namespace lck {
     else if (r.ss == 2) ssInfusion(dp, r.rd, r.rc, r.tinf, r.tau, x);
     else if (r.ss == 3) ssInfinite(dp.mc, r.rd, r.rc, x);
     else for (int i = 0; i < n; ++i) y[i] += d[i];
-    if (r.ss != 0 && r.off == OFF_SS) for (int i = dp.mc.oral; i < n; ++i) x[i] = T(0.0);
+    emptyHeldSs(r, dp.mc.oral, n, x);
     if (r.carry && r.ss != 0) for (int i = 0; i < n; ++i) y[i] += z[i];
   }
 
