@@ -3949,6 +3949,13 @@ static double linCmtBlite(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   return val;
 }
 
+// Is this a call at a reset record before the reset is done?  The interval up to it leaves nothing, and
+// with cmt(0) in the model rxode2 evaluates the initial amounts there.  A row kept from such a call would be
+// read for the records at the reset's time.
+static inline bool linCmtBeforeReset(rx_solving_options_ind *ind, int idx) {
+  return idx >= 0 && getEvid(ind, IND(ind, ix)[idx]) == 3 && IND(ind, linCmtOriginIdx) >= 0;
+}
+
 // Keep the per-origin decomposition (which1 = -9/-10) in step, but only on
 // a row that is GENUINELY being solved -- never on a restore/lhs re-query
 // (it would advance the state twice) and never on an H-perturbed
@@ -3959,10 +3966,7 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
                              Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens,
                              int ncmt, int oral0, int trans, double dt, bool origins) {
   if (IND(ind, doSS) || IND(ind, solvedIdx) < idx) {
-    // At a reset record before the reset is done: the interval up to it leaves nothing, and with
-    // cmt(0) in the model rxode2 evaluates the initial amounts there.  A row kept from such a call
-    // would be read for the records at the reset's time.
-    if (idx >= 0 && getEvid(ind, IND(ind, ix)[idx]) == 3 && IND(ind, linCmtOriginIdx) >= 0) return;
+    if (linCmtBeforeReset(ind, idx)) return;
     // trueTheta(thetaSens) is what linCmtBsolveRow() just advanced the
     // amounts with, H perturbation and ndiff masking included, so the rows
     // stay in step with them on every pass -- an H-optimization probe solve
