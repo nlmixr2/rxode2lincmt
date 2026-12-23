@@ -38,10 +38,10 @@
   .models <- new.env()
   .model <- function(lines) {
     k <- paste(lines, collapse = "\n")
-    if (is.null(.models[[k]])) {
-      .models[[k]] <- rxode2::rxode2(k)
+    if (!exists(k, envir = .models, inherits = FALSE)) {
+      assign(k, rxode2::rxode2(k), envir = .models)
     }
-    .models[[k]]
+    get(k, envir = .models)
   }
   .check <- function(records, extra = NULL, lag = TRUE) {
     .more <- c(extra, if (lag) "alag(central)=LAG")
