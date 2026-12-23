@@ -3932,10 +3932,13 @@ static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *in
   }
 }
 
-// the solves of a steady-state dose (iterations, the closed form, the advances after it) have no row of their own
+// the solves of a steady-state dose (iterations, the closed form, the advances after it) have no row of their own.
+// Nor has a reset record: nothing of the interval up to it is left, and with cmt(0) rxode2 calls again there for the
+// initial amounts; the next row drops what was there
 static inline bool linCmtTapeSkip(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, const double *r, int oral0) {
   const bool ss = IND(ind, doSS) != 0;
-  wsp.tapeSkip = ss || (wsp.tapeSs.on && wsp.tapeSs.idx == idx);
+  const bool reset = idx >= 0 && getEvid(ind, IND(ind, ix)[idx]) == 3;
+  wsp.tapeSkip = reset || ss || (wsp.tapeSs.on && wsp.tapeSs.idx == idx);
   if (ss) linCmtTapeSsSolve(wsp, ind, idx, r, oral0);
   return wsp.tapeSkip != 0;
 }
@@ -3998,9 +4001,6 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
   const bool oral = oral0 != 0;
   if (wsp.tapeSs.on && wsp.tapeSs.idx != idx) linCmtTapeSsRow(wsp, ind, op, n);
   if (linCmtTapeSkip(wsp, ind, idx, r, oral0)) return;
-  // nothing of the interval up to a reset is left, and with cmt(0) rxode2 calls again there for the initial amounts:
-  // no row; the next one drops what was there
-  if (idx >= 0 && getEvid(ind, IND(ind, ix)[idx]) == 3) return;
   if (wsp.tapeIter) { wsp.tapeBad = 1; wsp.tapeIter = 0; }
   lck::TapeRow w;
   w.idx = idx;
