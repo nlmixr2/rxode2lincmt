@@ -77,6 +77,9 @@ extern lcIndDblP_t _lcIndLinCmtIni;
    that started the infusion it stops (-1: none); found by its name in the table: */
 typedef int (*lcDoseRec_t)(rx_solving_options_ind *, int, double *);
 extern lcDoseRec_t _lcDoseRec;
+/* the dose interval of a raw record, by name as well */
+typedef double (*lcIndIi_t)(rx_solving_options_ind *, int);
+extern lcIndIi_t _lcIndIi;
 
 /* The subject's thread slot for a pool of mx: the one rxode2 recorded at its
    setup, so no thread-local read per call; else rx_get_thread() */
