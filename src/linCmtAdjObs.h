@@ -22,7 +22,8 @@
 
 namespace lck {
   // Divided differences of nu -> exp(nu dt) at up to 5 of the nodes 0 .. 2 (modes), DEP (-ka), ONE (0: a rate).
-  // With the nodes in ascending order (ONE is the highest unless a mode grows) a difference is a multiset of positions.  Its two parts are
+  // With the nodes in ascending order (ONE is the highest unless a mode grows) a difference is a multiset of
+  // positions.  Its two parts are
   // the multiset without its first and without its last one: the same for every subject and row, so DdSets has them.
   struct DdSets {
     enum { N = 5 };

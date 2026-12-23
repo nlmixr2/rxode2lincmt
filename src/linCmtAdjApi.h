@@ -6,8 +6,8 @@ extern "C" {
 /* The FOCEi contractions of one subject with fixed doses (registered with R_RegisterCCallable as "linCmtAdjObs", next
  * to "linCmtAdjTape" and "linCmtAdjTapeRows").  Plain C: the caller declares the same struct.  The sweep reads the
  * subject's tape (linCmtAdjTape(ind, 1) before the solve); the bolus dose entering an interval is the tape's amounts on
- * entry minus the amounts the previous row ended with.  The slots are one set for the whole subject.  The central amount's
- * slot derivatives g go to the caller's seed(), which fills the weights, and one backward sweep gives
+ * entry minus the amounts the previous row ended with.  The slots are one set for the whole subject.  The central
+ * amount's slot derivatives g go to the caller's seed(), which fills the weights, and one backward sweep gives
  *   H[s][r] = sum_o wH[o] d2A(o)/ds dr   and   p[r] = sum_o sum_s wA[o][s] d2A(o)/ds dr   (s, r: lanes). */
 typedef struct {
   int ncmt, oral, trans;   /* model: compartments, depot (0/1), linCmt trans */
@@ -21,8 +21,9 @@ typedef struct {
   void *ctx;
   double *H;               /* out, nLane * nLane */
   double *p;               /* out, nLane */
-  int why;                 /* 0 ok; 1 bad arguments; 2 a dose in more than one compartment; 3 no tape; 4 an event or dose the
-                              sweep does not follow (a depot steady-state infusion next to a central rate); 5 seed() */
+  int why;                 /* 0 ok; 1 bad arguments; 2 a dose in more than one compartment; 3 no tape; 4 an event or
+                              dose the sweep does not follow (a depot steady-state infusion next to a central rate);
+                              5 seed() */
 } linCmtAdjObsArgs;
 /* What a caller of "linCmtAdjObs" compares, before its first call, with the value of the entry "linCmtAdjObsLayout"
  * (int (void)): the struct is declared on both sides.  Raise the version when a field changes its meaning or place.
