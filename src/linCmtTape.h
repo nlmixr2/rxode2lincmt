@@ -41,7 +41,7 @@ namespace lck {
   // trans, th: the parameters of the closed form (theta layout).  lagged: the dose follows the record after a lag;
   // sum: the time of the advances after the closed form; start, end: the interval of the last solve
   struct TapeSs {
-    int on = 0, idx = -1, trough = 0, trans = 1;
+    int on = 0, idx = -1, trough = 0, asked = 0, trans = 1;
     bool none = false, lagged = false;
     double sum = 0.0, start = 0.0, end = 0.0;
     double th[7] = {0, 0, 0, 0, 0, 0, 0}, from[TAPE_N] = {0, 0, 0, 0};
@@ -53,10 +53,11 @@ namespace lck {
       return rec.ss == 1 ? end - start : (none ? 0.0 : sum);
     }
     // Is a call at time t for the interval (a, b) no advance?  For ss = 2 rxode2 evaluates the model at the record's
-    // time before it adds the amounts, with the interval of the last solve.  Only the first step of an infusion's tail
-    // can have that interval again (the closed form's), and an advance is called at its end
-    bool evaluated(double t, double a, double b) const {
-      return a == start && b == end && (rec.ss == 1 || trough > 0 || t != b);
+    // time before it adds the amounts, with the interval of the last solve; twice (asked) during the steady state, so
+    // any more are iterations.  Only the first step of an infusion's tail can have that interval again (the closed
+    // form's), and an advance is called at its end
+    bool evaluated(double t, double a, double b) {
+      return a == start && b == end && (rec.ss == 1 || trough > 0 || t != b) && asked++ < 2;
     }
   };
   struct TapeRow {
