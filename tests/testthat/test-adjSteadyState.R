@@ -87,6 +87,14 @@ test_that("steady states at the first two records", {
   second <- rbind(c(1, 3, 1, 0, 0, 0, 0, 0, 100, 0, 0), cycle[rep(1:2, 40), ])
   r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(first, second))
   expect_identical(r$adj$why, 4L)
+  # the same bolus twice, the second one iterated at another record before its closed form
+  ss[1:2, ] <- data.frame(type = 23L, tau = 12, var = 100, cmt = 0L)
+  .closed <- function(rec, idx) {
+    rbind(c(rec, idx, 1, 3, 12, 100, 0, 12, 0, 0, 0), c(rec, idx, 1, 0, 0, 0, 12, 24, 0, 0, 100))
+  }
+  passes <- matrix(c(1, 3, 1, 0, 0, 0, 0, 12, 0, 0, 100), 40, 11, byrow = TRUE)
+  r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(.closed(0, 0), passes, .closed(1, 3)))
+  expect_identical(r$adj$why, 4L)
 })
 
 test_that("a steady state that is added to the amounts, with iterations before its closed form", {

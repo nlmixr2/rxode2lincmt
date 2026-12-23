@@ -3953,6 +3953,7 @@ static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *in
   } else if (p.on && p.idx == idx && (p.none || p.trough < 3)) {
     p.trough++;
   } else {
+    if (p.on) wsp.tapeBad = 1;  // more advances than follow a closed form: its row is lost
     p.on = 0;
     if (wsp.tapeIter == 0) wsp.tapeIter = idx + 1;
   }
