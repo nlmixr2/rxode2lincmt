@@ -4019,11 +4019,23 @@ static bool linCmtAdjObsRowsOk(rx_solving_options_ind *ind, const linCmtAdjObsAr
   }
   return true;
 }
+// the sweep does not hold a turned-off compartment: such a subject is refused, not solved as if it were on
+static bool linCmtAdjHasOff(rx_solving_options_ind *ind, int end) {
+  for (int j = 0; j < end; ++j) {
+    const int ev = getEvid(ind, IND(ind, ix)[j]);
+    if (ev < 100) continue;
+    int wh, cmt, wh100, whI, wh0;
+    getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
+    if (wh0 == EVID0_OFF) return true;
+  }
+  return false;
+}
 extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
   if (!linCmtAdjObsRowsOk(ind, a)) { a->why = 1; return 0; }
   int n = 0;
   const void *rows = linCmtAdjUsable(ind, &n, &a->why);
   if (rows == NULL) return 0;
+  if (linCmtAdjHasOff(ind, a->obsRow[a->nObs - 1])) { a->why = 4; return 0; }
   if (a->nLane > 0 && a->lane && a->lane[a->nLane - 1] >= lck::LANE_DOSE) return linCmtAdjObsDoseInd(ind, rows, n, a);
   // A record at the time of an event is not solved (no row): it reads the last row before it, of whose central amount
   // the events between leave the share keep (1 - drop, as for a row); what they add has no derivative
