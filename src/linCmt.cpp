@@ -3938,8 +3938,8 @@ static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *in
   const lck::Rec k = linCmtTapeSsKind(ind, idx, &lagged);
   lck::TapeSs &p = wsp.tapeSs;
   if (k.ss != 0) {
-    // added to another record's iterated steady state, which has no row (iterations of its own may come first)
-    if (k.carry && wsp.tapeIter != 0 && wsp.tapeIter != idx + 1) wsp.tapeBad = 1;
+    // behind another record's iterated steady state, which has no row (iterations of its own may come first)
+    if (wsp.tapeIter != 0 && wsp.tapeIter != idx + 1) wsp.tapeBad = 1;
     p = lck::TapeSs();
     p.on = 1; p.idx = idx; p.trans = m.trans; p.rec = k;
     std::copy(m.th, m.th + 2*m.ncmt + m.oral0, p.th);

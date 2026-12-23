@@ -309,35 +309,50 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
+  // what rxode2 sets on the subject for step k
+  void stepSetup(int k) {
+    ind.idx = (int)steps(k, 1);
+    ind.doSS = (int)steps(k, 2);
+    ind.linSS = (int)steps(k, 3);
+    ind.linSStau = steps(k, 4);
+    ind.linSSvar = steps(k, 5);
+    ind.linSSbolusCmt = (int)steps(k, 9);
+  }
+
+  // the advance of step k at record i
+  void stepAdvance(int i, int k, double *yp) {
+    if (!(steps(k, 7) > steps(k, 6))) return;
+    ind.linCmtAlast = yp;
+    ind.tprior = steps(k, 6);
+    ind.tout = tStep = steps(k, 7);
+    if (ind.doSS) linCmtBindFree((rx_solving_options_ind*)&ind);
+    call(i, -1, useB ? -1 : 0);
+    std::copy(save.begin(), save.begin() + neq, yp);
+    tStep = NA_REAL;
+  }
+
+  // the event that ends step k
+  void stepEvent(int k, double *yp) {
+    const int cmt = (int)steps(k, 9);
+    if (steps(k, 8) != 0.0) infRate[cmt] += steps(k, 8);
+    else if (cmt >= 0) yp[cmt] += steps(k, 10);
+  }
+
   // rxode2's extra advances at record i, from time xp; returns the time reached.
   // *ssDone: they include the record's steady state and dose.
   double runSteps(int i, double xp, double *yp, bool *ssDone) {
     std::vector<double> found(neq, 0.0);  // the amounts a steady state is added to (ss + 20)
     for (int k = 0; k < steps.nrow(); k++) {
       if (steps(k, 0) != i) continue;
-      if (ss[i] > 20 && steps(k, 2) != 0 && !*ssDone) {
+      stepSetup(k);
+      if (ss[i] > 20 && ind.doSS && !*ssDone) {
         std::copy(yp, yp + neq, found.begin());
         std::fill(yp, yp + neq, 0.0);
       }
-      ind.idx = (int)steps(k, 1);
-      ind.doSS = (int)steps(k, 2);
-      ind.linSS = (int)steps(k, 3);
-      ind.linSStau = steps(k, 4);
-      ind.linSSvar = steps(k, 5);
-      ind.linSSbolusCmt = (int)steps(k, 9);
-      if (steps(k, 7) > steps(k, 6)) {
-        ind.linCmtAlast = yp;
-        ind.tprior = steps(k, 6);
-        ind.tout = tStep = steps(k, 7);
-        if (ind.doSS) linCmtBindFree((rx_solving_options_ind*)&ind);
-        call(i, -1, useB ? -1 : 0);
-        std::copy(save.begin(), save.begin() + neq, yp);
-        tStep = NA_REAL;
-      }
+      stepAdvance(i, k, yp);
       if (ind.doSS) *ssDone = true;
       else xp = steps(k, 7);
-      if (steps(k, 8) != 0.0) infRate[(int)steps(k, 9)] += steps(k, 8);
-      else if (steps(k, 9) >= 0) yp[(int)steps(k, 9)] += steps(k, 10);
+      stepEvent(k, yp);
     }
     for (int j = 0; j < neq; j++) yp[j] += found[j];
     ind.idx = i;

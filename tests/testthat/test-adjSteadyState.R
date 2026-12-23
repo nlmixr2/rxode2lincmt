@@ -107,7 +107,7 @@ test_that("a steady state that is added to the amounts, with iterations before i
   }
 })
 
-test_that("a steady state added to another one that was iterated without a closed form is refused", {
+test_that("a steady state behind another one that was iterated without a closed form is refused", {
   m <- .asTheta$P1
   ev <- data.frame(time = c(0, 5, 24, 24, 30, 50), cmt = c(0L, -1L, 0L, 0L, -1L, -1L), amt = c(500, 0, 100, 100, 0, 0))
   ev$rate <- 0
@@ -123,4 +123,7 @@ test_that("a steady state added to another one that was iterated without a close
   expect_identical(.why(rbind(first, .closed(3))), 4L)
   expect_identical(.why(rbind(first, .iter(3), .closed(3))), 4L)
   expect_identical(.why(rbind(first, .closed(2), .iter(3), .closed(3))), 0L)
+  # an observation at that time may have read the first one
+  ss[4, 1] <- 3L
+  expect_identical(.why(rbind(first, .closed(3))), 4L)
 })
