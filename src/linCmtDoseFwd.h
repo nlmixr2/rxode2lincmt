@@ -25,9 +25,56 @@ struct LinCmtAmtOps {
   void axpy(double f, const Vec &x, Vec &y) const { y += f * x; }
 };
 
+static double linCmtFwdF(rx_solving_options_ind *ind, int j);
+
+// which1 = -37 with which2 < 0: d parameter / d direction at the record the model is on, which2 = -1 - ((4*c + kind)
+// * DOSE_DIRS + direction), kinds and compartments as in the reads of -16.  Kept per record of the event table: the
+// record's events act after the model has run on it.
+static void linCmtFwdWeight(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int idx, int slot, double v) {
+  const int stride = 16 * lck::DOSE_DIRS, n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
+  const int raw = idx < 0 ? -1 : IND(ind, ix)[idx];
+  if (slot >= stride || raw < 0 || raw >= n) return;
+  if (idx < d.wLast) { d.wN = 0; d.wHave.clear(); }  // a new pass
+  d.wLast = idx;
+  if (d.wHave.size() < (size_t)n) { d.wHave.resize(n, 0); d.w.resize((size_t)n * stride, 0.0); }
+  if (!d.wHave[raw]) std::fill(d.w.begin() + (size_t)raw * stride, d.w.begin() + (size_t)(raw + 1) * stride, 0.0);
+  d.wHave[raw] = 1;
+  d.w[(size_t)raw * stride + slot] = v;
+  d.wN = std::max(d.wN, slot % lck::DOSE_DIRS + 1);
+}
+
+// The f() of a dosing record and, with directions, its weights; false: the model gave none
+static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
+  if (r.type == lck::DoseRec::STOP || r.type == lck::DoseRec::OFF || r.type == lck::DoseRec::RESET ||
+      r.type == lck::DoseRec::ON) return true;
+  s.b.applied(r, linCmtFwdF(d.ind, r.at));
+  if (d.dirs == 0) return true;
+  const int raw = IND(d.ind, ix)[r.at];
+  if (raw < 0 || raw >= (int)d.wHave.size() || !d.wHave[raw]) return false;
+  s.b.weights(r.cmt, &d.w[(size_t)(raw * 16 + r.cmt * 4) * lck::DOSE_DIRS]);
+  return true;
+}
+
+// Lanes or directions, settled at the first dosing record that acts: by then the model has run on it
+static void linCmtFwdMode(LinCmtDoseFwd &d) {
+  if (d.moded) return;
+  d.moded = true;
+  if (d.wN == 0) return;
+  d.dirs = d.n = d.wN;
+  for (int z = 0; z < d.n; ++z) d.lane[z] = lck::LANE_DOSE + 16 + z;
+  const double val[16] = {0.0};
+  d.s.reset(new LinCmtDoseFwd::Seq(d.ind, d.oral, d.lane, val, d.n, d.dirs));
+  d.T.assign(d.n, LinCmtDoseFwd::Vec::Zero(d.m));
+  d.tEnd = d.T;
+  d.hist.assign(d.have.size() * d.n * d.m, 0.0);   // nothing has moved yet
+}
+
 static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int m, int oral) {
   double val[16];
   d.m = m; d.n = 0;
+  d.ind = ind; d.oral = oral; d.dirs = 0; d.moded = false;
+  // keep weights only when the model gave this record's before its linCmt() call
+  if (d.wLast != IND(ind, idx)) { d.wN = 0; d.wHave.clear(); d.wLast = -1; }
   const int mask = OPT(op, linCmtOriginMask) >> 8;
   for (int l = 0; l < 4 * m; ++l) {
     if ((mask & (1 << l)) == 0) continue;
@@ -59,6 +106,7 @@ static inline void linCmtFwdStore(LinCmtDoseFwd &d, int idx, const std::vector<L
 // one event on (x, T)
 static inline void linCmtFwdJump(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r, LinCmtDoseFwd::Vec &x,
                                  std::vector<LinCmtDoseFwd::Vec> &T, const LinCmtAmtOps &o) {
+  if (!linCmtFwdRec(d, s, r)) d.bad = true;
   s.b.event(r);
   const lck::DoseEv &e = s.q.ev.back();
   lck::doseJump(e, s.q.rate(e.b0), s.q.rate(e.b1), d.n, x, T.data(), o);
@@ -100,8 +148,8 @@ static void linCmtFwdCycle(LinCmtDoseFwd &d, const LinCmtSsDose &p, const lck::D
                            double tol, LinCmtDoseFwd::Vec &x, std::vector<LinCmtDoseFwd::Vec> &T) {
   double val[16];
   for (int l = 0; l < d.n; ++l) val[l] = d.lane[l] % 4 == (lck::LANE_DOSE + lck::DOSE_F) % 4 ? 1.0 : 0.0;
-  LinCmtDoseFwd::Seq s(NULL, o.oral, d.lane, val, d.n);
-  s.b.applied(p.r, p.f);
+  LinCmtDoseFwd::Seq s(NULL, o.oral, d.lane, val, d.n, d.dirs);
+  if (!linCmtFwdRec(d, s, p.r)) d.bad = true;
   std::vector<LinCmtDoseFwd::Due> ev;
   const double first = p.lag - std::floor(p.lag / p.ii + tol) * p.ii;
   int n = 0;
@@ -150,8 +198,8 @@ static void linCmtFwdPeriodic(LinCmtDoseFwd &d, const LinCmtSsDose &p, const lck
   const Eigen::PartialPivLU<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> > lu(A);
   if (p.constant) {
     double val[16] = {0.0};
-    LinCmtDoseFwd::Seq s(NULL, o.oral, d.lane, val, d.n);
-    s.b.applied(p.r, p.f);
+    LinCmtDoseFwd::Seq s(NULL, o.oral, d.lane, val, d.n, d.dirs);
+    if (!linCmtFwdRec(d, s, p.r)) d.bad = true;
     s.b.running(p.r, 0.0);
     s.b.step(0.0);
     const double *b = s.q.rate(s.q.seg.back().b);
@@ -295,9 +343,10 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const LinCmtSsDose &p, bool adds, cons
   linCmtFwdPeriodic(d, p, dp, o, tol, x, T);
   // a constant infusion's steady state arrives at the lagged time of its record, so it moves with the lag as a dose
   // does: T+ = D f(x-) - f(x+), D = 1 when it adds and 0 when it replaces
-  const int *end = d.lane + d.n, code = lck::laneDose(p.r.cmt, lck::DOSE_LAG);
-  const int lag = p.constant ? (int)(std::find((const int*)d.lane, end, code) - d.lane) : d.n;
-  if (lag < d.n && adds) d.T[lag] += o.flow(d.x, s.b.rateNow());
+  std::vector<double> lag(d.n, 0.0);
+  for (int l = 0; p.constant && l < d.n; ++l)
+    lag[l] = d.dirs ? s.b.weight(p.r.cmt, lck::DOSE_LAG, l) : d.lane[l] == lck::laneDose(p.r.cmt, lck::DOSE_LAG);
+  for (int l = 0; adds && l < d.n; ++l) if (lag[l] != 0.0) d.T[l] += lag[l] * o.flow(d.x, s.b.rateNow());
   if (adds) {
     d.x += x;
     for (int l = 0; l < d.n; ++l) d.T[l] += T[l];
@@ -307,7 +356,7 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const LinCmtSsDose &p, bool adds, cons
     s.b.stopAll();
   }
   d.ss = true;
-  if (lag < d.n) d.T[lag] -= o.flow(d.x, s.b.rateNow());
+  for (int l = 0; l < d.n; ++l) if (lag[l] != 0.0) d.T[l] -= lag[l] * o.flow(d.x, s.b.rateNow());
   if (p.constant) return;
   linCmtFwdSchedule(d, p, tol);
   linCmtFwdDue(d, o);
@@ -333,8 +382,9 @@ static bool linCmtFwdSsRecord(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int
   LinCmtSsDose p;
   p.r.at = j; p.r.cmt = c;
   p.f = linCmtFwdF(ind, j);
+  linCmtFwdMode(d);
   if (!linCmtFwdSsRead(d, ind, raw, whI, wh0, cmt, p)) { d.bad = true; return true; }
-  d.s->b.applied(p.r, p.f);
+  if (!linCmtFwdRec(d, *d.s, p.r)) d.bad = true;
   linCmtFwdSs(d, p, wh0 == 19 || wh0 == 20, o);
   return true;
 }
@@ -348,12 +398,12 @@ static void linCmtFwdEvents(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_so
   // the records rxode2 pushed for a steady state, and those of the table they replace: linCmtFwdDue() has them
   if ((raw < 0 && d.ss) || std::find(d.skip.begin(), d.skip.end(), raw) != d.skip.end()) return;
   if (linCmtFwdSsRecord(d, ind, j, raw, off, o)) return;
+  if (getEvid(ind, raw) >= 100) linCmtFwdMode(d);
   LinCmtDoseFwd::Seq &s = *d.s;
   const size_t n0 = s.list.rec.size();
   if (!s.list.add(j, d.m, off)) { d.bad = true; return; }
   if (s.list.rec.size() == n0) return;
   const lck::DoseRec r = s.list.rec.back();
-  s.b.applied(r, linCmtFwdF(ind, j));
   linCmtFwdJump(d, s, r, d.x, d.T, o);
   if (r.type == lck::DoseRec::OFF) d.x(r.cmt) = OPT(op, inits)[off + r.cmt];  // where rxode2 holds it (not cmt(0))
   if (!own) return;
@@ -475,7 +525,11 @@ static double linCmtFwdRead(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_sol
   // before the first solved record of a new solve
   if (!d.s || (IND(ind, linCmtOriginIdx) < 0 && IND(ind, solvedIdx) < d.solved)) linCmtFwdStart(d, ind, op, m, oral);
   const int l = (int)(std::find(d.lane, d.lane + d.n, code) - d.lane);
-  if (l == d.n || d.m != m || d.bad) return NA_REAL;
+  if (d.m != m || d.bad) return NA_REAL;
+  // a direction before the first dosing record acts: nothing has moved
+  const int z = which2 / RX_LINCMT_ORIGIN_W2 - 16;
+  if (!d.moded && z >= 0 && z < lck::DOSE_DIRS) return 0.0;
+  if (l == d.n) return NA_REAL;
   if (idx >= (int)d.have.size() || !d.have[idx]) {
     const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
     if (!linCmtFwdTie(d, ind, op, idx, LinCmtAmtOps{lc, g, oral ? th(2 * ncmt) : 0.0, oral})) return NA_REAL;
