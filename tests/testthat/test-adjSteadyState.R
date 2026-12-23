@@ -95,6 +95,9 @@ test_that("steady states at the first two records", {
   passes <- matrix(c(1, 3, 1, 0, 0, 0, 0, 12, 0, 0, 100), 40, 11, byrow = TRUE)
   r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(.closed(0, 0), passes, .closed(1, 3)))
   expect_identical(r$adj$why, 4L)
+  # and iterated only, in few passes (a low maxSS)
+  r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(.closed(0, 0), passes[1:2, ]))
+  expect_identical(r$adj$why, 4L)
 })
 
 test_that("a steady state that is added to the amounts, with iterations before its closed form", {

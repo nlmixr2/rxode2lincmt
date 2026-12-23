@@ -3918,12 +3918,12 @@ static inline int linCmtTapeRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   const int solved = IND(ind, solvedIdx);
   if (solved > 0) return solved + 1;
   // ind->solvedIdx is 0 for the first two records.  With a steady state at both, a closed form starts the second one,
-  // and iterations behind one that rxode2 iterates may be of either (refused)
+  // and any other solve at a record that is no steady-state dose may be of either (refused)
   const lck::TapeSs &p = wsp.tapeSs;
   if (!p.on || p.idx > 1) return linCmtSsAt(ind, 0) ? 0 : 1;
   const bool second = p.idx == 0 && linCmtSsAt(ind, 1);
   if (second && IND(ind, linSS) != 0) return 1;
-  if (second && p.none) wsp.tapeBad = 1;
+  if (second) wsp.tapeBad = 1;
   return p.idx;
 }
 
