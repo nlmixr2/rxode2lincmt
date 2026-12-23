@@ -12,6 +12,11 @@
 
 ## New features
 
+- `.rxode2lincmtCapability()` returns a capability level (1, the per-origin
+  initial amounts below) that rises whenever rxode2 starts to rely on something
+  an older build lacks, so rxode2 can refuse a `linCmt()` solve on an older
+  build instead of returning wrong values; a build without it reads as level 0.
+
 - `linCmtB()` `which1 = -11` reads the sensitivity to the initial amounts,
   d (output) / d A0_j (`which2 = j*8 + out`, as `-9`/`-10`), from a
   propagator carried with the per-origin decomposition.  The kernel's

@@ -158,3 +158,41 @@ test_that("rxode2's initial-amounts accessor is bound only when its pointer tabl
   .set(NULL)
   expect_false(.has())
 })
+
+test_that("every slot of rxode2's pointer table that is read has the capability level that introduced it", {
+  .asked <- .rxode2PtrSlotsAsked()
+  # slot -> the capability level of the first build that reads it (0: a build
+  # before the level existed).  A reader on a new slot fails here until it has a
+  # row.  An rxode2 that sends the slot and relies on what it enables needs a
+  # build at that level, so a reader that older builds lack gets the next level
+  # and .rxode2lincmtCapability() (RXLC_CAPABILITY in rxode2lincmtPtrs.h, with
+  # its row in the table there) moves with it.
+  .level <- c("117" = 0L, "118" = 0L, "119" = 0L, "120" = 0L, "121" = 1L)
+  expect_setequal(.asked, as.integer(names(.level)))
+  # the table is append-only, so a later slot never needs a lower level
+  expect_false(is.unsorted(.level[order(as.integer(names(.level)))]))
+  # a level is 0 or one the header table defines, and none is above the exported one
+  expect_true(all(.level %in% c(0L, .capabilityHeader()$levels)))
+  expect_true(all(.level >= 0L & .level <= .rxode2lincmtCapability()))
+})
+
+test_that("host.c reads rxode2's pointer table only through lcRxode2Ptr(), once per defined slot", {
+  .src <- test_path("..", "..", "src", "host.c")
+  skip_if_not(file.exists(.src), "src/host.c is not available (an installed package)")
+  .txt <- readLines(.src, warn = FALSE)
+  .defs <- grep("^#define LC_RXODE2_PTR_[A-Z0-9_]+[[:space:]]+[0-9]+", .txt, value = TRUE)
+  .defNames <- sub("^#define (LC_RXODE2_PTR_[A-Z0-9_]+)[[:space:]]+.*$", "\\1", .defs)
+  .defSlots <- as.integer(sub("^#define LC_RXODE2_PTR_[A-Z0-9_]+[[:space:]]+([0-9]+).*$", "\\1", .defs))
+  expect_gte(length(.defs), 1L)
+  # VECTOR_ELT(p, n) in the receiver of rxode2's pointer table would bypass the
+  # recording in lcRxode2Ptr(); the host-table receiver above it reads another list
+  .body <- .cFunctionBody(paste(.txt, collapse = "\n"), "_rxode2lincmt_iniRxode2Ptrs")
+  expect_false(grepl("VECTOR_ELT", .body, fixed = TRUE))
+  .calls <- regmatches(.body, gregexpr("lcRxode2Ptr\\([^)]*\\)", .body))[[1L]]
+  .args <- sub("^lcRxode2Ptr\\(p,[[:space:]]*(.*)\\)$", "\\1", .calls)
+  # a slot is read by its define, never by a literal number
+  expect_true(all(grepl("^LC_RXODE2_PTR_[A-Z0-9_]+$", .args)))
+  expect_identical(sort(.args), sort(.defNames))
+  expect_setequal(.defSlots, .rxode2PtrSlotsAsked())
+  expect_false(anyDuplicated(.defSlots) > 0L)
+})

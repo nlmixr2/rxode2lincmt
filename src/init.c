@@ -13,6 +13,7 @@
 // src/ptr.c
 SEXP _rxode2lincmt_ptr(void);
 SEXP _rxode2lincmt_ptrNonNull(void);
+SEXP _rxode2lincmt_capability(void);
 // src/host.c
 SEXP _rxode2lincmt_iniHost(SEXP);
 SEXP _rxode2lincmt_hostInfo(void);
@@ -20,6 +21,7 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP);
 SEXP _rxode2lincmt_hasIndSolveThread(void);
 SEXP _rxode2lincmt_hasCarryAccessors(void);
 SEXP _rxode2lincmt_hasLinCmtIni(void);
+SEXP _rxode2lincmt_rxode2PtrSlotsAsked(void);
 SEXP _rxode2lincmt_hostFieldNames(void);
 // src/solComp.cpp, src/macros2micros.cpp, src/rxDerived.cpp
 SEXP _rxode2lincmt_solComp2(SEXP, SEXP, SEXP);
@@ -56,12 +58,14 @@ SEXP _rxode2lincmt_linCmtEtaCarrySim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, S
 static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_ptr", (DL_FUNC) &_rxode2lincmt_ptr, 0},
   {"_rxode2lincmt_ptrNonNull", (DL_FUNC) &_rxode2lincmt_ptrNonNull, 0},
+  {"_rxode2lincmt_capability", (DL_FUNC) &_rxode2lincmt_capability, 0},
   {"_rxode2lincmt_iniHost", (DL_FUNC) &_rxode2lincmt_iniHost, 1},
   {"_rxode2lincmt_hostInfo", (DL_FUNC) &_rxode2lincmt_hostInfo, 0},
   {"_rxode2lincmt_iniRxode2Ptrs", (DL_FUNC) &_rxode2lincmt_iniRxode2Ptrs, 1},
   {"_rxode2lincmt_hasIndSolveThread", (DL_FUNC) &_rxode2lincmt_hasIndSolveThread, 0},
   {"_rxode2lincmt_hasCarryAccessors", (DL_FUNC) &_rxode2lincmt_hasCarryAccessors, 0},
   {"_rxode2lincmt_hasLinCmtIni", (DL_FUNC) &_rxode2lincmt_hasLinCmtIni, 0},
+  {"_rxode2lincmt_rxode2PtrSlotsAsked", (DL_FUNC) &_rxode2lincmt_rxode2PtrSlotsAsked, 0},
   {"_rxode2lincmt_hostFieldNames", (DL_FUNC) &_rxode2lincmt_hostFieldNames, 0},
   {"_rxode2lincmt_solComp2", (DL_FUNC) &_rxode2lincmt_solComp2, 3},
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},
