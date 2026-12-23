@@ -3057,20 +3057,19 @@ static inline bool linCmtTapeSkip(linCmtBind &wsp, rx_solving_options_ind *ind, 
   return wsp.tapeSkip != 0;
 }
 
-// What the solve did with the replace or multiply record at sorted position j into compartment c: 1 applied, *f its
-// f(); 0 skipped (a reset cancelled it before its time); -1 an rxode2 that does not tell, for a compartment with a
-// dose parameter.
-static inline int linCmtTapeApplied(rx_solving_options_ind *ind, int j, int c, double *f) {
-  *f = 1.0;
-  if (_lcDoseRec == NULL) return (OPT(RXS(getRxSolve_(), op), linCmtOriginMask) & (1 << c)) != 0 ? -1 : 1;
-  _lcDoseRec(ind, j, f);
-  return std::isnan(*f) ? 0 : 1;
+// What the solve did with the bolus, replace or multiply record at sorted position j, as rxode2 tells it: 1 applied, *f
+// its f(); 0 not applied (a reset or a steady-state dose cancelled it); -1 not known (or an rxode2 that does not tell).
+static inline int linCmtTapeApplied(rx_solving_options_ind *ind, int j, double *f) {
+  *f = NA_REAL;
+  if (_lcDoseRec == NULL) return -1;
+  if (_lcDoseRec(ind, j, f) == -2) return 0;
+  return std::isnan(*f) ? -1 : 1;
 }
 
 // What the records between the previous tape row (record from) and this one (to) leave of each amount, as
 // lck::Rec::drop (the share removed): a reset (EVID 3) of (from, to], a replace, multiply or compartment off of
 // [from, to), since a record's own replace or multiply applies after its row and a reset before it.  Everything
-// added (doses, replaced values) is the row's dose: before - (1 - drop) after.  false: linCmtTapeApplied() cannot tell.
+// added (doses, replaced values) is the row's dose: before - (1 - drop) after.  false: linCmtTapeApplied() does not know.
 static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to, int n, int off, lck::Rec &rec) {
   double keep[lck::TAPE_N] = {1.0, 1.0, 1.0, 1.0};
   for (int j = from; j <= to; ++j) {
@@ -3084,7 +3083,7 @@ static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to,
     if (wh0 == EVID0_OFF) keep[c] = 0.0;
     if (whI != EVIDF_REPLACE && whI != EVIDF_MULT) continue;
     double f;
-    const int applied = linCmtTapeApplied(ind, j, c, &f);
+    const int applied = linCmtTapeApplied(ind, j, &f);
     if (applied < 0) return false;
     if (applied > 0) keep[c] *= whI == EVIDF_REPLACE ? 0.0 : f * getDose(ind, raw);
   }
