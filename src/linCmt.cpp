@@ -686,6 +686,13 @@ static inline bool linCmtModelDoubleJac(stan::math::linCmtStan &lc, int sensType
 //' `dt` and returns the central concentration, optionally with its
 //' derivatives.  This is the per-row kernel behind rxode2's `linCmt()`.
 //'
+//' At a steady state with exactly `q = 0` the derivative with respect to `q` is
+//' that of an empty peripheral compartment and differs from the limit
+//' `q -> 0`: estimate `q` on the log scale or with a lower bound above 0.
+//' This holds for automatic differentiation (the default); at `q = 0` forward
+//' differences give the limit and central differences `NaN`, because their step
+//' below 0 has no steady state.
+//'
 //' @param dt time step
 //' @param p1,v1,p2,p3,p4,p5 parameters in the `trans` parameterization (see
 //'   [linCmtMicros()])
@@ -3050,49 +3057,21 @@ static inline bool linCmtTapeSkip(linCmtBind &wsp, rx_solving_options_ind *ind, 
   return wsp.tapeSkip != 0;
 }
 
-// The row of a closed-form steady-state record, once the next solve starts from it: no interval (dt = 0), its end
-// the steady state (a), so an observation at the dose's time reads it.  It replaces the record's own row (the
-// advance to the dose) for ss = 1 and follows it for a carried steady state; before: the amounts the last row ended
-// with (what a carried steady state is added to).
-static inline void linCmtTapeSsRow(linCmtBind &wsp, const double *a, int n) {
-  lck::TapeRow w;
-  w.idx = wsp.tapeSs.idx;
-  w.rec = wsp.tapeSs.rec;  // rates: those of the closed-form solve
-  wsp.tapeSs.on = 0;
-  w.rec.dt = 0.0;
-  const bool own = !wsp.tape.empty() && wsp.tape.back().idx == w.idx;
-  for (int i = 0; i < lck::TAPE_N; ++i) {
-    w.before[i] = wsp.tape.empty() ? 0.0 : wsp.tape.back().after[i];
-    w.after[i] = i < n ? a[i] : 0.0;
-  }
-  if (own && !w.rec.carry) wsp.tape.back() = w; else wsp.tape.push_back(w);
-}
-
-// The steady state's row, written at the next solve (record idx).  The records between are at its time: a bolus there
-// is already in a, so it comes off the steady state (the next row's dose then holds it); an infusion start or stop only
-// moves the rates, observations (evid 0, 2) read it; anything else there is refused
-static inline void linCmtTapeSsClose(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, const double *a, int n,
-                                     int off) {
-  double ss[lck::TAPE_N] = {0.0, 0.0, 0.0, 0.0};
-  for (int i = 0; i < n; ++i) ss[i] = a[i];
-  for (int j = wsp.tapeSs.idx + 1; j < idx; ++j) {
-    const int raw = IND(ind, ix)[j], ev = getEvid(ind, raw);
-    if (ev == 0 || ev == 2) continue;
-    int wh, cmt, wh100, whI, wh0;
-    getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
-    if (ev >= 100 && (whI == EVIDF_INF_RATE || whI == EVIDF_INF_DUR)) continue;
-    const bool bolus = ev >= 100 && whI == EVIDF_NORMAL && wh0 == EVID0_REGULAR;
-    if (bolus && cmt >= off && cmt - off < n) ss[cmt - off] -= getDose(ind, raw);
-    else wsp.tapeBad = 1;
-  }
-  linCmtTapeSsRow(wsp, ss, n);
+// What the solve did with the replace or multiply record at sorted position j into compartment c: 1 applied, *f its
+// f(); 0 skipped (a reset cancelled it before its time); -1 an rxode2 that does not tell, for a compartment with a
+// dose parameter.
+static inline int linCmtTapeApplied(rx_solving_options_ind *ind, int j, int c, double *f) {
+  *f = 1.0;
+  if (_lcDoseRec == NULL) return (OPT(RXS(getRxSolve_(), op), linCmtOriginMask) & (1 << c)) != 0 ? -1 : 1;
+  _lcDoseRec(ind, j, f);
+  return std::isnan(*f) ? 0 : 1;
 }
 
 // What the records between the previous tape row (record from) and this one (to) leave of each amount, as
 // lck::Rec::drop (the share removed): a reset (EVID 3) of (from, to], a replace, multiply or compartment off of
-// [from, to), since a record's own replace or multiply applies after its row and a reset before it.  The factor of a
-// multiply is its record's.  Everything added (doses, replaced values) is the row's dose: before - (1 - drop) after.
-static inline void linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to, int n, int off, lck::Rec &rec) {
+// [from, to), since a record's own replace or multiply applies after its row and a reset before it.  Everything
+// added (doses, replaced values) is the row's dose: before - (1 - drop) after.  false: linCmtTapeApplied() cannot tell.
+static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to, int n, int off, lck::Rec &rec) {
   double keep[lck::TAPE_N] = {1.0, 1.0, 1.0, 1.0};
   for (int j = from; j <= to; ++j) {
     const int raw = IND(ind, ix)[j], ev = getEvid(ind, raw);
@@ -3102,17 +3081,49 @@ static inline void linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to,
     getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
     const int c = cmt - off;
     if (c < 0 || c >= n) continue;
-    if (whI == EVIDF_REPLACE || wh0 == EVID0_OFF) keep[c] = 0.0;
-    else if (whI == EVIDF_MULT) keep[c] *= getDose(ind, raw);
+    if (wh0 == EVID0_OFF) keep[c] = 0.0;
+    if (whI != EVIDF_REPLACE && whI != EVIDF_MULT) continue;
+    double f;
+    const int applied = linCmtTapeApplied(ind, j, c, &f);
+    if (applied < 0) return false;
+    if (applied > 0) keep[c] *= whI == EVIDF_REPLACE ? 0.0 : f * getDose(ind, raw);
   }
   for (int c = 0; c < n; ++c) rec.drop[c] = 1.0 - keep[c];
+  return true;
+}
+
+// The row of a closed-form steady-state record, written once the next solve starts: no interval (dt = 0), its end the
+// amounts the solve had right behind the record, so an observation at the dose's time reads it.  It replaces the
+// record's own row (the advance to the dose) for ss = 1 and follows it for a carried steady state.  Records at its time
+// act in the order of the solve: those behind it belong to the next row; those before a carried one (without an own
+// row) get a row of no length that ends with the solve's amounts before the steady state.
+static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int n) {
+  lck::TapeRow w = lck::TapeRow();
+  w.idx = wsp.tapeSs.idx;
+  wsp.tapeSs.on = 0;
+  const bool own = !wsp.tape.empty() && wsp.tape.back().idx == w.idx, carry = wsp.tapeSs.rec.carry != 0;
+  if (carry && !own && w.idx > 0) {
+    const double *a = getAdvan(w.idx - 1);
+    std::copy(a, a + n, w.before);
+    std::copy(a, a + n, w.after);
+    if (!wsp.tape.empty() && !linCmtTapeDrop(ind, wsp.tape.back().idx, w.idx, n, OPT(op, linOffset), w.rec)) {
+      wsp.tapeBad = 1;
+    }
+    wsp.tape.push_back(w);
+  }
+  w.rec = wsp.tapeSs.rec;  // rates: those of the closed-form solve
+  w.rec.dt = 0.0;
+  if (!wsp.tape.empty()) std::copy(wsp.tape.back().after, wsp.tape.back().after + lck::TAPE_N, w.before);
+  const double *a = getAdvan(w.idx);
+  std::copy(a, a + n, w.after);
+  if (own && !carry) wsp.tape.back() = w; else wsp.tape.push_back(w);
 }
 
 // One tape row of the solve: the amounts on entry, the interval, the rates and the steady-state kind.
 static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
                                   double _t, const double *a, const double *r, int n, int oral0) {
   const bool oral = oral0 != 0;
-  if (wsp.tapeSs.on && wsp.tapeSs.idx != idx) linCmtTapeSsClose(wsp, ind, idx, a, n, OPT(op, linOffset));
+  if (wsp.tapeSs.on && wsp.tapeSs.idx != idx) linCmtTapeSsRow(wsp, ind, op, n);
   if (linCmtTapeSkip(wsp, ind, idx, r, oral0)) return;
   if (wsp.tapeIter) { wsp.tapeBad = 1; wsp.tapeIter = 0; }
   lck::TapeRow w;
@@ -3127,7 +3138,9 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
   // a row solved again keeps what it dropped the first time
   const bool again = !wsp.tape.empty() && wsp.tape.back().idx == idx;
   if (again) std::copy(wsp.tape.back().rec.drop, wsp.tape.back().rec.drop + lck::TAPE_N, w.rec.drop);
-  else if (!wsp.tape.empty()) linCmtTapeDrop(ind, wsp.tape.back().idx, idx, n, OPT(op, linOffset), w.rec);
+  else if (!wsp.tape.empty() && !linCmtTapeDrop(ind, wsp.tape.back().idx, idx, n, OPT(op, linOffset), w.rec)) {
+    wsp.tapeBad = 1;
+  }
   if (again) wsp.tape.back() = w; else wsp.tape.push_back(w);
 }
 
@@ -3942,7 +3955,7 @@ extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
     while (k + 1 < n && tr[k + 1].idx <= a->obsRow[o]) ++k;
     if (k < 0 || tr[k].idx >= a->obsRow[o]) continue;
     lck::Rec r;
-    linCmtTapeDrop(ind, tr[k].idx, a->obsRow[o], wsp.tapeN, wsp.tapeOff, r);
+    if (!linCmtTapeDrop(ind, tr[k].idx, a->obsRow[o], wsp.tapeN, wsp.tapeOff, r)) { a->why = 4; return 0; }
     keep[o] = 1.0 - r.drop[c];
   }
   return linCmtAdjObsRows(rows, n, keep.data(), a);
