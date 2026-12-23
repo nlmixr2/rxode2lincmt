@@ -1,73 +1,25 @@
 # linCmtAdjObs() on the tape of a real solve: the dosing records as rxode2 holds them, against the ODE model
 test_that("the host's dosing records: fixed f(), a reset, initial amounts, a compartment off", {
-  skip_on_cran()
-  skip_if_not_installed("rxode2")
-  skip_if_not_installed("Rcpp")
-  skip_if_not(exists(".rxode2ptrs", envir = asNamespace("rxode2"), inherits = FALSE))
-  skip_if_not("rxode2LinCmtAdjArm" %in% names(rxode2::.rxode2ptrs()), "rxode2 without the costate-sweep hook")
-  .inc <- function(p) paste0("-I", system.file("include", package = p))
-  .old <- Sys.getenv("PKG_CPPFLAGS", unset = NA)
-  on.exit(if (is.na(.old)) Sys.unsetenv("PKG_CPPFLAGS") else Sys.setenv(PKG_CPPFLAGS = .old))
-  Sys.setenv(PKG_CPPFLAGS = paste(.inc("rxode2"), .inc("lotri"), .inc("RcppArmadillo")))
-  Rcpp::sourceCpp(testthat::test_path("adjObsHost.cpp"), env = environment(), verbose = FALSE)
-
-  .lin <- "cp=linCmtB(rx__PTR__, t, 0, 1, 0, -1, -1, 1, cl, v, 0,0,0,0, 0.0)"
-  .ode <- "d/dt(central)=-cl/v*central\ncp=central/v"
-  .par <- c(cl = 0.37, v = 2.7, LAG = 0.5)
-  .obs <- c(0.9, 2.45, 3.1, 4.7, 7.6, 9.1)
-  .x <- function(time, evid, amt = 0, cmt = "central") data.frame(time = time, evid = evid, amt = amt, cmt = cmt)
-  .solve <- function(mod, par, ev) {
-    rxode2::rxSolve(
-      mod,
-      par[intersect(names(par), mod$params)],
-      ev,
-      returnType = "data.frame",
-      cores = 1,
-      addDosing = FALSE,
-      atol = 1e-13,
-      rtol = 1e-13
-    )
-  }
-  .check <- function(records, extra = NULL, lag = TRUE) {
-    .more <- c(extra, if (lag) "alag(central)=LAG")
-    .ml <- rxode2::rxode2(paste(c(.lin, .more), collapse = "\n"))
-    .mo <- rxode2::rxode2(paste(c(.ode, .more), collapse = "\n"))
-    .ev <- do.call(rbind, c(records, lapply(.obs, .x, evid = 0)))
-    .ev <- .ev[order(.ev$time), ]
-    .prm <- c("cl", "v", if (lag) "LAG")
-    # lane 8: alag() of the central compartment
-    adjHostArm(
-      rxode2::.rxode2ptrs(),
-      1L,
-      0L,
-      .par[c("cl", "v")],
-      c(0L, 1L, if (lag) 8L),
-      c(0, 0, if (lag) .par[["LAG"]])
-    )
-    on.exit(adjHostDisarm())
-    .solve(.ml, .par, .ev)
-    .r <- adjHostDisarm()
-    on.exit()
-    expect_identical(.r$why, 0L)
-    .fd <- vapply(
-      .prm,
-      function(j) {
-        h <- 1e-4 * .par[[j]]
-        up <- replace(.par, j, .par[[j]] + h)
-        dn <- replace(.par, j, .par[[j]] - h)
-        a <- .solve(.mo, up, .ev)
-        b <- .solve(.mo, dn, .ev)
-        (a$central[a$time %in% .obs] - b$central[b$time %in% .obs]) / (2 * h)
-      },
-      numeric(length(.obs))
-    )
-    expect_equal(matrix(.r$g, ncol = length(.prm), byrow = TRUE), unname(.fd), tolerance = 1e-5)
-  }
-  .bolus <- list(.x(0, 1, 100), .x(5, 1, 60))
+  .check <- .ahChecker()
+  .bolus <- list(.ahRec(0, 1, 100), .ahRec(5, 1, 60))
   .check(.bolus, "f(central)=0.5")
-  .check(c(.bolus, list(.x(3, 6, 1.5))), "f(central)=0.5")
-  .check(c(.bolus, list(.x(4, 3))), "central(0)=7")
+  .check(c(.bolus, list(.ahRec(3, 6, 1.5))), "f(central)=0.5")
+  .check(c(.bolus, list(.ahRec(4, 3))), "central(0)=7")
   .check(.bolus, "central(0)=7")
-  .check(c(.bolus, list(.x(3.5, 2, cmt = "-central"))), lag = FALSE)
-  .check(c(.bolus, list(.x(3.5, 3))), "central(0)=7", lag = FALSE)
+  .check(c(.bolus, list(.ahRec(3.5, 2, cmt = "-central"))), lag = FALSE)
+  .check(c(.bolus, list(.ahRec(3.5, 3))), "central(0)=7", lag = FALSE)
+})
+
+test_that("the host's steady-state doses: a fixed lag shorter and longer than the interval, a dose below zero", {
+  .check <- .ahChecker()
+  .ss <- function(ss, rate = 0) list(.ahRec(0, 1, 40), .ahRec(2.2, 1, 60, rate = rate, ii = 3, ss = ss))
+  for (.lag in c("alag(central)=0.8", "alag(central)=7.7", "alag(central)=0")) {
+    for (.s in 1:2) {
+      .check(.ss(.s), .lag, lag = FALSE)
+      .check(.ss(.s, 60), .lag, lag = FALSE)
+      .check(.ss(.s, 24), .lag, lag = FALSE)
+    }
+  }
+  # no positive amount: rxode2 iterates
+  .check(.ss(1), "f(central)=-0.5", lag = FALSE)
 })

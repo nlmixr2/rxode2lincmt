@@ -20,6 +20,7 @@ no second-order carry value, so a first-order pass is run.
 \item \code{"sameTimeObs"}: an observation at the time of a dose record (or at an infusion stop), with no tape row of its
 own, is seeded on the last row at or before it.
 \item \code{"adjSteadyState"}: the adjoint tape has rows for closed-form steady-state doses (\code{ss = 1}, \code{ss = 2}).
+\item \code{"adjSteadyStateLag"}: ... also for one whose dose follows after a fixed lag (\code{alag()} on an \code{ss} record).
 \item \code{"adjEvents"}: the adjoint tape and sweep take reset, replace and multiply records and doses into any
 compartment.
 \item \code{"doseSens"}: \code{linCmtB(which1 = -16)} gives the sensitivity to every modeled \code{alag()} and to the logarithm of

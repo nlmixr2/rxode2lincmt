@@ -776,16 +776,28 @@ namespace lck {
     Num central(const X& x) const { return amount(in.oral, x); }
     // the steady state of record k; one that is added (ss = 2, carry) keeps what the record starts from
     std::vector<St> ss, cyc;                            // [steady state]: itself, and the starts of its cycle [2]
+    std::vector<St> tailAt;                             // the starts of the tails' steps, as they were run
+    int tail(const Rec& k, const Row **r) {             // the rows of the tail (a lagged dose)
+      double dt[2], mult[2];
+      const int nt = tailSteps(k, dt, mult);
+      for (int i = 0; i < nt; ++i) r[i] = &row(dt[i], mult[i] * k.rd, mult[i] * k.rc);
+      return nt;
+    }
     void steady(const Rec& k, St& y) {
       const St z = k.carry ? y : St();
       St a[2] = {St(), St()};
       ssForward(k, y, a);
       ss.push_back(y); cyc.push_back(a[0]); cyc.push_back(a[1]);
+      const Row *r[2];
+      const int nt = tail(k, r);
+      for (int i = 0; i < nt; ++i) { tailAt.push_back(y); forward(*r[i], y); }
       axpy(1.0, z.x, y.x);
       for (int e = 0; e < m; ++e) axpy(1.0, z.T[e], y.T[e]);
     }
     void steadyAdj(const Rec& k, size_t i, Cs& u) {
       const Cs before = k.carry ? u : Cs();
+      const Row *r[2];
+      for (int j = tail(k, r); j-- > 0; tailAt.pop_back()) reverse(*r[j], tailAt.back(), u);
       ssReverse(k, &cyc[2 * i], ss[i], u);
       u = before;
     }

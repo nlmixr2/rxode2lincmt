@@ -30,8 +30,9 @@
 #'   passes (`NA` for the record's own); a 0 x 0 matrix for none
 #' @param linH finite-difference steps (length 7) for the FD methods
 #' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
-#'   repeated infusion, 3 repeated bolus) evaluated at that record; 21 to 23
-#'   when it is added to the amounts (its solves are given in `steps`)
+#'   repeated infusion, 3 repeated bolus) evaluated at that record; 11 to 13
+#'   when its dose follows after a lag, 21 to 23 when it is added to the
+#'   amounts (its solves are given in `steps`)
 #' @param ssTau,ssVar steady-state interval and infusion duration or bolus
 #'   amount per record
 #' @param ssCmt steady-state bolus compartment per record
