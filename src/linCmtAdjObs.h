@@ -480,7 +480,7 @@ namespace lck {
       if (in.oral) u.d = over(u.d, -Real<Num>::expm1(-s.ka * tau));
     }
     // an infusion longer than its interval (tinf = n tau + r), as the kernel's ssInfusion() takes it: the n that always
-    // overlap are an infinite infusion at n times the rate (all), the rest an infusion of length r.  The sweep is linear
+    // overlap are an infinite infusion at n times the rate (all), the rest one of length r.  The sweep is linear
     static bool overlaps(const Rec& k, Rec& all, Rec& rest) {
       if (!(k.ss == 2 && k.tau > 0.0 && k.tinf > k.tau)) return false;
       const double nr = std::floor(k.tinf / k.tau);

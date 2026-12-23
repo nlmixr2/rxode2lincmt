@@ -74,10 +74,13 @@ namespace lck {
     const bool two = s.mc.k12 == 0.0 || s.mc.k21 == 0.0;
     return two || (s.nc > 2 && (s.mc.k13 == 0.0 || s.mc.k31 == 0.0));
   }
+  inline bool signedExchange(const EigSys<double>& s) {
+    const bool two = !(s.mc.k12 >= 0.0 && s.mc.k21 >= 0.0);
+    return two || (s.nc > 2 && !(s.mc.k13 >= 0.0 && s.mc.k31 >= 0.0));
+  }
   // Do two rates lie so close (to each other, or both next to 0) that the eigenbasis in doubles loses digits?
   inline bool closeEig(const EigSys<double>& s) {
-    if (s.nc < 2 || !(s.mc.k12 >= 0.0 && s.mc.k21 >= 0.0) || (s.nc > 2 && !(s.mc.k13 >= 0.0 && s.mc.k31 >= 0.0)))
-      return false;
+    if (s.nc < 2 || signedExchange(s)) return false;
     // K is triangular without an exchange: the closed-form eigenvectors coincide (by rounding or exactly)
     if (noExchange(s)) return true;
     double top = 0.0;
