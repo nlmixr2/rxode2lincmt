@@ -80,8 +80,22 @@ namespace lck {
     int ncmt, oral;
     T ka, k10, k12, k21, k13, k31;
     int off = 0;               // OFF_SS, or turned-off compartments (bit 0 depot, bit 1 central), their amounts held
-    T h12 = T(0.0), h13 = T(0.0);  // central off: k12, k13 of the held amount (the ones above are then 0)
   };
+  // from the matrix macros2micros() gives
+  template <class T, class G> Micro<T> microOf(int ncmt, int oral, const G& g, const T& ka, int off) {
+    Micro<T> mc;
+    mc.ncmt = ncmt;
+    mc.oral = oral;
+    mc.ka = ka;
+    mc.k10 = g(0, 1);
+    mc.k12 = ncmt > 1 ? g(1, 0) : T(0.0);
+    mc.k21 = ncmt > 1 ? g(1, 1) : T(0.0);
+    mc.k13 = ncmt > 2 ? g(2, 0) : T(0.0);
+    mc.k31 = ncmt > 2 ? g(2, 1) : T(0.0);
+    mc.off = off;
+    if (off & 2) { mc.k10 = T(0.0); mc.k12 = T(0.0); mc.k13 = T(0.0); }  // nothing leaves it
+    return mc;
+  }
 
   // double-double arithmetic for the cubic: near-confluent rates are roots of
   // a nearly double root, so the coefficients and p(x) must carry more than
@@ -511,7 +525,11 @@ namespace lck {
         gaps(d, x, n);
       }
       for (int i = 0; i < n; ++i)
-        for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
+        for (int j = i + 1; j < n; ++j) {
+          // a double without inv(): not every unit that builds the kernel includes stan/math
+          if constexpr (values) d.ix[5 * i + j] = 1.0 / (*x[i] - *x[j]);
+          else d.ix[5 * i + j] = inv(*x[i] - *x[j]);
+        }
     }
   }
 
@@ -1141,37 +1159,21 @@ namespace lck {
 
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y);
 
-  // A turned-off compartment: its row of the system is zero (what an ODE model does), so its amount is held and enters
-  // the others as a constant inflow.  Central off: k10, k12, k13 are 0 here and what it receives is discarded.
+  // A turned-off compartment: its row of the system is zero and the others see it empty (what an ODE model does), so
+  // only its own amount, the one it is held at, stays.  Central off: k10, k12, k13 are 0 here.
   template <class T> __attribute__((noinline)) void propOff(const Disp<T>& dp, const T *y0, double rd, double rc,
                                                             double t, T *y) {
-    const Micro<T>& m = dp.mc;
-    const bool depot = m.oral && (m.off & 1), central = (m.off & 2) != 0;
-    const int n = m.ncmt + m.oral;
+    const bool depot = dp.mc.oral && (dp.mc.off & 1), central = (dp.mc.off & 2) != 0;
+    const int c = dp.mc.oral;
     Disp<T> d = dp;
     d.mc.off = 0;
-    T z[MS], u[MS];
-    for (int i = 0; i < n; ++i) z[i] = y0[i];
+    T z[MS];
+    std::copy(y0, y0 + c + dp.mc.ncmt, z);
     if (depot) z[0] = T(0.0);
-    if (central) z[m.oral] = T(0.0);
+    if (central) z[c] = T(0.0);
     propagate(d, z, depot ? 0.0 : rd, rc, t, y);
-    if (depot) {
-      y[0] = y0[0];
-      for (int i = 0; i < n; ++i) z[i] = T(0.0);
-      propagate(d, z, 0.0, 1.0, t, u);  // the response to a unit rate into central
-      for (int i = 1; i < n; ++i) y[i] += m.ka * y0[0] * u[i];
-    }
-    if (central) {
-      using std::exp;
-      y[m.oral] = y0[m.oral];
-      for (int i = 1; i < m.ncmt; ++i) {
-        const T& k = i == 1 ? m.k21 : m.k31;
-        const T h = (i == 1 ? m.h12 : m.h13) * y0[m.oral];
-        // h int_0^t e^{-k u} du; at k = 0 (nothing returns) its series, which carries the first two derivatives
-        if (val(k) == 0.0) y[m.oral + i] += h * (t * (T(1.0) - k * (0.5 * t) + k * k * (t * t / 6.0)));
-        else y[m.oral + i] += h * (T(1.0) - exp(-k * t)) / k;
-      }
-    }
+    if (depot) y[0] = y0[0];
+    if (central) y[c] = y0[c];
   }
 
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y) {

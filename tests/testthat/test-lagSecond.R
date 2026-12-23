@@ -99,3 +99,23 @@ test_that("second-order lag reads follow the lag mask like the dose-time read", 
     .hsRun(.cs$ev, .hsPar(1L, 1L), 1L, 1L, useB = TRUE, calls = .bad, lagMask = 1L, ss = .cs$ss)$calls
   )))
 })
+
+test_that("the rate probe of an added steady state at the first record leaves the Hessian", {
+  .ev <- data.frame(time = c(0, 1, 2), cmt = c(0L, -1L, 0L), amt = 0, rate = c(10, 0, -10))
+  .p <- .hsPar(1L, 0L)
+  .run <- function(type) {
+    .ss <- data.frame(type = c(type, 0L, 0L), tau = c(12, 0, 0), var = c(2, 0, 0), cmt = 0L)
+    .calls <- cbind(-21L, c(0L, 1L, 7L, 8L))
+    .hsRun(.ev, .p, 1L, 0L, useB = TRUE, ndiff = 255L, calls = .calls, ss = .ss)$calls
+  }
+  # nothing was there before the first record: ss = 2 adds to zero, so it is ss = 1
+  expect_equal(.run(12L), .run(2L))
+})
+
+test_that("an extra advance's step names a compartment of the model", {
+  .ev <- data.frame(time = c(0, 1), cmt = c(0L, -1L), amt = c(100, 0), rate = 0)
+  for (.cmt in c(-2, 1)) {
+    .steps <- matrix(c(0, 0, 0, 0, 0, 0, 0, 0, 1, .cmt, 0), 1)
+    expect_error(.hsRun(.ev, .hsPar(1L, 0L), 1L, 0L, steps = .steps), "step 1 out of range")
+  }
+})

@@ -1,0 +1,156 @@
+# The dose-parameter sensitivities (linCmtB() which1 = -16) and the second-order reads beside the awkward dosing
+# records, against central differences of the same model written as ODEs.
+
+.drLin <- function(w1, w2, p = "0,0,0,0", nc = 1) {
+  sprintf("linCmtB(rx__PTR__, t, 0, %d, 0, %d, %d, 1, cl, v, %s, 0.0)", nc, w1, w2, p)
+}
+
+.drEv <- function(...) {
+  e <- do.call(rbind, list(...))
+  e[order(e$time), ]
+}
+.drRec <- function(time, evid = 0, amt = 0, rate = 0, ss = 0, ii = 0, cmt = "central") {
+  data.frame(time = time, evid = evid, amt = amt, rate = rate, ss = ss, ii = ii, cmt = cmt)
+}
+.drDose <- function(time, amt = 100, rate = 0, ss = 0, ii = 0) .drRec(time, 1, amt, rate, ss, ii)
+.drObs <- function(...) .drRec(c(...))
+
+.drRun <- function(m, p, e, ...) {
+  suppressWarnings(rxode2::rxSolve(
+    m,
+    p[intersect(names(p), m$params)],
+    e,
+    returnType = "data.frame",
+    cores = 1L,
+    atol = 1e-12,
+    rtol = 1e-12,
+    ...
+  ))
+}
+
+# the read of the parameter kind (0 f(), 1 alag(), 2 rate(), 3 dur()) of central, driven by p[drv], against the ODE
+# model; pre: lines before linCmtB()
+.drExpect <- function(e, mods, kind, drv, p, extra = NULL, pre = NULL, tol = 1e-5, ...) {
+  lm <- rxode2::rxode2(paste(
+    c(pre, paste0("cp=", .drLin(-1, -1)), mods, paste0("s=", .drLin(-16, kind * 8 + 7)), extra),
+    collapse = "\n"
+  ))
+  om <- rxode2::rxode2(paste(c(pre, "d/dt(central)=-cl/v*central", "cp=central/v", mods, extra), collapse = "\n"))
+  z <- .drRun(lm, p, e, ...)
+  h <- 1e-5
+  f <- function(d) {
+    q <- p
+    q[drv] <- q[drv] + d
+    .drRun(om, q, e, ...)$cp
+  }
+  expect_equal(z$cp, .drRun(om, p, e, ...)$cp, tolerance = 1e-6)
+  expect_equal(z$s, (f(h) - f(-h)) / (2 * h), tolerance = tol)
+}
+
+.drSkip <- function(what = "doseSens") {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  skip_if_not(what %in% .linCmtCapabilities(), paste("needs an rxode2 with", what))
+}
+
+.drP <- c(cl = 0.1, v = 1, tF = 0)
+
+test_that("overlapping infusions of one rate stop as the solve pairs them", {
+  .drSkip()
+  e <- .drEv(.drDose(0, 100, 10), .drDose(1, 10, 10), .drObs(1.5, 3, 12))
+  .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP)
+})
+
+test_that("an interval evaluated again (linCmt() beside ODEs) moves the infusion's clock", {
+  .drSkip()
+  e <- .drEv(.drDose(0, 20, 10), .drObs(0.5, 1, 3))
+  .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP, extra = "d/dt(eff)=cp-eff")
+})
+
+test_that("the dose row is read with its own dose", {
+  .drSkip()
+  e <- .drEv(.drDose(0), .drObs(1), .drDose(2), .drObs(3))
+  .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP, addDosing = TRUE)
+})
+
+test_that("a constant infusion at a modeled rate, at steady state", {
+  .drSkip()
+  e <- .drEv(.drDose(0, 0, -1, ss = 1), .drObs(1, 3))
+  .drExpect(e, c("f(central)=exp(tF)", "rate(central)=exp(tR)*10"), 2, "tR", c(.drP, tR = 0))
+})
+
+test_that("a modeled duration of zero is a bolus", {
+  .drSkip()
+  e <- .drEv(.drDose(0, 100, -2), .drObs(1, 3))
+  .drExpect(e, c("f(central)=0.8*exp(tF)", "dur(central)=0"), 0, "tF", .drP)
+})
+
+test_that("a steady state is rebuilt with its record's parameters", {
+  .drSkip()
+  e <- .drEv(cbind(.drDose(0, ss = 1, ii = 12), CL = 0.1), cbind(.drObs(1, 3), CL = 0.2))
+  .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP[-1], pre = "cl=CL", covsInterpolation = "nocb")
+})
+
+# d output / d direction of the f() (kind 0) or alag() (kind 1) weight der of central
+.drDirs <- function(e, mods, kind, der, p) {
+  m <- rxode2::rxode2(paste(
+    c(
+      mods,
+      paste0("w=", .drLin(-37, -1 - kind * 16, paste0(der, ",0,0,0"))),
+      paste0("cp=", .drLin(-1, -1)),
+      paste0("s=", .drLin(-16, 16 * 8 + 7))
+    ),
+    collapse = "\n"
+  ))
+  .drRun(m, p, e)$s
+}
+
+test_that("a direction read at the time of the only dose follows it", {
+  .drSkip("doseDirs")
+  e <- .drEv(.drDose(0), .drObs(0))
+  expect_equal(.drDirs(e, "f(central)=exp(e1)", 0, "exp(e1)", c(cl = 0.1, v = 1, e1 = 0)), 100)
+})
+
+test_that("a record that cannot be followed leaves the rows before it", {
+  .drSkip("doseDirs")
+  # the covariate of alag() steps inside the second dose's lag window
+  e <- .drEv(
+    cbind(.drDose(0), WT = 1),
+    cbind(.drObs(1, 5), WT = 1),
+    cbind(.drDose(6), WT = 1),
+    cbind(.drObs(6.3, 9), WT = 2)
+  )
+  p <- c(cl = 0.1, v = 1, e1 = -1)
+  s <- .drDirs(e, "alag(central)=exp(e1)*2*WT", 1, "exp(e1)*2*WT", p)
+  om <- rxode2::rxode2("d/dt(central)=-cl/v*central\ncp=central/v\nalag(central)=exp(e1)*2*WT")
+  fd <- (.drRun(om, replace(p, "e1", -1 + 1e-5), e)$cp - .drRun(om, replace(p, "e1", -1 - 1e-5), e)$cp) / 2e-5
+  # the dose arrives at 6.7
+  expect_equal(s[1:3], fd[1:3], tolerance = 1e-5)
+  expect_true(is.na(s[4]))
+})
+
+.drPk2 <- c(cl = 1, v = 10, q = 0, vp = 20, tF = 0)
+
+test_that("central off beside a peripheral compartment without exchange", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  m <- rxode2::rxode2(paste0("cp=", .drLin(-1, -1, "q,vp,0,0", 2)))
+  e <- .drEv(.drDose(0), .drRec(1, 2, cmt = "-central"), .drObs(0.5, 2))
+  z <- .drRun(m, .drPk2, e)
+  expect_equal(z$cp, c(10 * exp(-0.05), 0))
+})
+
+test_that("turning a compartment off drops its second derivatives", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  m <- rxode2::rxode2(paste(c(paste0("cp=", .drLin(-1, -1)), paste0("h=", .drLin(-20, 0))), collapse = "\n"))
+  z <- .drRun(m, c(cl = 0.1, v = 1), .drEv(.drDose(0), .drRec(2, 2, cmt = "-central"), .drObs(1, 3)))
+  expect_equal(z$h[z$time == 3], 0)
+  expect_true(z$h[z$time == 1] > 0)
+})
+
+test_that("the host simulator keeps rxode2's dose records away from its own subject", {
+  .ev <- data.frame(time = c(0, 1), cmt = c(0L, -1L), amt = c(100, 0), rate = 0)
+  .z <- .hsRun(.ev, .hsPar(1L, 0L), 1L, 0L, useB = TRUE, originMask = 256L)
+  expect_equal(.z$val[2L], .hsRun(.ev, .hsPar(1L, 0L), 1L, 0L, useB = TRUE)$val[2L])
+})

@@ -47,3 +47,34 @@ test_that("second-order reads follow a lagged bolus and a modeled rate/duration 
     }
   }
 })
+
+test_that("second-order reads follow a modeled rate() and dur()", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  .lin <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, 0,0,0,0, 0.0)", w1, w2)
+  .e <- data.frame(time = c(0, 0.5, 1.5, 3, 6, 9), evid = c(1, 0, 0, 0, 0, 0), amt = c(100, 0, 0, 0, 0, 0))
+  .p <- c(cl = 0.4, v = 3)
+  for (.mod in list(c("rate(central)=40", -1), c("dur(central)=2.2", -2))) {
+    .e$rate <- c(as.numeric(.mod[2]), 0, 0, 0, 0, 0)
+    .m <- rxode2::rxode2(paste(
+      c(
+        paste0("cp=", .lin(-1, -1)),
+        .mod[1],
+        paste0("h", c(0, 1, 7, 8), "=", vapply(c(0L, 1L, 7L, 8L), function(k) .lin(-21L, k), "")),
+        paste0("j", 0:1, "=", vapply(0:1, function(k) .lin(-2L, k), ""))
+      ),
+      collapse = "\n"
+    ))
+    .run <- function(q) rxode2::rxSolve(.m, q, .e, returnType = "data.frame", cores = 1L)
+    .h <- .run(.p)
+    for (.k in 1:2) {
+      .d <- 1e-5 * .p[.k]
+      .up <- .dn <- .p
+      .up[.k] <- .up[.k] + .d
+      .dn[.k] <- .dn[.k] - .d
+      .fd <- (.run(.up)[, c("j0", "j1")] - .run(.dn)[, c("j0", "j1")]) / (2 * .d)
+      .got <- .h[, if (.k == 1L) c("h0", "h7") else c("h1", "h8")]
+      expect_equal(unname(as.matrix(.got)), unname(as.matrix(.fd)), tolerance = 1e-5)
+    }
+  }
+})
