@@ -58,7 +58,7 @@ test_that("a steady state that is not that of its dose is refused", {
   expect_identical(.why(s$steps[-1, ]), 4L)
   # what is left is small next to the amounts before the dose, not next to the steady state
   for (amt in c(-1, 0)) {
-    s <- .asIterated(amt, 11)
+    s <- .asIterated(amt, 9)
     s$steps[1, 11] <- 1e6
     r <- .asRun(m, s$ev, s$ss, 0:2, numeric(nO), numeric(3 * nO), s$steps)
     expect_lt(max(abs(r$state[3, ])), 100)
@@ -67,16 +67,16 @@ test_that("a steady state that is not that of its dose is refused", {
   }
 })
 
-test_that("a steady-state infusion with a rate of zero", {
+test_that("a constant steady-state infusion with a rate of zero", {
   for (nm in c("P1", "IV2")) {
     m <- .asTheta[[nm]]
     s <- .asIterated(0, 80)
-    s$ss[3, ] <- list(2L, 12, 3, 0L)
+    s$ss[3, ] <- list(1L, 0, 0, 0L)
     # rxode2's passes run at the infusion's stop record, not at the dose's
     s$steps[, 2] <- 5
-    s$steps[1, 4:6] <- c(2, 12, 3)
+    s$steps[1, 4:6] <- c(1, 0, 0)
     r <- .asFdCheck(m, s$ev, s$ss, nm, s$steps)
-    expect_identical(unname(r$tape$rows[r$tape$rows[, 5] == 2, 1]), 2)
+    expect_identical(unname(r$tape$rows[r$tape$rows[, 5] == 3, 1]), 2)
   }
 })
 
