@@ -35,7 +35,7 @@
 
 # ss: NULL or data.frame(type, tau, var) as for .hsRun() (the steady state
 # goes into the record's dose compartment)
-.ecRun <- function(ev, theta, ncmt, oral0, passes, ss = NULL, locf = FALSE) {
+.ecRun <- function(ev, theta, ncmt, oral0, passes, ss = NULL, locf = FALSE, between = NULL) {
   .linCmtEtaCarrySim(
     as.double(ev$time),
     as.integer(ev$cmt),
@@ -49,7 +49,8 @@
     if (is.null(ss)) NULL else as.integer(ss$type),
     if (is.null(ss)) NULL else as.double(ss$tau),
     if (is.null(ss)) NULL else as.double(ss$var),
-    locf
+    locf,
+    if (!is.null(between)) as.integer(between)
   )
 }
 

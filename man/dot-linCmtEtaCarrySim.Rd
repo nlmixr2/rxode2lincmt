@@ -17,7 +17,8 @@
   ssIn = NULL,
   ssTauIn = NULL,
   ssVarIn = NULL,
-  locf = FALSE
+  locf = FALSE,
+  between = NULL
 )
 }
 \arguments{
@@ -56,6 +57,8 @@ none), into the record's dose compartment}
 \item{locf}{solve each record's interval with the previous record's
 parameters, as rxode2 does with \code{covsInterpolation = "locf"} (needs
 \code{trans} 1); \code{val} stays over the record's own volume}
+
+\item{between}{as for \code{.linCmtHostSim()}}
 }
 \value{
 list with \code{val} (solve pass value per record) and \code{passes}, per
