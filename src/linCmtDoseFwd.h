@@ -515,6 +515,12 @@ static bool linCmtFwdTie(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solvi
   return true;
 }
 
+// a direction read before the first dosing record acts: nothing has moved
+static bool linCmtFwdStill(const LinCmtDoseFwd &d, int which2) {
+  const int z = which2 / RX_LINCMT_ORIGIN_W2 - 16;
+  return !d.moded && z >= 0 && z < lck::DOSE_DIRS;
+}
+
 // which1 = -16: d (output) / d (dose parameter), of f(), rate() and dur() in the logarithm (each dose with its own
 // value).  which2 = (4*c + kind) * RX_LINCMT_ORIGIN_W2 + out, kind 0 f(), 1 alag(), 2 rate(), 3 dur() of compartment c,
 // out as for -9.  NA: not modeled, or a record the carry does not follow.
@@ -526,9 +532,7 @@ static double linCmtFwdRead(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_sol
   if (!d.s || (IND(ind, linCmtOriginIdx) < 0 && IND(ind, solvedIdx) < d.solved)) linCmtFwdStart(d, ind, op, m, oral);
   const int l = (int)(std::find(d.lane, d.lane + d.n, code) - d.lane);
   if (d.m != m || d.bad) return NA_REAL;
-  // a direction before the first dosing record acts: nothing has moved
-  const int z = which2 / RX_LINCMT_ORIGIN_W2 - 16;
-  if (!d.moded && z >= 0 && z < lck::DOSE_DIRS) return 0.0;
+  if (linCmtFwdStill(d, which2)) return 0.0;
   if (l == d.n) return NA_REAL;
   if (idx >= (int)d.have.size() || !d.have[idx]) {
     const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
