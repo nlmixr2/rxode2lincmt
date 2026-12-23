@@ -3103,10 +3103,9 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind,
   w.idx = wsp.tapeSs.idx;
   wsp.tapeSs.on = 0;
   const bool own = !wsp.tape.empty() && wsp.tape.back().idx == w.idx, carry = wsp.tapeSs.rec.carry != 0;
-  if (carry && !own && w.idx > 0) {
-    const double *a = getAdvan(w.idx - 1);
-    std::copy(a, a + n, w.before);
-    std::copy(a, a + n, w.after);
+  if (carry && !own) {  // the amounts the record found: the previous record's, the initial ones at the first record
+    const double *a = w.idx > 0 ? getAdvan(w.idx - 1) : NULL;
+    for (int i = 0; i < n; ++i) w.before[i] = w.after[i] = a != NULL ? a[i] : linCmtOriginIni0(ind, op, i);
     if (!wsp.tape.empty() && !linCmtTapeDrop(ind, wsp.tape.back().idx, w.idx, n, OPT(op, linOffset), w.rec)) {
       wsp.tapeBad = 1;
     }
@@ -4010,7 +4009,18 @@ static int linCmtAdjObsDoseInd(rx_solving_options_ind *ind, const void *rows, in
   return linCmtAdjObsDose(rows, nt, l.rec.data(), (int)l.rec.size(), a);
 }
 extern "C" int linCmtAdjObsRows(const void *rows, int nt, const double *keep, linCmtAdjObsArgs *a);
+// the observations are records of the subject, in order; checked before anything reads the records
+static bool linCmtAdjObsRowsOk(rx_solving_options_ind *ind, const linCmtAdjObsArgs *a) {
+  if (a->nObs <= 0 || a->obsRow == NULL) return false;
+  const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : INT_MAX;
+  for (int o = 0, last = 0; o < a->nObs; ++o) {
+    if (a->obsRow[o] < last || a->obsRow[o] >= n) return false;
+    last = a->obsRow[o];
+  }
+  return true;
+}
 extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
+  if (!linCmtAdjObsRowsOk(ind, a)) { a->why = 1; return 0; }
   int n = 0;
   const void *rows = linCmtAdjUsable(ind, &n, &a->why);
   if (rows == NULL) return 0;

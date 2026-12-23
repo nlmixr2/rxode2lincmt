@@ -3,7 +3,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* The FOCEi contractions of one subject with fixed doses (registered with R_RegisterCCallable as "linCmtAdjObs", next
+/* The FOCEi contractions of one subject (registered with R_RegisterCCallable as "linCmtAdjObs", next
  * to "linCmtAdjTape" and "linCmtAdjTapeRows").  Plain C: the caller declares the same struct.  The sweep reads the
  * subject's tape (linCmtAdjTape(ind, 1) before the solve); the bolus dose entering an interval is the tape's amounts on
  * entry minus the amounts the previous row ended with.  The slots are one set for the whole subject.  The central
@@ -23,12 +23,16 @@ typedef struct {
   double *p;               /* out, nLane */
   int why;                 /* 0 ok; 1 bad arguments; 2 a dose in more than one compartment; 3 no tape; 4 an event or
                               dose the sweep does not follow (a depot steady-state infusion next to a central rate);
-                              5 seed() */
+                              5 seed(); 6 the dosing records do not give the amounts of the solve.  4 also: complex rates (no real
+                              eigenbasis) and any result that would not be finite */
+  /* Lanes >= 7 are dose parameters: 7 + 4 * compartment (depot first) + 0 f(), 1 alag(), 2 rate(), 3 dur(), behind the
+   * slots; laneVal [nLane]: their values (slots: not read).  Not read without such a lane. */
+  const double *laneVal;
 } linCmtAdjObsArgs;
 /* What a caller of "linCmtAdjObs" compares, before its first call, with the value of the entry "linCmtAdjObsLayout"
  * (int (void)): the struct is declared on both sides.  Raise the version when a field changes its meaning or place.
  * The tape rows have no public layout: a caller reads their number only. */
-#define LINCMT_ADJ_OBS_VERSION 1
+#define LINCMT_ADJ_OBS_VERSION 2  // 2: laneVal, the dose lanes
 #define LINCMT_ADJ_OBS_LAYOUT (LINCMT_ADJ_OBS_VERSION * 1000 + (int)sizeof(linCmtAdjObsArgs))
 #ifdef __cplusplus
 }

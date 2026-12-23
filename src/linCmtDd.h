@@ -73,6 +73,8 @@ namespace lck {
   inline bool closeEig(const EigSys<double>& s) {
     if (s.nc < 2 || !(s.mc.k12 >= 0.0 && s.mc.k21 >= 0.0) || (s.nc > 2 && !(s.mc.k13 >= 0.0 && s.mc.k31 >= 0.0)))
       return false;
+    // no exchange in one direction: K is triangular, and the closed-form eigenvectors coincide (by rounding or exactly)
+    if (s.mc.k12 == 0.0 || s.mc.k21 == 0.0 || (s.nc > 2 && (s.mc.k13 == 0.0 || s.mc.k31 == 0.0))) return true;
     double top = 0.0;
     for (int j = 0; j < s.nc; ++j) top = std::fmax(top, std::fabs(s.mu[j]));
     for (int i = 0; i < s.nc; ++i) for (int j = 0; j < s.nc; ++j)

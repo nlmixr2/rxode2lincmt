@@ -51,6 +51,18 @@ namespace lck {
     return exp(x) - 1.0;
   }
 
+  // int_0^t exp(x u) du = (exp(x t) - 1) / x, also at x = 0 (ka = 0)
+  template <class T> T intExpT(const T& x, double t) {
+    using std::exp;
+    const T y = x * t;
+    if (val(y) > -0.5 && val(y) < 0.5) {
+      T s = 1.0;
+      for (int k = 17; k >= 2; --k) s = 1.0 + (y * s) / double(k);
+      return s * t;
+    }
+    return (exp(y) - 1.0) / x;
+  }
+
   // derivative order a scalar type carries: 0 value only, 1 first, 2 second
   // (the series below is lifted to that order, not evaluated on T)
   template <class T> struct Ord { enum { v = 2 }; };
@@ -828,7 +840,7 @@ namespace lck {
       mulNode(d.x, d.def, n, d.close - 1, w, x[j]);
     }
     if (na > 0) p.ed = exp(d.xa * t);
-    if (need & RATE_D) p.eu = expm1T(T(d.xa * t)) / d.xa;
+    if (need & RATE_D) p.eu = intExpT(d.xa, t);
   }
 
   template <class T> void makeProp(Prop<T>& p, const Disp<T>& d, int need, double t);
@@ -1304,6 +1316,10 @@ namespace lck {
   template <class T> void ssInfusion(const Disp<T>& dp, double rd, double rc, double dur,
                                      double tau, T *y) {
     int n = dp.mc.oral + dp.mc.ncmt;
+    if (!(tau > 0.0)) {  // no interval: no steady state (and dur > tau below would not end)
+      for (int i = 0; i < n; ++i) y[i] = NAN;
+      return;
+    }
     if (dur > tau) {
       const double nr = std::floor(dur / tau);
       T yc[MS];
