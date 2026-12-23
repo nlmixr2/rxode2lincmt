@@ -43,7 +43,8 @@ static void linCmtFwdWeight(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int i
   d.wN = std::max(d.wN, slot % lck::DOSE_DIRS + 1);
 }
 
-// The f() of a dosing record and, with directions, its weights; false: the model gave none
+// The f() of a dosing record and, with directions, its weights.  false: the model gave none, or the row they were taken
+// on does not read the record's own covariates (a lag, doses at one time), so they would be wrong: the reads are NA
 static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
   if (r.type == lck::DoseRec::STOP || r.type == lck::DoseRec::OFF || r.type == lck::DoseRec::RESET ||
       r.type == lck::DoseRec::ON) return true;
@@ -51,6 +52,7 @@ static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lc
   if (d.dirs == 0) return true;
   const int raw = IND(d.ind, ix)[r.at];
   if (raw < 0 || raw >= (int)d.wHave.size() || !d.wHave[raw]) return false;
+  if (_lcDoseCovMoves == NULL || _lcDoseCovMoves(d.ind, r.at)) return false;
   s.b.weights(r.cmt, &d.w[(size_t)(raw * 16 + r.cmt * 4) * lck::DOSE_DIRS]);
   return true;
 }
