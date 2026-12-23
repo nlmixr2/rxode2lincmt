@@ -361,7 +361,7 @@ struct LinCmtDoseFwd {
     lck::DoseBuild b;
     LinCmtDoseList list;
     Seq(rx_solving_options_ind *ind, int oral, const int *lane, const double *val, int n) :
-      b(q, oral, lane, val, n), list{ind, {}, {}} {}
+      b(q, oral, lane, val, n, true), list{ind, {}, {}} {}
   };
   std::unique_ptr<Seq> s;
   int m = 0, n = 0;                       // amounts, lanes

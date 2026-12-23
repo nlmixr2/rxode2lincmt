@@ -84,6 +84,9 @@ namespace lck {
     std::vector<Inf> inf;                               // per record: the infusion it started
     int cur = 0;                                        // the running rates
     double clock = 0.0;
+    // relative: the lanes of f(), rate() and dur() are derivatives in the logarithm, each dose with its own value, so a
+    // parameter that changes between the doses by a factor needs no more than its relative derivative
+    const bool relative;
 
     // one more set of rates, the running one plus sign times the infusion
     void addRate(const Inf& f, double sign) {
@@ -126,6 +129,10 @@ namespace lck {
         f.r2[DOSE_F][DOSE_DUR] = f.r2[DOSE_DUR][DOSE_F] = -w / D;
         f.r2[DOSE_DUR][DOSE_DUR] = 2.0 * R / (D * D);
       }
+      if (relative) {                                   // first order only
+        const double by[4] = {F, 1.0, R, D};
+        for (int i = 0; i < 4; ++i) { f.r1[i] *= by[i]; f.t1[i] *= by[i]; }
+      }
       return f;
     }
     void lanes(DoseEv& e, const double *t1, const double (*t2)[4], const double *d1, const double *m1) const {
@@ -142,7 +149,8 @@ namespace lck {
     }
   public:
     // lane, value: the subject's lanes and the values of the dose parameters among them
-    DoseBuild(DoseSeq& s, int oral_, const int *lane, const double *value, int m) : q(s), oral(oral_) {
+    DoseBuild(DoseSeq& s, int oral_, const int *lane, const double *value, int m, bool relative_ = false)
+      : q(s), oral(oral_), relative(relative_) {
       q.m = m; q.mk = 0;
       while (q.mk < m && lane[q.mk] < LANE_DOSE) ++q.mk;
       for (int c = 0; c < 4; ++c) for (int k = 0; k < 4; ++k) { at[c][k] = -1; val[c][k] = k == DOSE_F ? 1.0 : 0.0; }
@@ -175,20 +183,23 @@ namespace lck {
       DoseEv e;
       e.cmt = r.cmt; e.b0 = cur;
       double d1[4] = {0.0, 0.0, 0.0, 0.0}, m1[4] = {0.0, 0.0, 0.0, 0.0};
-      const double F = val[r.cmt][DOSE_F];
+      const double F = val[r.cmt][DOSE_F], one = relative ? F : 1.0;
       Inf f;
       switch (r.type) {
       case DoseRec::REPLACE: e.drop[r.cmt] = 1.0;       // and the amount of a bolus
         // fall through
-      case DoseRec::BOLUS: e.d = F * r.amt; d1[DOSE_F] = r.amt; lanes(e, lag, nullptr, d1, m1); break;
-      case DoseRec::MULT: e.drop[r.cmt] = 1.0 - F * r.amt; m1[DOSE_F] = r.amt; lanes(e, lag, nullptr, d1, m1); break;
+      case DoseRec::BOLUS: e.d = F * r.amt; d1[DOSE_F] = one * r.amt; lanes(e, lag, nullptr, d1, m1); break;
+      case DoseRec::MULT:
+        e.drop[r.cmt] = 1.0 - F * r.amt; m1[DOSE_F] = one * r.amt;
+        lanes(e, lag, nullptr, d1, m1);
+        break;
       case DoseRec::OFF: e.drop[r.cmt] = 1.0; off(r.cmt); lanes(e, lag, nullptr, none, none); break;
       case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); break;
       case DoseRec::STOP:
         if (r.on < 0 || !inf[r.on].on) break;
         f = inf[r.on];
         inf[r.on].on = false;
-        if (fixedRate[r.on]) f.t1[DOSE_F] = (clock - f.t0) / F;
+        if (fixedRate[r.on]) f.t1[DOSE_F] = (clock - f.t0) / (relative ? 1.0 : F);
         addRate(f, -1.0);
         lanes(e, f.t1, f.t2, none, none);
         break;

@@ -11,8 +11,9 @@ character vector of capability names
 }
 \description{
 \itemize{
-\item \code{"doseSens"}: \code{linCmtB(which1 = -16)} gives the sensitivity to every modeled \code{f()}, \code{alag()}, \code{rate()} and \code{dur()}
-of a linear compartment (listed only with an rxode2 that tells the \code{f()} and the interval of a dosing record).
+\item \code{"doseSens"}: \code{linCmtB(which1 = -16)} gives the sensitivity to every modeled \code{alag()} and to the logarithm of
+every modeled \code{f()}, \code{rate()} and \code{dur()} of a linear compartment (listed only with an rxode2 that tells the
+\code{f()} and the interval of a dosing record).
 }
 }
 \examples{

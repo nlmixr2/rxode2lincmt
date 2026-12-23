@@ -16,6 +16,12 @@
   a depot steady-state infusion next to a central rate.  Zero, equal and nearly equal rates (for example
   `q = 0`) are served in double-double arithmetic by the same sweep.
 
+- `linCmtB(which1 = -16)` gives the sensitivity of a `linCmt()` model to every modeled `f()`, `alag()`, `rate()` and
+  `dur()` at every kind of dosing record: bolus, infusions, overlapping infusions, replace, multiply, reset and steady
+  state (`ss = 1`, `2`, `3` and constant infusions).  Those of `rate()` and `dur()` did not exist, and that of `f()` was
+  wrong for infusions given by their rate.  It needs an rxode2 that has `rxode2LinCmtDoseRec()`; see
+  `.linCmtCapabilities()`.
+
 ## Performance
 
 - The second-order (Hessian) and eta-space nested passes build the carried
