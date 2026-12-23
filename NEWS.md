@@ -22,7 +22,8 @@
   longer `NA` for a regimen with a steady-state infusion (`ss = 1` or `2` with
   a rate or duration, or a constant infusion): rxode2 keeps the infusion rate
   in force there, so the reads are exact.  Before, the sensitivity to an
-  estimated lag was `NaN` in such a model.
+  estimated lag was `NaN` in such a model.  With `ss = 2`, `-9` is still `NA`,
+  and so are the others where unlagged doses sit beside the lagged ones.
 
 - One templated modal-form kernel with divided differences now solves every
   `linCmt()` model (1, 2 and 3 compartments, oral and IV, infusions, steady
@@ -116,6 +117,16 @@
   next record's (#58).
 - At the time of a reset (`evid = 3`) the lag reads and the Hessian no longer
   use the doses from before it (#58).
+- After a `linCmt()` parameter changes between records (a time-varying
+  covariate), the first-order lag reads `-3` and `-9` keep the parameters under
+  which each dose was delayed; before, they were wrong by the ratio of the
+  parameters.  `-12`, `-13` and `-14` are `NA` from a change that finds lagged
+  doses in the system (#58).
+- The per-compartment reads and the Hessian at a record tied with a second
+  steady-state dose use that dose's steady state when the first record is a
+  steady-state dose too (#58).
+- At a dose into the central compartment the concentration Hessian (`-21`) is
+  that of the amounts after the dose, as the value is (#58).
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at
