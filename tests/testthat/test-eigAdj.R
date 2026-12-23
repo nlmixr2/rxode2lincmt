@@ -149,3 +149,45 @@ test_that("no exchange with a peripheral compartment gives the model without it"
     expect_equal(o3[[i]], o1[[i]], tolerance = 1e-11)
   }
 })
+
+# At exactly q = 0 (or q2 = 0) a steady-state dose finds the peripheral compartment empty, as the forward solve and the
+# same model written as ODEs do: the derivative in q is that of an empty compartment, not the limit from above.
+test_that("a steady state at q = 0 has the derivatives of an empty peripheral compartment", {
+  .ths <- list(
+    c(2, 20, 0, 40),
+    c(2, 20, 0, 40, 1.5, 70),
+    c(2, 20, 1.5, 70, 0, 40),
+    c(2, 20, 0, 40, 0, 70)
+  )
+  for (.th in .ths) {
+    for (.oral in 0:1) {
+      .t <- c(.th, if (.oral) 1.1)
+      for (.sc in c("ss1", "ss2", "ss3")) {
+        .rec <- .eaRec(.sc, .oral)
+        .n <- nrow(.rec)
+        .lane <- seq_along(.t) - 1L
+        .o <- .lcAdjObs(
+          length(.th) %/% 2L,
+          .oral,
+          1L,
+          .t,
+          .lane,
+          .rec,
+          sin(seq_len(.n)),
+          cos(seq_len(.n * length(.lane)))
+        )
+        .info <- paste(paste(.th, collapse = " "), .oral, .sc)
+        for (.i in 1:3) {
+          expect_true(all(is.finite(.o[[.i]])), info = .info)
+          expect_equal(.o[[.i]], .o[[.i + 3]], tolerance = 1e-9, info = .info)
+        }
+      }
+    }
+  }
+  # a bolus of 100 every 12 h, by hand: A = 100 exp(-k t) / (1 - exp(-12 k)) with k = (cl + q) / v
+  .rec <- cbind(c(1, 5, 5), 0, 0, c(1, 0, 0), 12, 0, c(100, 0, 0), 0)
+  .o <- .lcAdjObs(2L, 0L, 1L, c(2, 20, 0, 40), 0:3, .rec, rep(1, 3), rep(1, 12))
+  .a <- function(k) 100 * exp(-k * c(1, 6, 11)) / (1 - exp(-12 * k))
+  .dk <- .a(0.1) * (-c(1, 6, 11) - 12 * exp(-1.2) / (1 - exp(-1.2)))
+  expect_equal(matrix(.o[[1]], 3)[, 3], .dk / 20, tolerance = 1e-10)
+})
