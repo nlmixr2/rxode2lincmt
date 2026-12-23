@@ -1,0 +1,59 @@
+# The steady states the costate sweep follows besides those of a dose at its record: against central differences of the
+# solved central amounts (helper-adjSweep.R)
+
+test_that("a steady-state infusion into the depot next to a running central infusion", {
+  for (nm in c("P1", "P2", "P3")) {
+    m <- .asTheta[[nm]]
+    # the central infusion starts at 0 and stops at 40, the depot's steady state is at 24
+    ev <- data.frame(
+      time = c(0, 5, 24, 25, 27, 30, 40, 45, 60),
+      cmt = c(1L, -1L, 0L, -1L, 0L, -1L, 1L, -1L, -1L),
+      amt = 0,
+      rate = c(30, 0, 100, 0, -100, 0, -30, 0, 0)
+    )
+    for (type in 1:2) {
+      ss <- .asSs("none", nrow(ev))
+      ss[3, ] <- list(type, 12, 3, 0L)
+      r <- .asFdCheck(m, ev, ss, paste(nm, "ss type", type))
+      # the forward solve's steady state is that of the depot's rate alone
+      expect_identical(unname(r$tape$rows[r$tape$rows[, 5] != 0, 3:4]), c(100, 0))
+    }
+  }
+})
+
+# rxode2's passes for a steady-state bolus whose closed form gives no positive amount (amt <= 0), at record 3 (24 h):
+# the closed form, then n doses, from amounts off by 57
+.asIterated <- function(amt, n) {
+  ev <- data.frame(
+    time = c(0, 5, 24, 25, 30, 36, 40),
+    cmt = c(0L, -1L, 0L, -1L, -1L, 0L, -1L),
+    amt = c(500, 0, amt, 0, 0, 200, 0),
+    rate = 0
+  )
+  ss <- .asSs("none", nrow(ev))
+  ss[3, ] <- list(3L, 12, amt, 0L)
+  cycle <- c(2, 2, 1, 0, 0, 0, 0, 12, 0, 0, amt)
+  closed <- c(2, 2, 1, 3, 12, amt, 0, 12, 0, 0, 57)
+  list(ev = ev, ss = ss, closed = closed, steps = rbind(closed, matrix(cycle, n, 11, byrow = TRUE)))
+}
+
+test_that("a steady state that rxode2 iterates because its dose is zero or negative", {
+  for (nm in c("P1", "P2", "IV2")) {
+    m <- .asTheta[[nm]]
+    for (amt in c(0, -100)) {
+      s <- .asIterated(amt, 80)
+      .asFdCheck(m, s$ev, s$ss, paste(nm, amt), s$steps)
+    }
+  }
+})
+
+test_that("a steady state that is not that of its dose is refused", {
+  m <- .asTheta$P1
+  s <- .asIterated(-100, 2)
+  nO <- sum(s$ev$cmt < 0)
+  .why <- function(steps) .asRun(m, s$ev, s$ss, 0:2, numeric(nO), numeric(3 * nO), steps)$adj$why
+  # out of doses before it converged
+  expect_identical(.why(s$steps), 4L)
+  # iterated without a closed form
+  expect_identical(.why(s$steps[-1, ]), 4L)
+})

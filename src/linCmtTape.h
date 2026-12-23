@@ -21,7 +21,14 @@ namespace lck {
   // A steady-state row that is solved again keeps its latest entry.
   // A steady-state dose solved in closed form: its kind enters the record's zero-length row (dt = 0, after = the
   // steady state), written when the next solve starts from it; trough: the extra advances rxode2 makes after it.
-  struct TapeSs { int on = 0, idx = -1, trough = 0; Rec rec; };
+  // none: a dose or rate of zero or less, for which rxode2 iterates after the closed form, from the amounts from.
+  // trans, th: the parameters of the closed form (theta layout)
+  struct TapeSs {
+    int on = 0, idx = -1, trough = 0, trans = 1;
+    bool none = false;
+    double th[7] = {0, 0, 0, 0, 0, 0, 0}, from[TAPE_N] = {0, 0, 0, 0};
+    Rec rec;
+  };
   struct TapeRow {
     Rec rec;
     int idx;

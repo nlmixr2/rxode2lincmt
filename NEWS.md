@@ -13,13 +13,17 @@
   registered with `R_RegisterCCallable()`; nothing in the forward solve changes.  Reset, replace, multiply and
   compartment-off records, doses into any compartment and several doses on one record are transposed.  A multiply
   record scales by `f()` times its amount, as rxode2 applies it (from rxode2's `rxode2LinCmtDoseRec()`; without it
-  such a subject is refused).  Refused (`why = 4`): a depot steady-state infusion next to a central rate.  Zero,
-  equal and nearly equal rates (for example `q = 0`) are served in double-double arithmetic by the same sweep.
+  such a subject is refused).  Zero, equal and nearly equal rates (for example `q = 0`) are served in double-double
+  arithmetic by the same sweep.
 - `linCmtAdjObs()`, repaired: a fixed modeled `f()` beside dose parameters is the one the solve applied (such
   subjects were refused); the Hessian during a depot infusion with central turned off was wrong; a reset right after
   a steady state.  Refused by name (`why = 4`): a peripheral compartment that is fed and returns nothing (`k21 = 0`
   or `k31 = 0`) at a steady state or with central turned off, a steady state with `tau <= 0`, and close rates with
   `k10 < 0`.  The forward solve with central turned off and `k21 = 0` no longer gives `NaN`.
+
+- `linCmtAdjObs()` serves two more steady states: an infusion into the depot next to a central rate (the steady state
+  of the depot's rate alone, as in the forward solve), and one that rxode2 iterates because the dose is zero or
+  negative.  A steady state whose amounts are not those of its closed form is refused (`why = 4`) (#74).
 
 - `linCmtAdjObs()` takes bioavailability, lag time, rate and duration of a dose as more parameters next to the slots
   (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).

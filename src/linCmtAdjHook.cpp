@@ -105,6 +105,26 @@ extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, i
   }
 }
 
+// Are the amounts behind the steady-state row w those of its kind?  rxode2 iterates where the closed form gives no
+// positive amount: only to its tolerances, and not to the end when it runs out of doses.  The size of what is left is
+// judged by the amounts at hand; where the steady state itself is zero, by those the iteration started from
+extern "C" int linCmtTapeSsOk(const lck::TapeRow *w, const lck::TapeSs *p, int ncmt, int oral) {
+  lck::Disp<double> dp;
+  lck::makeDisp(dp, lck::adjMicroD(ncmt, oral, p->trans, p->th));
+  double y[lck::MS], top = 0.0, off = 0.0;
+  const int m = ncmt + oral;
+  for (int j = 0; j < m; ++j) y[j] = w->rec.carry ? w->before[j] : 0.0;
+  lck::recStart(dp, w->rec, y);
+  for (int j = 0; j < m; ++j) {
+    const double d = std::fabs(y[j] - w->after[j]);
+    if (!std::isfinite(d)) return 0;
+    off = std::max(off, d);
+    top = std::max(top, std::max(std::fabs(y[j]), std::fabs(w->after[j])));
+    if (p->none) top = std::max(top, std::fabs(p->from[j]));
+  }
+  return off <= 1e-6 * top;
+}
+
 namespace {
   // the dose that enters each interval: the amounts on entry minus the amounts the previous row ended with (a row
   // with a steady-state start keeps the dose of its own record); 0 ok, 1 a bad record index, 2 a dose into more
@@ -118,8 +138,6 @@ namespace {
       return false;
     return true;
   }
-  // than one compartment, 4 a row the sweep does not follow: a depot
-  // steady-state infusion next to a central rate (the forward steady state drops the central rate)
   // the dose entering row k into r (amt, cmt); returns the number of compartments it enters
   int rowDose(const lck::TapeRow *tr, int k, int m, lck::Rec& r) {
     if (k > 0 && !lck::hasDrop(r) && std::memcmp(tr[k].before, tr[k - 1].after, sizeof(double) * m) == 0) return 0;
@@ -134,12 +152,10 @@ namespace {
     return nz;
   }
   // several: rows with doses into several compartments are served (the sweep wants no bars of the doses), else 2
-  int tapeRecs(const lck::TapeRow *tr, int nt, int m, int oral, std::vector<lck::Rec>& rec, bool several) {
+  int tapeRecs(const lck::TapeRow *tr, int nt, int m, std::vector<lck::Rec>& rec, bool several) {
     for (int k = 0; k < nt; ++k) {
       if (!tapeRowOrdered(tr, k)) return 1;
       rec[k] = tr[k].rec;
-      const bool ssDepotAndCentral = rec[k].ss >= 2 && oral && rec[k].rd != 0.0 && rec[k].rc != 0.0;
-      if (ssDepotAndCentral) return 4;
       if (rec[k].ss != 0) continue;
       const int nz = rowDose(tr, k, m, rec[k]);
       if (nz > 1 && !several) return 2;
@@ -280,7 +296,7 @@ extern "C" int linCmtAdjObsRows(const void *rows, int nt, const double *keep, li
   std::vector<lck::Rec>& rec = recWork;
   std::vector<int>& row = rowWork;
   rec.resize(nt); row.resize(a->nObs);
-  const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec, true);
+  const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, rec, true);
   if (bad != 0) { a->why = bad; return 0; }
   if (!obsRows(a, tr, nt, row)) return 0;
   static thread_local lck::DoseSeq q;
