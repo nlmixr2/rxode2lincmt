@@ -1,6 +1,6 @@
 #ifndef __LINCMTADJOBS_H__
 #define __LINCMTADJOBS_H__
-// The FOCEi contractions of the central amount A(o) of one subject with fixed doses, in the space of its slots s (the m
+// The FOCEi contractions of the central amount A(o) of one subject, in the space of its slots s (the m
 // ones that carry an eta), from one forward and one backward run over the tape rows:
 //   forward:  g[o][s] = dA(o)/ds,
 //   backward: H[s][r] = sum_o wH[o] d2A(o)/ds dr,   p[r] = sum_o sum_s wA[o][s] d2A(o)/ds dr.
@@ -11,8 +11,11 @@
 // which carries no derivative; the integrals over a row are divided differences of exp, smooth at coinciding rates.
 // The number type Num is double, and double-double for a subject whose rates nearly coincide (linCmtDd.h).
 // The depot is not a mode (ka may meet a rate): it feeds the modes, c = ka L e_central.
+// Estimated f(), alag(), rate() and dur() (linCmtAdjDose.h) are more slots r with K_r = 0: they enter through the rates
+// b_r and through the jump of x and of every T_s at a dosing record (`DoseSeq`, see jump()).
 #include "linCmtAdj.h"
 #include "linCmtAdjApi.h"
+#include "linCmtAdjDose.h"
 #include "linCmtDd.h"
 #include <algorithm>
 
@@ -172,13 +175,13 @@ namespace lck {
   template <int n, class Num = double> struct ObsSweep {                    // n: modes
     using Tab = ObsTab<Num>;
     using Row = ObsRow<Num>;
-    enum { D = Tab::DEP, U = Tab::ONE, M = ADJ_MAXQ };
+    enum { D = Tab::DEP, U = Tab::ONE, M = OBS_MAXQ };
     struct X { Num d, w[3]; };                       // depot and modes of one vector
     struct St { X x, T[M]; };                           // amounts and their slot derivatives
     struct Cs { X h, mu, a[M]; };                       // costates
     const AdjIn& in;
-    const std::vector<Rec>& R;
-    int m, dl = -1;                                     // slots, the ka lane
+    const DoseSeq& q;                                   // the events and the steps between them
+    int mk, m, dl = -1;                                 // slots of the kernel, all lanes, the ka lane
     EigSys<Num> s;
     ObsNodes<Num> nodes;
     Micro<AdjJet2> m2;
@@ -189,13 +192,13 @@ namespace lck {
     // accumulators: h with T_r and with x (first and second order), a_s with x, mu and the sum over s
     Num HT[M][3][3], HTd[M], Hx[3][3], Hz[3][3][3], Hp[3][3], Hk, Ax[M][3][3], P[3][3], Pk;
 
-    ObsSweep(const AdjIn& i, const EigSys<double>& eig, ObsScratch<Num>& w, std::vector<St>& start)
-      : in(i), R(*i.rec), m(i.nLane), m2(slotMicro(i)), tab(w.tab), rows(w.rows), st(start) {
+    ObsSweep(const AdjIn& i, const EigSys<double>& eig, ObsScratch<Num>& w, std::vector<St>& start, const DoseSeq& dose)
+      : in(i), q(dose), mk(i.nLane), m(dose.m), m2(slotMicro(i)), tab(w.tab), rows(w.rows), st(start) {
       tab.used = rows.used = 0;
       sweepEig(eig, s);
       for (int j = 0; j < n; ++j) c[j] = in.oral ? s.ka * s.L[j][0] : 0.0;
       nodes.fill(n, s.mu, in.oral, s.ka);
-      for (int e = 0; e < m; ++e) {
+      for (int e = 0; e < mk; ++e) {
         const int l = in.lane[e];
         if (in.oral && l == 2 * n) dl = e;
         Num K[3][3];
@@ -313,7 +316,7 @@ namespace lck {
         if (e == dl) {
           for (int i = 0; i < n; ++i) T.w[i] += r.Gd[i] * x.d + r.G1[i];
           T.d -= r.t->f2[D][D] * x.d + r.DD1;
-        } else {
+        } else if (e < mk) {
           for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) T.w[i] += B[e][i][j] * F[i][j];
         }
       }
@@ -364,7 +367,7 @@ namespace lck {
         const Num a = u.a[e].w[i];
         aTd[i] += a * y.T[e].d;
         for (int j = 0; j < n; ++j) { Ax[e][i][j] += a * F[i][j]; aT[i][j] += a * y.T[e].w[j]; }
-        if (e == dl) continue;
+        if (e == dl || e >= mk) continue;
         for (int k = 0; k < n; ++k) {
           al[i][k] += a * B[e][i][k];
           for (int j = 0; j < n; ++j) be[i][k][j] += a * B[e][k][j];
@@ -385,7 +388,7 @@ namespace lck {
     // the costates to the row's start (mu takes K_s' a_s on the way)
     void backAll(const Row& r, Cs& u) const {
       X q = X();
-      for (int e = 0; e < m; ++e) {
+      for (int e = 0; e < mk; ++e) {
         const X& a = u.a[e];
         if (e == dl) {
           q.d -= a.d * r.t->f2[D][D];
@@ -411,11 +414,7 @@ namespace lck {
       pTerms(r, y, u, F, Z, PP);
       backAll(r, u);
     }
-    void dose(const Rec& k, X& x) const {
-      add1(k.amt, k.cmt, x);
-      for (int i = 0; i < in.oral + n; ++i) if (k.more[i] != 0.0) add1(k.more[i], i, x);
-    }
-    void add1(double amt, int cmt, X& x) const {
+    void add1(const Num& amt, int cmt, X& x) const {
       if (in.oral && cmt == 0) x.d += amt;
       else for (int j = 0; j < n; ++j) x.w[j] += s.L[j][cmt - in.oral] * amt;
     }
@@ -423,7 +422,7 @@ namespace lck {
     // ---- records that remove a share of an amount (reset, replace, multiply, compartment off) ----------------------
     // x+ = D x- with D = L diag(1 - drop) V in the eigenbasis, which carries no derivative: the same map of every
     // T_s, and its transpose of every costate
-    void drop(const Rec& k, X& x) const {
+    void drop(const DoseEv& k, X& x) const {
       if (in.oral) x.d *= 1.0 - k.drop[0];
       Num y[3];
       for (int c = 0; c < n; ++c) {
@@ -433,7 +432,7 @@ namespace lck {
       }
       for (int j = 0; j < n; ++j) for (int c = 0; c < n; ++c) x.w[j] -= s.L[j][c] * y[c];
     }
-    void dropAdj(const Rec& k, X& u) const {
+    void dropAdj(const DoseEv& k, X& u) const {
       if (in.oral) u.d *= 1.0 - k.drop[0];
       Num g[3];
       for (int c = 0; c < n; ++c) {
@@ -477,7 +476,7 @@ namespace lck {
       y = St();
       for (int pass = 0; pass < 3; ++pass) {  // the amounts, their derivatives, the states on the way
         St z = y;
-        if (k.ss == 1 && pass == 0) dose(k, z.x);
+        if (k.ss == 1 && pass == 0) add1(k.amt, k.cmt, z.x);
         for (int i = 0; i < nr && !(k.ss == 1 && pass == 0); ++i) { at[i] = z; forward(*r[i], z); }
         if (pass == 0) { y.x = z.x; close(k.tau, y.x); }
         if (pass == 1) for (int e = 0; e < m; ++e) { y.T[e] = z.T[e]; close(k.tau, y.T[e]); }
@@ -546,70 +545,246 @@ namespace lck {
       }
     }
 
-    // ---- the two runs ---------------------------------------------------------------------------------------------
-    std::vector<St> ss, cyc;                            // [steady state]: itself, and the starts of its cycle [2]
-    void add(X& a, const X& b) const {
-      a.d += b.d;
-      for (int j = 0; j < n; ++j) a.w[j] += b.w[j];
+    // ---- the dosing events: one jump rule for all of them; lanes e >= mk (dose parameters) have K_e = 0 -------------
+    std::vector<St> at;                                 // before and after every event with lanes
+    std::vector<Num> Hd, pd;                         // what the events and the rates add to H [m][m] and p [m]
+    Num dotX(const X& a, const X& b) const {
+      Num v = a.d * b.d;
+      for (int j = 0; j < n; ++j) v += a.w[j] * b.w[j];
+      return v;
     }
-    void run(const std::vector<int>& at, double *g) {
-      St y = St();
-      size_t o = 0;
-      st.resize(R.size());
-      for (size_t k = 0; k < R.size(); ++k) {
-        if (hasDrop(R[k])) {
-          drop(R[k], y.x);
-          for (int e = 0; e < m; ++e) drop(R[k], y.T[e]);
-        }
-        if (R[k].ss == 0) { if (R[k].amt != 0.0) dose(R[k], y.x); }
-        else {
-          St a[2] = {St(), St()}, z = St();
-          if (R[k].carry) z = y;  // ss = 2: the steady state is added to what the record starts from
-          ssForward(R[k], y, a);
-          ss.push_back(y); cyc.push_back(a[0]); cyc.push_back(a[1]);
-          add(y.x, z.x);
-          for (int e = 0; e < m; ++e) add(y.T[e], z.T[e]);
-        }
-        st[k] = y;
-        forward(row(R[k].dt, R[k].rd, R[k].rc), y);
-        for (; o < at.size() && at[o] <= (int)k; ++o)
-          for (int e = 0; e < m; ++e) {
-            Num v = 0.0;
-            for (int j = 0; j < n; ++j) v += s.V[0][j] * y.T[e].w[j];
-            g[o * m + e] = at[o] < 0 ? 0.0 : val(v);
-          }
+    void axpy(const Num& f, const X& x, X& y) const {
+      y.d += f * x.d;
+      for (int j = 0; j < n; ++j) y.w[j] += f * x.w[j];
+    }
+    // K x + b, and K_s x of slot s
+    X flow(const X& x, const double *b) const {
+      X f;
+      f.d = b[0] - (in.oral ? s.ka * x.d : 0.0);
+      for (int i = 0; i < n; ++i) f.w[i] = s.mu[i] * x.w[i] + c[i] * x.d + s.L[i][0] * b[1];
+      return f;
+    }
+    void addSlot(int e, const X& x, X& f) const {
+      if (e >= mk) return;
+      if (e == dl) f.d -= x.d;
+      for (int i = 0; i < n; ++i) {
+        if (e == dl) f.w[i] += s.L[i][0] * x.d;
+        else for (int j = 0; j < n; ++j) f.w[i] += B[e][i][j] * x.w[j];
       }
     }
-    void sweep(const std::vector<int>& at, const double *wH, const double *wA, double *H, double *p) {
-      Cs u = Cs();
-      size_t o = at.size(), q = cyc.size();
-      zero();
-      for (size_t k = R.size(); k-- > 0;) {
-        for (; o > 0 && at[o - 1] == (int)k; --o)
-          for (int j = 0; j < n; ++j) {
-            u.h.w[j] += s.V[0][j] * wH[o - 1];
-            for (int e = 0; e < m; ++e) u.a[e].w[j] += s.V[0][j] * wA[(o - 1) * m + e];
+    // the time derivative of T_e next to an event
+    X flowT(int e, const St& y, const double *b) const {
+      static const double none[2] = {0.0, 0.0};
+      X f = flow(y.T[e], e < mk ? none : DoseSeq::r1(b, e - mk));
+      addSlot(e, y.x, f);
+      return f;
+    }
+    Num amount(int cmt, const X& x) const {
+      if (in.oral && cmt == 0) return x.d;
+      Num v = 0.0;
+      for (int j = 0; j < n; ++j) v += s.V[cmt - in.oral][j] * x.w[j];
+      return v;
+    }
+    // x+(t) = D x-(t) + d at the time t of the event; at a fixed time next to it, with f the flow on either side,
+    //   T_s+ = D (T_s- + t_s f-) + D_s x- + d_s - t_s f+
+    void jump(const DoseEv& e, St& y) const {
+      if (e.n == 0) {                                   // no estimated parameter moves it: D x + d alone
+        if (e.drops) for (int s1 = 0; s1 < m; ++s1) drop(e, y.T[s1]);
+        if (e.drops) drop(e, y.x);
+        if (e.d != 0.0) add1(e.d, e.cmt, y.x);
+        return;
+      }
+      const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1);
+      const St a = y;
+      const X f0 = flow(a.x, b0);
+      for (int i = 0; i < e.n; ++i) axpy(e.t1[i], f0, y.T[e.lane[i]]);
+      drop(e, y.x);
+      add1(e.d, e.cmt, y.x);
+      const X f1 = flow(y.x, b1);
+      for (int s1 = 0; s1 < m; ++s1) drop(e, y.T[s1]);
+      for (int i = 0; i < e.n; ++i) {
+        X& T = y.T[e.lane[i]];
+        add1(e.d1[i] + e.m1[i] * amount(e.cmt, a.x), e.cmt, T);
+        axpy(-e.t1[i], f1, T);
+      }
+    }
+    // the event's part of H and p, W = x+_sr - D x-_sr for the pairs with a lane s of it, then the costates before it:
+    //   W = D_r (T_s- + t_s f-) + D_s (T_r- + t_r f-) + t_r (D T_s'- - T_s'+) + t_s (D T_r'- - T_r'+)
+    //       + t_s t_r K (D-part of f- minus f+) + t_sr (D f- - f+)
+    void jumpAdj(const DoseEv& e, const St& y0, const St& y1, Cs& u) {  // e.n > 0
+      const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1), none[2] = {0.0, 0.0};
+      const X f0 = flow(y0.x, b0), f1 = flow(y1.x, b1);
+      X df = f0, ddf = flow(f0, none);                  // D f- - f+ and D K f- - K f+
+      drop(e, df); axpy(-1.0, f1, df);
+      drop(e, ddf); axpy(-1.0, flow(f1, none), ddf);
+      int loc[M];
+      std::fill(loc, loc + m, -1);
+      for (int i = 0; i < e.n; ++i) loc[e.lane[i]] = i;
+      for (int r = 0; r < m; ++r) {
+        const int k = loc[r];
+        X dr = flowT(r, y0, b0);
+        drop(e, dr); axpy(-1.0, flowT(r, y1, b1), dr);
+        X before = y0.T[r];                             // T_r- + t_r f-
+        if (k >= 0) axpy(e.t1[k], f0, before);
+        const Num yr = amount(e.cmt, before);
+        for (int i = 0; i < e.n; ++i) {
+          const int z = e.lane[i];
+          X W = X();
+          axpy(e.t1[i], dr, W);
+          Num m2nd = e.m1[i] * yr;
+          if (k >= 0) {
+            X dz = flowT(z, y0, b0), bz = y0.T[z];
+            drop(e, dz); axpy(-1.0, flowT(z, y1, b1), dz);
+            axpy(e.t1[i], f0, bz);
+            axpy(e.t1[k], dz, W);
+            axpy(e.t1[i] * e.t1[k], ddf, W);
+            axpy(e.t2[i][k], df, W);
+            m2nd += e.m1[k] * amount(e.cmt, bz);
           }
-        reverse(row(R[k].dt, R[k].rd, R[k].rc), st[k], u);
-        if (R[k].ss != 0) {
-          const Cs before = R[k].carry ? u : Cs();
-          q -= 2;
-          ssReverse(R[k], &cyc[q], ss[q / 2], u);
-          u = before;
+          add1(m2nd, e.cmt, W);
+          pair(z, r, W, u, k < 0);
         }
-        if (hasDrop(R[k])) {
-          dropAdj(R[k], u.h); dropAdj(R[k], u.mu);
-          for (int e = 0; e < m; ++e) dropAdj(R[k], u.a[e]);
+      }
+      for (int i = 0; i < e.n; ++i) {
+        X J = y1.T[e.lane[i]], T = y0.T[e.lane[i]];
+        drop(e, T); axpy(-1.0, T, J);
+        pd[e.lane[i]] += dotX(u.mu, J);
+      }
+      dropAll(e, u);
+    }
+    // W enters x_zr (and x_rz, a pair visited once: both)
+    void pair(int z, int r, const X& W, const Cs& u, bool both) {
+      const Num h = dotX(u.h, W);
+      Hd[z * m + r] += h;
+      pd[r] += dotX(u.a[z], W);
+      if (!both) return;
+      Hd[r * m + z] += h;
+      pd[z] += dotX(u.a[r], W);
+    }
+    void dropAll(const DoseEv& k, Cs& u) const {
+      dropAdj(k, u.h); dropAdj(k, u.mu);
+      for (int e = 0; e < m; ++e) dropAdj(k, u.a[e]);
+    }
+    // the response over a row to the rates b (depot, central) alone; r: a row of the same step with rates
+    X forced(const Row& r, const double *b) const {
+      const Tab& t = *r.t;
+      X x = X();
+      if (b[0] != 0.0) x.d = b[0] * t.f2[D][U];
+      for (int i = 0; i < n; ++i)
+        x.w[i] = s.L[i][0] * b[1] * t.f2[i][U] + (b[0] != 0.0 ? c[i] * b[0] * t.f3(i, D, U) : 0.0);
+      return x;
+    }
+    Num kaRate(const Row& r, const X& u) const {
+      Num v = -u.d * r.DD1;
+      for (int i = 0; i < n; ++i) v += u.w[i] * r.G1[i];
+      return v;
+    }
+    void rateForward(double dt, const double *b, St& y) {
+      for (int z = 0; z < m - mk; ++z) {
+        const double *bz = DoseSeq::r1(b, z);
+        if (DoseSeq::any(bz)) axpy(1.0, forced(row(dt, bz[0], bz[1]), bz), y.T[mk + z]);
+      }
+    }
+    // the rates' lanes over a row, from the costates at its end: b_z in T_z, b_z alone and b_zy
+    void rateReverse(double dt, const double *b, const Cs& u) {
+      Num al[3][3];
+      bool have = false;
+      for (int z = 0; z < m - mk; ++z) {
+        const double *bz = DoseSeq::r1(b, z);
+        if (!DoseSeq::any(bz)) continue;
+        const int e = mk + z;
+        const Row& r = row(dt, bz[0], bz[1]);
+        if (!have) slotSum(u, al);
+        have = true;
+        Num v = dotX(u.mu, forced(r, bz));
+        for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
+          HT[e][i][j] += u.h.w[i] * r.F1[i][j];
+          P[i][j] += u.a[e].w[i] * r.F1[i][j];
+          v += al[i][j] * r.F1[i][j];
+        }
+        if (dl >= 0) { HTd[e] += kaRate(r, u.h); Pk += kaRate(r, u.a[e]); v += kaRate(r, u.a[dl]); }
+        pd[e] += v;
+        for (int y = 0; y < m - mk; ++y)
+          if (DoseSeq::any(q.r2(b, z, y))) pair(e, mk + y, forced(r, q.r2(b, z, y)), u, false);
+      }
+    }
+    void slotSum(const Cs& u, Num (*al)[3]) const {
+      for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
+        al[i][j] = 0.0;
+        for (int e = 0; e < mk; ++e) if (e != dl) al[i][j] += u.a[e].w[i] * B[e][i][j];
+      }
+    }
+    Num central(const X& x) const { return amount(in.oral, x); }
+    // the steady state of record k; one that is added (ss = 2, carry) keeps what the record starts from
+    std::vector<St> ss, cyc;                            // [steady state]: itself, and the starts of its cycle [2]
+    void steady(const Rec& k, St& y) {
+      const St z = k.carry ? y : St();
+      St a[2] = {St(), St()};
+      ssForward(k, y, a);
+      ss.push_back(y); cyc.push_back(a[0]); cyc.push_back(a[1]);
+      axpy(1.0, z.x, y.x);
+      for (int e = 0; e < m; ++e) axpy(1.0, z.T[e], y.T[e]);
+    }
+    void steadyAdj(const Rec& k, size_t i, Cs& u) {
+      const Cs before = k.carry ? u : Cs();
+      ssReverse(k, &cyc[2 * i], ss[i], u);
+      u = before;
+    }
+    // the two runs over the events and steps of q; end (NULL: not wanted): the central amount after every step
+    void run(const std::vector<int>& obs, double *g, double *end) {
+      St y = St();
+      size_t o = 0;
+      st.resize(q.seg.size());
+      for (; o < obs.size() && obs[o] < 0; ++o) std::fill(g + o * m, g + (o + 1) * m, 0.0);
+      for (size_t k = 0; k < q.seg.size(); ++k) {
+        const DoseSeg& a = q.seg[k];
+        for (int e = a.e0; e < a.e1; ++e) {
+          if (q.ev[e].n > 0) at.push_back(y);
+          jump(q.ev[e], y);
+          if (q.ev[e].n > 0) at.push_back(y);
+        }
+        if (a.ss >= 0) steady((*in.rec)[a.ss], y);
+        st[k] = y;
+        const double *b = q.rate(a.b);
+        forward(row(a.dt, b[0], b[1]), y);
+        rateForward(a.dt, b, y);
+        if (end) end[k] = val(central(y.x));
+        for (; o < obs.size() && obs[o] <= (int)k; ++o)
+          for (int e = 0; e < m; ++e) g[o * m + e] = val(central(y.T[e]));
+      }
+    }
+    void sweep(const std::vector<int>& obs, const double *wH, const double *wA, double *H, double *p) {
+      Cs u = Cs();
+      zero();
+      size_t o = obs.size(), i = at.size(), is = ss.size();
+      for (size_t k = q.seg.size(); k-- > 0;) {
+        const DoseSeg& a = q.seg[k];
+        for (; o > 0 && obs[o - 1] == (int)k; --o) seedObs(o - 1, wH, wA, u);
+        const double *b = q.rate(a.b);
+        rateReverse(a.dt, b, u);
+        reverse(row(a.dt, b[0], b[1]), st[k], u);
+        if (a.ss >= 0) steadyAdj((*in.rec)[a.ss], --is, u);
+        for (int e = a.e1; e-- > a.e0;) {
+          if (q.ev[e].n > 0) { i -= 2; jumpAdj(q.ev[e], at[i], at[i + 1], u); }
+          else if (q.ev[e].drops) dropAll(q.ev[e], u);
         }
       }
       collect(H, p);
     }
+    void seedObs(size_t o, const double *wH, const double *wA, Cs& u) const {
+      for (int j = 0; j < n; ++j) {
+        u.h.w[j] += s.V[0][j] * wH[o];
+        for (int e = 0; e < m; ++e) u.a[e].w[j] += s.V[0][j] * wA[o * m + e];
+      }
+    }
+
     void zero() {
-      std::fill(&HT[0][0][0], &HT[0][0][0] + M * 9, 0.0); std::fill(HTd, HTd + M, 0.0);
+      std::fill(&HT[0][0][0], &HT[0][0][0] + m * 9, 0.0); std::fill(HTd, HTd + m, 0.0);
       std::fill(&Hx[0][0], &Hx[0][0] + 9, 0.0); std::fill(&Hz[0][0][0], &Hz[0][0][0] + 27, 0.0);
-      std::fill(&Hp[0][0], &Hp[0][0] + 9, 0.0); std::fill(&Ax[0][0][0], &Ax[0][0][0] + M * 9, 0.0);
+      std::fill(&Hp[0][0], &Hp[0][0] + 9, 0.0); std::fill(&Ax[0][0][0], &Ax[0][0][0] + m * 9, 0.0);
       std::fill(&P[0][0], &P[0][0] + 9, 0.0);
       Hk = Pk = 0.0;
+      if (m > mk) { Hd.assign((size_t)m * m, 0.0); pd.assign(m, 0.0); }
     }
     // sum_ij (L K_sr V)_ij Y_ij for all slots r: Y onto the micro constants, then their second derivatives
     void second(const Num (*Y)[3], int e, double *out) const {
@@ -618,7 +793,7 @@ namespace lck {
         for (int j = 0; j < n; ++j) T[i][b] += Y[i][j] * s.V[b][j];
       for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b)
         for (int i = 0; i < n; ++i) A[a][b] += s.L[i][a] * T[i][b];
-      for (int r = 0; r < m; ++r) {
+      for (int r = 0; r < mk; ++r) {
         const int q = AdjJet2::at(in.lane[e], in.lane[r]);
         Num v = -A[0][0] * m2.k10.h_[q];
         if (n > 1) v += (A[1][0] - A[0][0]) * m2.k12.h_[q] + (A[0][1] - A[1][1]) * m2.k21.h_[q];
@@ -642,15 +817,18 @@ namespace lck {
     }
     void collect(double *H, double *p) const {
       std::fill(H, H + m * m, 0.0); std::fill(p, p + m, 0.0);
-      for (int e = 0; e < m; ++e) {
+      for (int e = 0; e < mk; ++e) {
         second(Hx, e, H + e * m);
         second(Ax[e], e, p);
         for (int r = 0; r < m; ++r) {
-          const double v = val((e == dl ? HTd[r] : dot(B[e], HT[r])) + inRow(e, r));
+          const double v = val((e == dl ? HTd[r] : dot(B[e], HT[r])) + (r < mk ? inRow(e, r) : Num(0.0)));
           H[e * m + r] += v; H[r * m + e] += v;
         }
         p[e] += val(e == dl ? Pk : dot(B[e], P));
       }
+      if (m == mk) return;
+      for (int i = 0; i < m * m; ++i) H[i] += val(Hd[i]);
+      for (int e = 0; e < m; ++e) p[e] += val(pd[e]);
     }
   };
 }  // namespace lck
