@@ -56,4 +56,40 @@ test_that("a steady state that is not that of its dose is refused", {
   expect_identical(.why(s$steps), 4L)
   # iterated without a closed form
   expect_identical(.why(s$steps[-1, ]), 4L)
+  # what is left is small next to the amounts before the dose, not next to the steady state
+  for (amt in c(-1, 0)) {
+    s <- .asIterated(amt, 11)
+    s$steps[1, 11] <- 1e6
+    r <- .asRun(m, s$ev, s$ss, 0:2, numeric(nO), numeric(3 * nO), s$steps)
+    expect_lt(max(abs(r$state[3, ])), 100)
+    expect_gt(max(abs(r$state[3, ])), 1e-3)
+    expect_identical(r$adj$why, 4L)
+  }
+})
+
+test_that("a steady-state infusion with a rate of zero", {
+  for (nm in c("P1", "IV2")) {
+    m <- .asTheta[[nm]]
+    s <- .asIterated(0, 80)
+    s$ss[3, ] <- list(2L, 12, 3, 0L)
+    # rxode2's passes run at the infusion's stop record, not at the dose's
+    s$steps[, 2] <- 5
+    s$steps[1, 4:6] <- c(2, 12, 3)
+    r <- .asFdCheck(m, s$ev, s$ss, nm, s$steps)
+    expect_identical(unname(r$tape$rows[r$tape$rows[, 5] == 2, 1]), 2)
+  }
+})
+
+test_that("steady states at the first two records", {
+  m <- .asTheta$P1
+  ev <- data.frame(time = c(0, 0, 3, 30, 50), cmt = c(0L, 0L, -1L, -1L, -1L), amt = c(-100, 0, 0, 0, 0), rate = 0)
+  ss <- .asSs("none", nrow(ev))
+  ss[1, ] <- list(3L, 12, -100, 0L)
+  ss[2, ] <- list(2L, 12, 3, 0L)
+  first <- rbind(c(0, 0, 1, 3, 12, -100, 0, 12, 0, 0, 57), matrix(c(0, 0, 1, 0, 0, 0, 0, 12, 0, 0, -100), 80, 11, TRUE))
+  # passes of the second one at its stop record, iterated only: they could be of the first one
+  cycle <- rbind(c(1, 3, 1, 0, 0, 0, 0, 3, -100, 0, 0), c(1, 3, 1, 0, 0, 0, 3, 12, 100, 0, 0))
+  second <- rbind(c(1, 3, 1, 0, 0, 0, 0, 0, 100, 0, 0), cycle[rep(1:2, 40), ])
+  r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(first, second))
+  expect_identical(r$adj$why, 4L)
 })

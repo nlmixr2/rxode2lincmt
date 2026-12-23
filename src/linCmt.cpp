@@ -3912,12 +3912,18 @@ static inline lck::Rec linCmtTapeSsKind(rx_solving_options_ind *ind, int idx, bo
 struct LinCmtTapeModel { int ncmt, oral0, trans; const double *th, *a; };
 
 // The record of a solve inside a steady-state dose: an infusion's passes run with ind->idx at its stop record
-static inline int linCmtTapeRecord(const linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
+static inline int linCmtTapeRecord(linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
   if (!IND(ind, doSS) || linCmtSsAt(ind, idx)) return idx;
   const int solved = IND(ind, solvedIdx);
   if (solved > 0) return solved + 1;
-  if (wsp.tapeSs.on && wsp.tapeSs.idx <= 1 && IND(ind, linSS) == 0) return wsp.tapeSs.idx;
-  return linCmtSsAt(ind, 0) ? 0 : 1;  // ind->solvedIdx is 0 for the first two records
+  // ind->solvedIdx is 0 for the first two records.  With a steady state at both, a closed form starts the second one,
+  // and iterations behind one that rxode2 iterates may be of either (refused)
+  const lck::TapeSs &p = wsp.tapeSs;
+  if (!p.on || p.idx > 1) return linCmtSsAt(ind, 0) ? 0 : 1;
+  const bool second = p.idx == 0 && linCmtSsAt(ind, 1);
+  if (second && IND(ind, linSS) != 0) return 1;
+  if (second && p.none) wsp.tapeBad = 1;
+  return p.idx;
 }
 
 // A solve inside a steady-state dose (doSS) has no row of its own.  The closed-form solve (the kind) is kept for the
@@ -3931,6 +3937,7 @@ static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *in
   const lck::Rec k = linCmtTapeSsKind(ind, idx, &lagged);
   lck::TapeSs &p = wsp.tapeSs;
   if (k.ss != 0) {
+    if (wsp.tapeIter && k.carry) wsp.tapeBad = 1;  // added to an iterated steady state that has no row
     p = lck::TapeSs();
     p.on = 1; p.idx = idx; p.trans = m.trans; p.rec = k;
     std::copy(m.th, m.th + 2*m.ncmt + m.oral0, p.th);

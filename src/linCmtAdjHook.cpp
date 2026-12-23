@@ -106,23 +106,27 @@ extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, i
 }
 
 // Are the amounts behind the steady-state row w those of its kind?  rxode2 iterates where the closed form gives no
-// positive amount: only to its tolerances, and not to the end when it runs out of doses.  The size of what is left is
-// judged by the amounts at hand; where the steady state itself is zero, by those the iteration started from
+// positive amount: only to its tolerances, and not to the end when it runs out of doses.  What is left is judged by the
+// steady state without the amounts it is added to (ss = 2); where it is zero by those the iteration started from, and
+// to 1e-6 at most (rxode2's ssAtol is absolute)
 extern "C" int linCmtTapeSsOk(const lck::TapeRow *w, const lck::TapeSs *p, int ncmt, int oral) {
   lck::Disp<double> dp;
   lck::makeDisp(dp, lck::adjMicroD(ncmt, oral, p->trans, p->th));
-  double y[lck::MS], top = 0.0, off = 0.0;
+  double y[lck::MS] = {0.0}, size = 0.0, off = 0.0, from = 0.0, add = 0.0;
   const int m = ncmt + oral;
-  for (int j = 0; j < m; ++j) y[j] = w->rec.carry ? w->before[j] : 0.0;
-  lck::recStart(dp, w->rec, y);
+  lck::Rec own = w->rec;
+  own.carry = 0;
+  lck::recStart(dp, own, y);
   for (int j = 0; j < m; ++j) {
-    const double d = std::fabs(y[j] - w->after[j]);
+    const double c = w->rec.carry ? w->before[j] : 0.0, d = std::fabs(y[j] + c - w->after[j]);
     if (!std::isfinite(d)) return 0;
     off = std::max(off, d);
-    top = std::max(top, std::max(std::fabs(y[j]), std::fabs(w->after[j])));
-    if (p->none) top = std::max(top, std::fabs(p->from[j]));
+    size = std::max(size, std::fabs(y[j]));
+    from = std::max(from, std::fabs(p->from[j]));
+    add = std::max(add, std::fabs(c));
   }
-  return off <= 1e-6 * top;
+  const double scale = p->none && size == 0.0 ? std::min(from, 1.0) : size;
+  return off <= 1e-6 * scale + 1e-13 * add;  // and the rounding of the sum
 }
 
 namespace {
