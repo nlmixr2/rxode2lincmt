@@ -57,6 +57,14 @@ static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lc
   return true;
 }
 
+// does sorted record j re-read a running infusion's rate() or dur() with other derivatives (DoseBuild::rereads())?
+static bool linCmtFwdRereads(const LinCmtDoseFwd &d, int j) {
+  if (d.dirs == 0 || j < 0) return false;
+  const int raw = IND(d.ind, ix)[j];
+  if (raw < 0 || raw >= (int)d.wHave.size() || !d.wHave[raw]) return false;
+  return d.s->b.rereads(&d.w[(size_t)raw * 16 * lck::DOSE_DIRS]);
+}
+
 // Lanes or directions, settled at the first dosing record that acts: by then the model has run on it
 static void linCmtFwdMode(LinCmtDoseFwd &d) {
   if (d.moded) return;
@@ -468,6 +476,8 @@ static bool linCmtFwdBegin(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   if (v.idx == d.at) linCmtFwdDue(d, o);
   linCmtFwdTo(d, ind, op, v.idx, o);
   if (d.bad || !linCmtFwdSame(d.x, v.a)) return false;
+  // the interval's rates are those of the record before it (LOCF) or of the one that ends it
+  if (linCmtFwdRereads(d, v.idx - 1) || linCmtFwdRereads(d, v.idx)) return false;
   d.solved = v.idx;
   d.from = v.from;
   d.s->b.step(v.dt);
