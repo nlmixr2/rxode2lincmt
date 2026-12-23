@@ -123,6 +123,8 @@
     names(.d) <- paste0("depot ", names(.d))
     .r <- c(.r, .d)
     .r$both <- c(.d[["depot modelDur"]], .d[["depot bolus"]], one$modelRate, one$fixedRate)
+    # the depot and the peripherals go on while central is turned off
+    .r$offFeed <- list(.d[["depot bolus"]][[1]], .drec(2.2, "off", 1, 0), .drec(5, "bolus", 1, 60))
   }
   .r
 }
@@ -133,7 +135,7 @@ test_that("estimated f(), alag(), rate() and dur(): derivatives equal central di
     for (.ncmt in 1:3) {
       .s <- .dscen(.oral)
       for (.n in names(.s)) {
-        .k <- if (.n == "both") {
+        .k <- if (.n %in% c("both", "offFeed")) {
           0:7
         } else if (startsWith(.n, "depot")) {
           0:3
