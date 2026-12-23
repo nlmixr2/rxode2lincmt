@@ -171,8 +171,12 @@ test_that("an observation or a bolus at a steady-state dose's time (central diff
 test_that("a carried steady state (rxode2 ss = 2), at the first record and later (central differences)", {
   for (nm in c("P1", "P2", "IV2")) {
     m <- .asTheta[[nm]]
-    ev <- data.frame(time = c(0, 1, 6, 24, 25, 30), cmt = c(0L, -1L, -1L, 0L, -1L, -1L),
-                     amt = c(500, 0, 0, 300, 0, 0), rate = 0)
+    ev <- data.frame(
+      time = c(0, 1, 6, 24, 25, 30),
+      cmt = c(0L, -1L, -1L, 0L, -1L, -1L),
+      amt = c(500, 0, 0, 300, 0, 0),
+      rate = 0
+    )
     ini <- c(if (m$oral) 40, 25, numeric(m$ncmt - 1L))
     for (at in c(1L, 4L)) {
       ss <- .asSs("none", nrow(ev))
