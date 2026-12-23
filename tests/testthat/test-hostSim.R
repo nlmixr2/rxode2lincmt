@@ -141,7 +141,7 @@ test_that("theta changing between records refills the window", {
   }
 })
 
-test_that("a long regular grid reuses the delta memo and transition matrix", {
+test_that("a long regular grid: every row is solved and its gradient matches differences", {
   skip_on_cran()
   .ev <- .hsEv(1L, times = seq(0.25, 48, by = 0.25))
   .ev2 <- .hsEv(0L, infusion = TRUE, times = seq(0.25, 48, by = 0.25))
@@ -166,7 +166,8 @@ test_that("a long regular grid reuses the delta memo and transition matrix", {
         }
       }
       .s <- .linCmtSeqStats(TRUE)
-      expect_gt(.s[["seqFullRows"]] + .s[["dualRows"]], 0)
+      # two phi settings times two sensTypes, each solving every new time
+      expect_gte(.s[["seqFullRows"]] + .s[["dualRows"]], 4 * (length(unique(.e[[1]]$time)) - 1))
     }
   }
 })

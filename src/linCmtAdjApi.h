@@ -21,6 +21,8 @@ typedef struct {
   void *ctx;
   double *H;               /* out, nLane * nLane */
   double *p;               /* out, nLane */
+  /* The initial amounts (cmt(0), also after a reset) are constants here: a caller whose cmt(0) depends on an
+   * estimated parameter does not get that part of the derivative and must not use this entry (nlmixr2est does not). */
   int why;                 /* 0 ok; 1 bad arguments; 2 a dose in more than one compartment; 3 no tape; 4 an event or
                               dose the sweep does not follow (a depot steady-state infusion next to a central rate);
                               5 seed(); 6 the dosing records do not give the amounts of the solve.

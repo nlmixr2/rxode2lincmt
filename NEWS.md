@@ -1,19 +1,5 @@
 # rxode2lincmt (development version)
 
-## New features
-
-- The depot and central compartments of a `linCmt()` model can be turned off (`EVID = 2`, negative `cmt`).  While one is
-  off its amount is held and nothing flows out of or into it, as in the same model written as ODEs; values and
-  sensitivities are exact.  It needs an rxode2 that gives `ind->on` to rxode2lincmt.
-  `linCmtAdjObs()` and `linCmtThird()` serve them too.  `linCmtAdjObs()` also serves a reset in a model with `cmt(0)`
-  (its derivatives were silently wrong) and initial amounts beside dose parameters (were refused).
-
-- `linCmtB(which1 = -16)` gives the sensitivity of a `linCmt()` model to every modeled `f()`, `alag()`, `rate()` and
-  `dur()` at every kind of dosing record: bolus, infusions, overlapping infusions, replace, multiply, reset and steady
-  state (`ss = 1`, `2`, `3` and constant infusions).  Those of `rate()` and `dur()` did not exist, and that of `f()` was
-  wrong for infusions given by their rate.  It needs an rxode2 that has `rxode2LinCmtDoseRec()`; see
-  `.linCmtCapabilities()`.
-
 ## Performance
 
 - Solves of `linCmt()` without sensitivities keep the model's rates and
