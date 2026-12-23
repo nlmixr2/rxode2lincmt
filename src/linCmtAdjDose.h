@@ -1,6 +1,7 @@
 #ifndef __LINCMTADJDOSE_H__
 #define __LINCMTADJDOSE_H__
-// The dosing records of one subject as a list of events and steps, and the one jump rule for all of them (doseJump()).  An estimated f(), alag(), rate() or dur() is a lane next to the slots of the kernel
+// The dosing records of one subject as a list of events and steps, and the one jump rule for all of them (doseJump()).
+// An estimated f(), alag(), rate() or dur() is a lane next to the slots of the kernel
 // (its kind and compartment, laneDose()).
 // One event moves the amounts and the infusion rates b at the time t:
 //   x+ = (1 - drop) x- + d e_cmt,   b+ = b- + r,   with d, drop, r and t functions of the lanes of its compartment;
@@ -50,15 +51,18 @@ namespace lck {
   // x+(t) = D x-(t) + d at the time t of the event; at a fixed time next to it, with f the flow on either side,
   //   T_s+ = D (T_s- + t_s f-) + D_s x- + d_s - t_s f+
   // o: the coordinates of an amount vector X (flow, drop, add1, amount, axpy); T: its derivatives in the m lanes
+  // before: those with the parameters up to the event: where a covariate changes them at the record, the change moves
+  // with the event, t_s (f(x-, before) - f(x-, after)) of the sum above
   template <class X, class Ops>
-  void doseJump(const DoseEv& e, const double *b0, const double *b1, int m, X& x, X *T, const Ops& o) {
+  void doseJump(const DoseEv& e, const double *b0, const double *b1, int m, X& x, X *T, const Ops& before,
+                const Ops& o) {
     if (e.n == 0) {                                     // no estimated parameter moves it: D x + d alone
       if (e.drops) for (int s = 0; s < m; ++s) o.drop(e, T[s]);
       if (e.drops) o.drop(e, x);
       if (e.d != 0.0) o.add1(e.d, e.cmt, x);
       return;
     }
-    const X x0 = x, f0 = o.flow(x, b0);
+    const X x0 = x, f0 = before.flow(x, b0);
     for (int i = 0; i < e.n; ++i) o.axpy(e.t1[i], f0, T[e.lane[i]]);
     o.drop(e, x);
     o.add1(e.d, e.cmt, x);

@@ -375,6 +375,9 @@ struct LinCmtDoseFwd {
   int search = -1;                        // the record of the last steady-state search
   double from = NAN, time = 0.0;          // the start of the last solved interval; the time of the state
   bool ss = false;                        // a steady state was seen: the records rxode2 pushed are its own
+  Eigen::Matrix<double, Eigen::Dynamic, 2> g;  // the micro constants of the last solved interval, and ka
+  double ka = 0.0;
+  bool turn = false;                      // at the record that interval ended with
   Vec x, xEnd;                            // the amounts before and after the interval of record `solved`
   std::vector<Vec> T, tEnd;
   std::vector<double> hist;               // [record][lane][amount]

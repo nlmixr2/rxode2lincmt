@@ -32,7 +32,7 @@ static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   }
   d.s.reset(new LinCmtDoseFwd::Seq(ind, oral, d.lane, val, d.n));
   d.at = d.solved = -1;
-  d.bad = d.ss = false;
+  d.bad = d.ss = d.turn = false;
   d.search = -1;
   d.from = NAN;
   d.time = getTime(IND(ind, ix)[0], ind);
@@ -57,7 +57,10 @@ static inline void linCmtFwdJump(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const 
                                  std::vector<LinCmtDoseFwd::Vec> &T, const LinCmtAmtOps &o) {
   s.b.event(r);
   const lck::DoseEv &e = s.q.ev.back();
-  lck::doseJump(e, s.q.rate(e.b0), s.q.rate(e.b1), d.n, x, T.data(), o);
+  // the parameters change at the record the last interval ended with (a steady state's own list has one set)
+  const bool turn = d.turn && &s == d.s.get();
+  const LinCmtAmtOps before{o.lc, turn ? d.g : o.g, turn ? d.ka : o.ka, o.oral};
+  lck::doseJump(e, s.q.rate(e.b0), s.q.rate(e.b1), d.n, x, T.data(), before, o);
 }
 
 // (x, T) over dt at the running rates
@@ -360,8 +363,10 @@ static void linCmtFwdEvents(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_so
 static inline void linCmtFwdTo(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
                                const LinCmtAmtOps &o) {
   while (d.at < idx) {
+    d.turn = d.at >= 0 && d.at == d.solved;
     linCmtFwdEvents(d, ind, op, d.at, false, o);
     linCmtFwdDue(d, o);
+    d.turn = false;
     ++d.at;
     // a record the solve reached in its search for a steady state: its interval was not handed over
     if (d.at < idx) linCmtFwdGap(d, getTime(IND(ind, ix)[d.at], ind), o);
@@ -444,6 +449,8 @@ static void linCmtFwdRow(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solvin
     else d.tEnd[l].setZero(d.m);
   }
   d.xEnd = v.fx;
+  d.g = g;
+  d.ka = o.ka;
   linCmtFwdStore(d, v.idx, d.tEnd);
 }
 
