@@ -146,6 +146,16 @@ namespace lck {
     void off(int cmt) {                                 // the infusions into cmt (-1: all) end without a stop
       for (Inf& f : inf) if (f.on && (cmt < 0 || f.cmt == cmt)) { addRate(f, -1.0); f.on = false; }
     }
+    // the end of the infusion r.on started
+    void stopOf(const DoseRec& r, DoseEv& e) {
+      static const double none[4] = {0.0, 0.0, 0.0, 0.0};
+      if (r.on < 0 || !inf[r.on].on) return;
+      Inf f = inf[r.on];
+      inf[r.on].on = false;
+      if (fixedRate[r.on]) f.t1[DOSE_F] = (clock - f.t0) / (relative ? 1.0 : val[r.cmt][DOSE_F]);
+      addRate(f, -1.0);
+      lanes(e, f.t1, f.t2, none, none);
+    }
   public:
     // lane, value: the subject's lanes and the values of the dose parameters among them
     DoseBuild(DoseSeq& s, int oral_, const int *lane, const double *value, int m, bool relative_ = false)
@@ -194,14 +204,7 @@ namespace lck {
         break;
       case DoseRec::OFF: e.drop[r.cmt] = 1.0; off(r.cmt); lanes(e, lag, nullptr, none, none); break;
       case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); break;
-      case DoseRec::STOP:
-        if (r.on < 0 || !inf[r.on].on) break;
-        f = inf[r.on];
-        inf[r.on].on = false;
-        if (fixedRate[r.on]) f.t1[DOSE_F] = (clock - f.t0) / (relative ? 1.0 : F);
-        addRate(f, -1.0);
-        lanes(e, f.t1, f.t2, none, none);
-        break;
+      case DoseRec::STOP: stopOf(r, e); break;
       default:
         f = start(r);
         addRate(f, 1.0);
