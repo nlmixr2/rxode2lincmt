@@ -19,7 +19,7 @@
 # rxode2's script for an ss infusion (30 at rate 20, ii 6) with lag L at record
 # 0: the closed form, the lag tail on the cycle clock with ind->idx at the stop
 # record, then the pushed start and stop
-.leSsInf <- function(L, cmt, times) {
+.leSsInf <- function(lag, cmt, times) {
   .ev <- .leEv(c(0, times), c(cmt, rep(-1L, length(times))), 0, c(20, rep(0, length(times))))
   .ss <- data.frame(type = c(2L, rep(0L, length(times))), tau = 6, var = 1.5, cmt = 0L)
   .at <- function(x) which(.ev$time > x)[1] - 1
@@ -28,9 +28,9 @@
     .leStep(0, 0, 0, 20, cmt, doSS = 1),
     .leStep(0, 0, 1.5, 0, doSS = 1, linSS = 2, tau = 6, var = 1.5, idx = .e),
     .leStep(0, 0, 1.5, -20, cmt, doSS = 1, idx = .e),
-    .leStep(0, 1.5, 6 - L, 0, doSS = 1, idx = .e)
+    .leStep(0, 1.5, 6 - lag, 0, doSS = 1, idx = .e)
   )
-  .from <- c(L, L + 1.5)
+  .from <- c(lag, lag + 1.5)
   .rec <- vapply(.from, .at, 0)
   .prev <- .ev$time[.rec]
   if (.rec[1] == .rec[2]) {
@@ -108,12 +108,12 @@ test_that("a lagged steady-state infusion: second-order and lag reads", {
 test_that("records at one time read the rates in force after their own events", {
   .p <- .hsPar(1L, 0L)
   .tms <- c(0, 1.2, 1.2, 3, 3, 5, 5, 8)
-  .ev <- function(L) {
-    .e <- rbind(.leEv(.tms), .leEv(1.5 + L, 0L, 0, 25), .leEv(5.5 + L, 0L, 0, -25))
+  .ev <- function(lag) {
+    .e <- rbind(.leEv(.tms), .leEv(1.5 + lag, 0L, 0, 25), .leEv(5.5 + lag, 0L, 0, -25))
     .e[order(.e$time), ]
   }
   .obs <- .ev(0)$cmt < 0
-  .run <- function(L, w) .leRun(list(ev = .ev(L)), .p, 1L, 0L, w)[.obs, 1]
+  .run <- function(lag, w) .leRun(list(ev = .ev(lag)), .p, 1L, 0L, w)[.obs, 1]
   expect_equal(.run(0, cbind(-3L, -3L)), .leFd(function(d) .run(d, cbind(-1L, -1L)), 1e-2), tolerance = 1e-7)
   expect_equal(.run(0, cbind(-9L, 7L)), .leFd(function(d) .run(d, cbind(-1L, -1L)), 1e-2), tolerance = 1e-7)
   expect_equal(.run(0, cbind(-14L, -3L)), .leFd(function(d) .run(d, cbind(-3L, -3L)), 1e-2), tolerance = 1e-7)
@@ -126,18 +126,18 @@ test_that("doses pushed into an interval are each booked to their own compartmen
   .p <- .hsPar(1L, 1L)
   # a lagged depot dose lands between two records that also bracket no other
   # event; an unlagged central bolus came before
-  .s <- function(L) {
+  .s <- function(lag) {
     list(
       ev = .leEv(c(0, 0.1, 2, 5), c(0L, 1L, -1L, -1L), c(100, 40, 0, 0)),
-      steps = rbind(.leStep(2, 0.1, 0.7 + L, 0, 0, 60), .leStep(2, 0.7 + L, 1.4 + L, 0, 0, 30))
+      steps = rbind(.leStep(2, 0.1, 0.7 + lag, 0, 0, 60), .leStep(2, 0.7 + lag, 1.4 + lag, 0, 0, 30))
     )
   }
-  .run <- function(L, w) .leRun(.s(L), .p, 1L, 1L, w)[3:4, 1]
+  .run <- function(lag, w) .leRun(.s(lag), .p, 1L, 1L, w)[3:4, 1]
   # the depot dose at 0 stays: -9 of the depot moves every depot dose, so shift all but it
-  .all <- function(L, w) {
-    .x <- .s(L)
+  .all <- function(lag, w) {
+    .x <- .s(lag)
     .x$ev <- rbind(.leEv(-1), .x$ev)
-    .x$ev$time[2] <- L
+    .x$ev$time[2] <- lag
     .x$ev <- .x$ev[order(.x$ev$time), ]
     .x$steps[, 1:2] <- .x$steps[, 1:2] + 1
     .leRun(.x, .p, 1L, 1L, w)[4:5, 1]
@@ -227,18 +227,18 @@ test_that("the lag reads after a parameter change: first order exact, second ord
   for (.ncmt in 1:3) {
     for (.mixed in c(FALSE, TRUE)) {
       .p <- .hsPar(.ncmt, 1L)
-      .ev <- function(L) {
+      .ev <- function(lag) {
         .e <- rbind(
           .leEv(c(0.5, 2, 3, 3, 4, 6, 6.5, 9)),
-          .leEv(L, 0L, 100),
-          .leEv(3.5 + L, 0L, 60)
+          .leEv(lag, 0L, 100),
+          .leEv(3.5 + lag, 0L, 60)
         )
         .e <- rbind(.e, if (.mixed) .leEv(c(0.2, 2.5, 5), 1L, c(40, 0, 0), c(0, 20, -20)))
         .e[order(.e$time), ]
       }
       # cl, v and ka change at 3 (the second record there sees yet another value) and cl at 6
-      .run <- function(L, w) {
-        .e <- .ev(L)
+      .run <- function(lag, w) {
+        .e <- .ev(lag)
         .th <- .hsTheta(.p, nrow(.e))
         .late <- .e$time >= 3
         .th[.late, 1] <- .th[.late, 1] * 2

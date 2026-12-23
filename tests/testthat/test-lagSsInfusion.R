@@ -23,7 +23,7 @@ test_that("lag reads of a steady-state infusion match differences in the dose ti
           .h <- 1e-2
           .d <- lapply(c(1, 2, 4), function(s) {
             (.lssRun(.cs, .p, .ncmt, .oral0, lag = .h / s, mask = .mask)$val[.obs] -
-              .lssRun(.cs, .p, .ncmt, .oral0, lag = -.h / s, mask = .mask)$val[.obs]) /
+               .lssRun(.cs, .p, .ncmt, .oral0, lag = -.h / s, mask = .mask)$val[.obs]) /
               (2 * .h / s)
           })
           .r1 <- (4 * .d[[2]] - .d[[1]]) / 3

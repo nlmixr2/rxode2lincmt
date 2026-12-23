@@ -45,7 +45,6 @@
 
 namespace stan {
   namespace math {
-
     using std::exp;
     using stan::math::exp;
     using std::sqrt;
