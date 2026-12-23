@@ -49,19 +49,19 @@
   }
   rec
 }
-.asRun <- function(m, ev, ss, lane, wH, wA) {
+.asRun <- function(m, ev, ss, lane, wH, wA, inits = numeric(0)) {
   adj <- list(th = .asSlots(m), lane = lane, obsRow = which(ev$cmt < 0) - 1L, wH = wH, wA = wA)
-  .hsRun(ev, m$p, m$ncmt, m$oral, useB = TRUE, ss = ss, tape = TRUE, adj = adj)
+  .hsRun(ev, m$p, m$ncmt, m$oral, useB = TRUE, ss = ss, tape = TRUE, adj = adj, inits = inits)
 }
 # g [lane x obs], H and p from central differences of g: H = d (g wH) / d slot, p = sum_o sum_s wA d g / d slot
-.asFdCheck <- function(m, ev, ss, info) {
+.asFdCheck <- function(m, ev, ss, info, inits = numeric(0)) {
   nO <- sum(ev$cmt < 0)
   slotCol <- c(seq_len(2 * m$ncmt), if (m$oral) 7L)
   nL <- length(slotCol)
   lane <- seq_len(nL) - 1L
   wH <- 1 + sin(seq_len(nO)) / 2
   wA <- 1 + cos(seq_len(nO * nL)) / 2
-  run <- function(m) .asRun(m, ev, ss, lane, wH, wA)
+  run <- function(m) .asRun(m, ev, ss, lane, wH, wA, inits)
   central <- function(r) r$state[ev$cmt < 0, 1 + m$oral]
   r <- run(m)
   expect_identical(r$adj$why, 0L, info = info)
@@ -165,5 +165,29 @@ test_that("an observation or a bolus at a steady-state dose's time (central diff
     ev$cmt[6] <- 0L
     ev$amt[6] <- 200
     .asFdCheck(m, ev, ss, paste(nm, "bolus"))
+  }
+})
+
+test_that("a carried steady state (rxode2 ss = 2), at the first record and later (central differences)", {
+  for (nm in c("P1", "P2", "IV2")) {
+    m <- .asTheta[[nm]]
+    ev <- data.frame(time = c(0, 1, 6, 24, 25, 30), cmt = c(0L, -1L, -1L, 0L, -1L, -1L),
+                     amt = c(500, 0, 0, 300, 0, 0), rate = 0)
+    ini <- c(if (m$oral) 40, 25, numeric(m$ncmt - 1L))
+    for (at in c(1L, 4L)) {
+      ss <- .asSs("none", nrow(ev))
+      ss[at, ] <- list(13L, 12, ev$amt[at], 0L)
+      r <- .asFdCheck(m, ev, ss, paste(nm, "bolus", at), inits = ini)
+      # the initial amounts are still in the state the steady state was added to
+      if (at == 1L) {
+        alone <- ss
+        alone$type[at] <- 3L
+        expect_gt(max(abs(r$state - .asFdCheck(m, ev, alone, paste(nm, "alone"), inits = ini)$state)), 1)
+      }
+      inf <- ev
+      inf$rate[at] <- 100
+      ss[at, ] <- list(12L, 12, 3, 0L)
+      .asFdCheck(m, inf, ss, paste(nm, "infusion", at), inits = ini)
+    }
   }
 })

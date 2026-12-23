@@ -71,3 +71,48 @@ test_that("the host's dosing records: fixed f(), a reset, initial amounts, a com
   .check(c(.bolus, list(.x(3.5, 2, cmt = "-central"))), lag = FALSE)
   .check(c(.bolus, list(.x(3.5, 3))), "central(0)=7", lag = FALSE)
 })
+
+test_that("steady state with central switched off: only the depot fills, forward and sweep as the ODE model", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  .inc <- function(p) paste0("-I", system.file("include", package = p))
+  .old <- Sys.getenv("PKG_CPPFLAGS", NA)
+  on.exit(if (is.na(.old)) Sys.unsetenv("PKG_CPPFLAGS") else Sys.setenv(PKG_CPPFLAGS = .old))
+  Sys.setenv(PKG_CPPFLAGS = paste(.inc("rxode2"), .inc("lotri"), .inc("RcppArmadillo")))
+  Rcpp::sourceCpp(test_path("adjObsHost.cpp"), env = environment())
+  .lin <- "cp=linCmtB(rx__PTR__, t, 0, 1, 1, -1, -1, 1, cl, v, 0, 0, 0, 0, ka)"
+  .ode <- "d/dt(depot)=-ka*depot\nd/dt(central)=ka*depot-cl/v*central\ncp=central/v"
+  .par <- c(cl = 0.37, v = 2.7, ka = 1.2)
+  .obs <- c(3.5, 5, 9, 14, 16, 30)
+  .x <- function(time, evid, amt = 0, cmt = "depot", ss = 0, ii = 0, rate = 0) {
+    data.frame(time = time, evid = evid, amt = amt, cmt = cmt, ss = ss, ii = ii, rate = rate)
+  }
+  .solve <- function(mod, par, ev) {
+    rxode2::rxSolve(mod, par[mod$params[mod$params %in% names(par)]], ev, returnType = "data.frame", cores = 1,
+                    addDosing = FALSE, atol = 1e-13, rtol = 1e-13)
+  }
+  .ml <- rxode2::rxode2(.lin)
+  .mo <- rxode2::rxode2(.ode)
+  for (.ss in 1:2) {
+    for (.rate in c(0, 40)) {
+      .ev <- do.call(rbind, c(list(.x(0, 1, 50), .x(1, 2, cmt = "-central"), .x(3, 1, 100, ss = .ss, ii = 12, rate = .rate),
+                                   .x(15, 2, cmt = "central")),
+                              lapply(.obs, .x, evid = 0, cmt = "central")))
+      .ev <- .ev[order(.ev$time), ]
+      .info <- paste("ss", .ss, "rate", .rate)
+      adjHostArm(rxode2::.rxode2ptrs(), 1L, 1L, .par[c("cl", "v", "ka")], c(0L, 1L, 6L), c(0, 0, 0))
+      .l <- .solve(.ml, .par, .ev)
+      .r <- adjHostDisarm()
+      .o <- .solve(.mo, .par, .ev)
+      expect_equal(.l$cp, .o$cp, tolerance = 1e-8, info = .info)
+      expect_identical(.r$why, 0L, info = .info)
+      .fd <- vapply(c("cl", "v", "ka"), function(j) {
+        h <- 1e-4 * .par[[j]]
+        a <- .solve(.mo, replace(.par, j, .par[[j]] + h), .ev)
+        b <- .solve(.mo, replace(.par, j, .par[[j]] - h), .ev)
+        (a$central[a$time %in% .obs] - b$central[b$time %in% .obs]) / (2 * h)
+      }, numeric(length(.obs)))
+      expect_equal(matrix(.r$g, ncol = 3, byrow = TRUE), unname(.fd), tolerance = 1e-5, info = .info)
+    }
+  }
+})
