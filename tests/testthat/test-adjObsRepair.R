@@ -121,7 +121,7 @@ test_that("what has no derivative is refused, not NaN with success", {
     expect_error(.rrun(2L, 0L, trans, c(4, 40, 8, 80), list(.rrec(1, amt = 100))), "bad model")
   }
   # events of the test hook that point nowhere
-  for (ev in list(c(0, 9, 0, 0, 0, 0), c(0, 10, 0, 0, 0, -1), c(0, 0, 1, 0, 0, -1))) {
+  for (ev in list(c(0, 9, 0, 0, 0, 0), c(0, 11, 0, 0, 0, -1), c(0, 0, 1, 0, 0, -1))) {
     expect_error(
       .lcAdjObsDose(1L, 0L, 2L, c(0.1, 1), 0L, 0.1, matrix(ev, 1), 1, 1, 1),
       "bad event"

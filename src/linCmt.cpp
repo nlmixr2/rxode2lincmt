@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <climits>
 #include <algorithm>
+#include <atomic>
 #include <vector>
 #include <memory>
 #include "lcOmp.h"
@@ -417,10 +418,11 @@ struct LinCmtDoseList {
     const int c = cmt - off;
     const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM;
     if (other) return true;
-    double f;
+    double f = NA_REAL;
     const int applied = solved && wh0 != EVID0_ONDOSE ? linCmtTapeApplied(ind, at, &f) : 1;
     if (applied == 0) return true;
     lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
+    r.f = f;
     if (!kind(raw, wh0, whI, cmt, r)) return false;
     if (r.type <= lck::DoseRec::MULT && applied < 0) return false;
     rec.push_back(r);
@@ -3969,16 +3971,26 @@ static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to,
   return true;
 }
 
+// A steady-state dose into the depot while central is off: rxode2's closed form fills the held central compartment
+// as if it were on (the iterated and the ODE steady state leave it empty).  Refused until the forward solve has it
+static inline bool linCmtTapeSsHeld(const lck::Rec &k, rx_solving_options_ind *ind, rx_solving_options *op,
+                                    int oral0) {
+  if (!oral0 || !(linCmtOffMask(ind, op, oral0) & 2)) return false;
+  return k.ss == 1 ? k.cmt == 0 : k.rd != 0.0;
+}
+
 // The row of a closed-form steady-state record, written once the next solve starts: no interval (dt = 0), its end the
 // amounts the solve had right behind the record, so an observation at the dose's time reads it.  It replaces the
 // record's own row (the advance to the dose) for ss = 1 and follows it for a carried steady state.  Records at its time
 // act in the order of the solve: those behind it belong to the next row; those before a carried one (without an own
 // row) get a row of no length that ends with the solve's amounts before the steady state.
-static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int n) {
+static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int n,
+                                   int oral0) {
   lck::TapeRow w = lck::TapeRow();
   w.idx = wsp.tapeSs.idx;
   wsp.tapeSs.on = 0;
   const bool own = !wsp.tape.empty() && wsp.tape.back().idx == w.idx, carry = wsp.tapeSs.rec.carry != 0;
+  if (linCmtTapeSsHeld(wsp.tapeSs.rec, ind, op, oral0)) wsp.tapeBad = 1;
   if (carry && !own) {  // the amounts the record found: the previous record's, the initial ones at the first record
     const double *a = w.idx > 0 ? getAdvan(w.idx - 1) : NULL;
     for (int i = 0; i < n; ++i) w.before[i] = w.after[i] = a != NULL ? a[i] : linCmtOriginIni0(ind, op, i);
@@ -3999,7 +4011,8 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind,
 static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
                                   double _t, const double *a, const double *r, int n, int oral0) {
   const bool oral = oral0 != 0;
-  if (wsp.tapeSs.on && wsp.tapeSs.idx != idx) linCmtTapeSsRow(wsp, ind, op, n);
+  wsp.tapeOff = OPT(op, linOffset); wsp.tapeN = n;
+  if (wsp.tapeSs.on && wsp.tapeSs.idx != idx) linCmtTapeSsRow(wsp, ind, op, n, oral0);
   if (linCmtTapeSkip(wsp, ind, idx, r, oral0)) return;
   if (wsp.tapeIter) { wsp.tapeBad = 1; wsp.tapeIter = 0; }
   lck::TapeRow w;
@@ -4011,7 +4024,6 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
   w.rec.off = linCmtOffMask(ind, op, oral0);
   for (int i = 0; i < lck::TAPE_N; ++i) w.before[i] = i < n ? a[i] : 0.0;
   for (int i = 0; i < lck::TAPE_N; ++i) w.after[i] = 0.0;
-  wsp.tapeOff = OPT(op, linOffset); wsp.tapeN = n;
   // a row solved again keeps what it dropped the first time
   const bool again = !wsp.tape.empty() && wsp.tape.back().idx == idx;
   if (again) std::copy(wsp.tape.back().rec.drop, wsp.tape.back().rec.drop + lck::TAPE_N, w.rec.drop);
@@ -4030,7 +4042,7 @@ static inline void linCmtTapeAfter(linCmtBind &wsp, rx_solving_options_ind *ind,
 
 // A solve with the tape on whose model reads no linCmt() derivative (set by the caller of the sweep around its solve,
 // on the main thread): the rows are solved for their amounts only.
-static int linCmtTapeValue = 0;
+static std::atomic<int> linCmtTapeValue{0};  // the solving threads read it
 extern "C" void linCmtAdjValueOnly(int on) {
   linCmtTapeValue = on;
 }
@@ -4844,7 +4856,8 @@ extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n) {
 static const void *linCmtAdjUsable(rx_solving_options_ind *ind, int *n, int *why) {
   const void *rows = linCmtAdjTapeRows(ind, n);
   if (*n > 0) return rows;
-  *why = *n == 0 ? 3 : 4;
+  const linCmtBind &wsp = linCmtBindGet(ind);
+  *why = wsp.tapeBad || wsp.tapeIter || wsp.tapeSs.on ? 4 : 3;  // a record the tape does not follow, or no tape
   return NULL;
 }
 extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtAdjObsArgs *a);

@@ -19,6 +19,7 @@
 #include "linCmtDd.h"
 #include <algorithm>
 #include <deque>
+#include <memory>
 
 namespace lck {
   // Divided differences of nu -> exp(nu dt) at up to 5 of the nodes 0 .. 2 (modes), DEP (-ka), ONE (0: a rate).
@@ -179,7 +180,26 @@ namespace lck {
     ObsPool<ObsTab<Num> > tab;
     ObsPool<ObsRow<Num> > rows;                               // per distinct (dt, rates)
     std::vector<double> g, wA, wH;
+    std::unique_ptr<ObsScratch> held[3];                      // of the systems with compartments turned off
   };
+
+  // The eigenbasis while compartments are turned off (off: bit 0 depot, bit 1 central).  Their rows of the system are
+  // zero.  A held depot leaves the central block as it is; a held central compartment makes it triangular: a zero root
+  // with the peripherals at k1i / ki1, and each peripheral alone at ki1
+  template <class Num> void heldEig(const EigSys<double>& full, int off, EigSys<Num>& s) {
+    sweepEig(full, s);
+    if (!(off & 2)) return;
+    const Micro<double>& m = full.mc;
+    const double k1[2] = {m.k12, m.k13}, k2[2] = {m.k21, m.k31};
+    for (int i = 0; i < s.nc; ++i) for (int j = 0; j < s.nc; ++j) s.V[i][j] = s.L[i][j] = i == j ? 1.0 : 0.0;
+    s.mu[0] = 0.0;
+    for (int i = 1; i < s.nc; ++i) {
+      const Num r = k1[i - 1] == 0.0 ? Num(0.0) : Num(k1[i - 1]) / Num(k2[i - 1]);
+      s.mu[i] = -k2[i - 1];
+      s.V[i][0] = r;
+      s.L[i][0] = -r;
+    }
+  }
   template <int n, class Num = double> struct ObsSweep {                    // n: modes
     using Tab = ObsTab<Num>;
     using Row = ObsRow<Num>;
@@ -190,6 +210,13 @@ namespace lck {
     const AdjIn& in;
     const DoseSeq& q;                                   // the events and the steps between them
     int mk, m, dl = -1;                                 // slots of the kernel, all lanes, the ka lane
+    const int off;                                      // turned-off compartments of this system
+    Num dSelf, dIn;                                     // does the depot decay, does central receive (1, 0)
+    Num toMain[3][3], fromMain[3][3];                   // a held system: its modes <-> those of the whole one
+    std::unique_ptr<ObsSweep> held[3];
+    ObsScratch<Num>& scratch;
+    const EigSys<double>& eig0;
+    std::vector<double> hb;                             // the rates that reach a held system
     EigSys<Num> s;
     ObsNodes<Num> nodes;
     Micro<AdjJet2> m2;
@@ -200,12 +227,16 @@ namespace lck {
     // accumulators: h with T_r and with x (first and second order), a_s with x, mu and the sum over s
     Num HT[M][3][3], HTd[M], Hx[3][3], Hz[3][3][3], Hp[3][3], Hk, Ax[M][3][3], P[3][3], Pk;
 
-    ObsSweep(const AdjIn& i, const EigSys<double>& eig, ObsScratch<Num>& w, std::vector<St>& start, const DoseSeq& dose)
-      : in(i), q(dose), mk(i.nLane), m(dose.m), m2(slotMicro(i)), tab(w.tab), rows(w.rows), st(start) {
+    ObsSweep(const AdjIn& i, const EigSys<double>& eig, ObsScratch<Num>& w, std::vector<St>& start, const DoseSeq& dose,
+             int off_ = 0)
+      : in(i), q(dose), mk(i.nLane), m(dose.m), off(off_), scratch(w), eig0(eig), m2(slotMicro(i)), tab(w.tab),
+        rows(w.rows), st(start) {
       tab.used = rows.used = 0;
-      sweepEig(eig, s);
-      for (int j = 0; j < n; ++j) c[j] = in.oral ? s.ka * s.L[j][0] : 0.0;
-      nodes.fill(n, s.mu, in.oral, s.ka);
+      heldEig(eig, off, s);
+      dSelf = off & 1 ? 0.0 : 1.0;
+      dIn = off & 2 ? 0.0 : 1.0;
+      for (int j = 0; j < n; ++j) c[j] = in.oral ? dIn * s.ka * s.L[j][0] : 0.0;
+      nodes.fill(n, s.mu, in.oral, dSelf * s.ka);
       for (int e = 0; e < mk; ++e) {
         const int l = in.lane[e];
         if (in.oral && l == 2 * n) dl = e;
@@ -215,7 +246,8 @@ namespace lck {
         toModes(K, B[e]);
       }
     }
-    void toModes(const Num (*K)[3], Num (*Y)[3]) const {  // L K V
+    void toModes(Num (*K)[3], Num (*Y)[3]) const {       // L K V, a turned-off central compartment without a row
+      for (int j = 0; j < 3 && (off & 2); ++j) K[0][j] = 0.0;
       for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
         Y[i][j] = 0.0;
         for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b) Y[i][j] += s.L[i][a] * K[a][b] * s.V[b][j];
@@ -284,23 +316,23 @@ namespace lck {
     // the ka direction: x(0) coefficient [d] and the depot rate's part [1] of
     //   G: mode i (first order), K: depot -> mode i twice, Q: thrice, P_ij: B then ka, D / DD / DDD: the depot itself
     void rowDepot(const Tab& t, Row& r) const {
-      const Num ka = s.ka;
+      const Num ka = s.ka, ks = dSelf * s.ka;            // ks: the depot's own rate
       const double rd = r.rd;
       const bool z = rd != 0.0;
       for (int i = 0; i < n; ++i) {
-        const Num l = s.L[i][0], g2 = t.f3(i, D, D), g2z = z ? rd * t.f4(i, D, D, U) : 0.0;
+        const Num l = dIn * s.L[i][0], g2 = dSelf * t.f3(i, D, D), g2z = z ? rd * t.f4(i, D, D, U) : 0.0;
         r.Gd[i] = l * (t.f2[i][D] - ka * g2);
         r.G1[i] = z ? l * (rd * t.f3(i, D, U) - ka * g2z) : 0.0;
-        r.Kd[i] = 2.0 * l * (ka * t.f4(i, D, D, D) - g2);
+        r.Kd[i] = 2.0 * l * (ks * t.f4(i, D, D, D) - g2);
         r.K1[i] = z ? 2.0 * l * (ka * rd * t.f5(i, D, D, D, U) - g2z) : 0.0;
         for (int j = 0; j < n; ++j) {
-          r.Pd[i][j] = s.L[j][0] * (t.f3(i, j, D) - ka * t.f4(i, j, D, D));
-          r.P1[i][j] = z ? s.L[j][0] * rd * (t.f4(i, j, D, U) - ka * t.f5(i, j, D, D, U)) : 0.0;
+          r.Pd[i][j] = dIn * s.L[j][0] * (t.f3(i, j, D) - ks * t.f4(i, j, D, D));
+          r.P1[i][j] = z ? dIn * s.L[j][0] * rd * (t.f4(i, j, D, U) - ka * t.f5(i, j, D, D, U)) : 0.0;
         }
       }
       r.D1 = z ? rd * t.f2[D][U] : 0.0;
       r.DD1 = z ? rd * t.f3(D, D, U) : 0.0;
-      r.DDDd = 2.0 * t.f3(D, D, D);
+      r.DDDd = 2.0 * dSelf * t.f3(D, D, D);
       r.DDD1 = z ? 2.0 * rd * t.f4(D, D, D, U) : 0.0;
     }
     // x over the row (the rates only drive the amounts, not their derivatives)
@@ -323,7 +355,7 @@ namespace lck {
         advance(r, T, false);
         if (e == dl) {
           for (int i = 0; i < n; ++i) T.w[i] += r.Gd[i] * x.d + r.G1[i];
-          T.d -= r.t->f2[D][D] * x.d + r.DD1;
+          T.d -= dSelf * r.t->f2[D][D] * x.d + r.DD1;
         } else if (e < mk) {
           for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) T.w[i] += B[e][i][j] * F[i][j];
         }
@@ -336,7 +368,7 @@ namespace lck {
     }
     // u' (d Phi / d ka) x of a row (the rates' part only with the amounts)
     Num kaTerm(const Row& r, const X& u, const X& x, bool rate) const {
-      Num v = -u.d * (r.t->f2[D][D] * x.d + (rate ? r.DD1 : 0.0));
+      Num v = -u.d * (dSelf * r.t->f2[D][D] * x.d + (rate ? r.DD1 : 0.0));
       for (int i = 0; i < n; ++i) v += u.w[i] * (r.Gd[i] * x.d + (rate ? r.G1[i] : 0.0));
       return v;
     }
@@ -399,7 +431,7 @@ namespace lck {
       for (int e = 0; e < mk; ++e) {
         const X& a = u.a[e];
         if (e == dl) {
-          q.d -= a.d * r.t->f2[D][D];
+          q.d -= dSelf * a.d * r.t->f2[D][D];
           for (int i = 0; i < n; ++i) q.d += a.w[i] * r.Gd[i];
         } else {
           for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
@@ -624,45 +656,30 @@ namespace lck {
       for (int j = 0; j < n; ++j) v += s.V[cmt - in.oral][j] * x.w[j];
       return v;
     }
-    // x+(t) = D x-(t) + d at the time t of the event; at a fixed time next to it, with f the flow on either side,
-    //   T_s+ = D (T_s- + t_s f-) + D_s x- + d_s - t_s f+
-    void jump(const DoseEv& e, St& y) const {
-      if (e.n == 0) {                                   // no estimated parameter moves it: D x + d alone
-        if (e.drops) for (int s1 = 0; s1 < m; ++s1) drop(e, y.T[s1]);
-        if (e.drops) drop(e, y.x);
-        if (e.d != 0.0) add1(e.d, e.cmt, y.x);
-        return;
-      }
-      const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1);
-      const St a = y;
-      const X f0 = flow(a.x, b0);
-      for (int i = 0; i < e.n; ++i) axpy(e.t1[i], f0, y.T[e.lane[i]]);
-      drop(e, y.x);
-      add1(e.d, e.cmt, y.x);
-      const X f1 = flow(y.x, b1);
-      for (int s1 = 0; s1 < m; ++s1) drop(e, y.T[s1]);
-      for (int i = 0; i < e.n; ++i) {
-        X& T = y.T[e.lane[i]];
-        add1(e.d1[i] + e.m1[i] * amount(e.cmt, a.x), e.cmt, T);
-        axpy(-e.t1[i], f1, T);
-      }
+    void hold(int off, X& f) const {                    // a turned-off compartment does not flow
+      if (off & 1) f.d = 0.0;
+      if (!(off & 2)) return;
+      const Num v = amount(in.oral, f);
+      for (int i = 0; i < n; ++i) f.w[i] -= s.L[i][0] * v;
     }
+    void jump(const DoseEv& e, St& y) const { doseJump(e, q.rate(e.b0), q.rate(e.b1), m, y.x, y.T, *this); }
     // the event's part of H and p, W = x+_sr - D x-_sr for the pairs with a lane s of it, then the costates before it:
     //   W = D_r (T_s- + t_s f-) + D_s (T_r- + t_r f-) + t_r (D T_s'- - T_s'+) + t_s (D T_r'- - T_r'+)
     //       + t_s t_r K (D-part of f- minus f+) + t_sr (D f- - f+)
     void jumpAdj(const DoseEv& e, const St& y0, const St& y1, Cs& u) {  // e.n > 0
       const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1), none[2] = {0.0, 0.0};
-      const X f0 = flow(y0.x, b0), f1 = flow(y1.x, b1);
-      X df = f0, ddf = flow(f0, none);                  // D f- - f+ and D K f- - K f+
+      auto kept = [&](X f, int o) { hold(o, f); return f; };  // a flow with the compartments off before or after
+      const X f0 = kept(flow(y0.x, b0), e.off0), f1 = kept(flow(y1.x, b1), e.off1);
+      X df = f0, ddf = kept(flow(f0, none), e.off0);    // D f- - f+ and D K f- - K f+
       drop(e, df); axpy(-1.0, f1, df);
-      drop(e, ddf); axpy(-1.0, flow(f1, none), ddf);
+      drop(e, ddf); axpy(-1.0, kept(flow(f1, none), e.off1), ddf);
       int loc[M];
       std::fill(loc, loc + m, -1);
       for (int i = 0; i < e.n; ++i) loc[e.lane[i]] = i;
       for (int r = 0; r < m; ++r) {
         const int k = loc[r];
-        X dr = flowT(r, y0, b0);
-        drop(e, dr); axpy(-1.0, flowT(r, y1, b1), dr);
+        X dr = kept(flowT(r, y0, b0), e.off0);
+        drop(e, dr); axpy(-1.0, kept(flowT(r, y1, b1), e.off1), dr);
         X before = y0.T[r];                             // T_r- + t_r f-
         if (k >= 0) axpy(e.t1[k], f0, before);
         const Num yr = amount(e.cmt, before);
@@ -672,8 +689,8 @@ namespace lck {
           axpy(e.t1[i], dr, W);
           Num m2nd = e.m1[i] * yr;
           if (k >= 0) {
-            X dz = flowT(z, y0, b0), bz = y0.T[z];
-            drop(e, dz); axpy(-1.0, flowT(z, y1, b1), dz);
+            X dz = kept(flowT(z, y0, b0), e.off0), bz = y0.T[z];
+            drop(e, dz); axpy(-1.0, kept(flowT(z, y1, b1), e.off1), dz);
             axpy(e.t1[i], f0, bz);
             axpy(e.t1[k], dz, W);
             axpy(e.t1[i] * e.t1[k], ddf, W);
@@ -772,6 +789,75 @@ namespace lck {
       ssReverse(k, &cyc[2 * i], ss[i], u);
       u = before;
     }
+    // ---- turned-off compartments: their steps are the steps of another system, with its own modes and integrals ----
+    ObsSweep& system(int o) {
+      if (o == 0) return *this;
+      std::unique_ptr<ObsSweep>& h = held[o - 1];
+      if (h) return *h;
+      std::unique_ptr<ObsScratch<Num> >& w = scratch.held[o - 1];
+      if (!w) w.reset(new ObsScratch<Num>());
+      h.reset(new ObsSweep(in, eig0, *w, st, q, o));
+      h->zero();
+      for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
+        h->toMain[i][j] = h->fromMain[i][j] = 0.0;
+        for (int a = 0; a < n; ++a) {
+          h->toMain[i][j] += s.L[i][a] * h->s.V[a][j];
+          h->fromMain[i][j] += h->s.L[i][a] * s.V[a][j];
+        }
+      }
+      return *h;
+    }
+    void modes(const Num (*A)[3], bool t, X& x) const {  // w <- A w, or A' w
+      Num w[3];
+      for (int i = 0; i < n; ++i) {
+        w[i] = 0.0;
+        for (int j = 0; j < n; ++j) w[i] += (t ? A[j][i] : A[i][j]) * x.w[j];
+      }
+      std::copy(w, w + n, x.w);
+    }
+    St states(const Num (*A)[3], const St& y) const {
+      St z = y;
+      modes(A, false, z.x);
+      for (int e = 0; e < m; ++e) modes(A, false, z.T[e]);
+      return z;
+    }
+    void costates(const Num (*A)[3], Cs& u) const {
+      modes(A, true, u.h); modes(A, true, u.mu);
+      for (int e = 0; e < m; ++e) modes(A, true, u.a[e]);
+    }
+    // nothing enters a held compartment
+    const double *rates(const double *b) {
+      if (off == 0) return b;
+      hb.assign(b, b + q.width());
+      for (size_t i = 0; i < hb.size(); ++i)
+        if (off & (i % 2 ? 2 : 1)) hb[i] = 0.0;
+      return hb.data();
+    }
+    void stepForward(double dt, const double *b0, St& y) {
+      const double *b = rates(b0);
+      forward(row(dt, b[0], b[1]), y);
+      rateForward(dt, b, y);
+    }
+    void stepReverse(double dt, const double *b0, const St& y, Cs& u) {
+      const double *b = rates(b0);
+      rateReverse(dt, b, u);
+      reverse(row(dt, b[0], b[1]), y, u);
+    }
+    void forwardSeg(const DoseSeg& a, St& y) {
+      if (a.off == 0) { stepForward(a.dt, q.rate(a.b), y); return; }
+      ObsSweep& h = system(a.off);
+      St z = states(h.fromMain, y);
+      h.stepForward(a.dt, q.rate(a.b), z);
+      y = states(h.toMain, z);
+    }
+    void reverseSeg(const DoseSeg& a, const St& y, Cs& u) {
+      if (a.off == 0) { stepReverse(a.dt, q.rate(a.b), y, u); return; }
+      ObsSweep& h = system(a.off);
+      costates(h.toMain, u);
+      h.stepReverse(a.dt, q.rate(a.b), states(h.fromMain, y), u);
+      costates(h.fromMain, u);
+    }
+
     // the two runs over the events and steps of q; end (NULL: not wanted): the central amount after every step
     void run(const std::vector<int>& obs, double *g, double *end) {
       St y = St();
@@ -787,9 +873,7 @@ namespace lck {
         }
         if (a.ss >= 0) steady((*in.rec)[a.ss], y);
         st[k] = y;
-        const double *b = q.rate(a.b);
-        forward(row(a.dt, b[0], b[1]), y);
-        rateForward(a.dt, b, y);
+        forwardSeg(a, y);
         if (end) end[k] = val(central(y.x));
         for (; o < obs.size() && obs[o] <= (int)k; ++o)
           for (int e = 0; e < m; ++e) g[o * m + e] = val(central(y.T[e]));
@@ -802,17 +886,17 @@ namespace lck {
       for (size_t k = q.seg.size(); k-- > 0;) {
         const DoseSeg& a = q.seg[k];
         for (; o > 0 && obs[o - 1] == (int)k; --o) seedObs(o - 1, wH, wA, u);
-        const double *b = q.rate(a.b);
-        rateReverse(a.dt, b, u);
-        reverse(row(a.dt, b[0], b[1]), st[k], u);
+        reverseSeg(a, st[k], u);
         if (a.ss >= 0) steadyAdj((*in.rec)[a.ss], --is, u);
         for (int e = a.e1; e-- > a.e0;) {
           if (q.ev[e].n > 0) { i -= 2; jumpAdj(q.ev[e], at[i], at[i + 1], u); }
           else if (q.ev[e].drops) dropAll(q.ev[e], u);
         }
       }
+      std::fill(H, H + m * m, 0.0); std::fill(p, p + m, 0.0);
       collect(H, p);
       tab.trim(); rows.trim();
+      for (auto& h : held) if (h) { h->collect(H, p); h->tab.trim(); h->rows.trim(); }
     }
     void seedObs(size_t o, const double *wH, const double *wA, Cs& u) const {
       for (int j = 0; j < n; ++j) {
@@ -836,6 +920,7 @@ namespace lck {
         for (int j = 0; j < n; ++j) T[i][b] += Y[i][j] * s.V[b][j];
       for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b)
         for (int i = 0; i < n; ++i) A[a][b] += s.L[i][a] * T[i][b];
+      for (int b = 0; b < 3 && (off & 2); ++b) A[0][b] = 0.0;
       for (int r = 0; r < mk; ++r) {
         const int q = AdjJet2::at(in.lane[e], in.lane[r]);
         Num v = -A[0][0] * m2.k10.h_[q];
@@ -858,8 +943,7 @@ namespace lck {
         for (int j = 0; j < n; ++j) v += B[e][i][k] * B[r][k][j] * Hz[i][k][j];
       return v;
     }
-    void collect(double *H, double *p) const {
-      std::fill(H, H + m * m, 0.0); std::fill(p, p + m, 0.0);
+    void collect(double *H, double *p) const {           // adds this system's share
       for (int e = 0; e < mk; ++e) {
         second(Hx, e, H + e * m);
         second(Ax[e], e, p);

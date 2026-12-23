@@ -8,6 +8,7 @@
 // between two events the amounts follow x' = K x + b, so a lane also enters through b while an infusion runs.
 #include "linCmtTape.h"
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace lck {
@@ -24,6 +25,7 @@ namespace lck {
     int at, type, cmt;
     double amt, rate;
     int on;
+    double f = NAN;                                     // the f() the solve applied to it (NaN: not told)
   };
   struct DoseEv {
     int cmt = 0, n = 0, lane[4] = {0, 0, 0, 0};         // the lanes that move this event

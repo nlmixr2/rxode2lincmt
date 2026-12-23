@@ -1186,7 +1186,10 @@ namespace lck {
       y[m.oral] = y0[m.oral];
       for (int i = 1; i < m.ncmt; ++i) {
         const T& k = i == 1 ? m.k21 : m.k31;
-        y[m.oral + i] += (i == 1 ? m.h12 : m.h13) * y0[m.oral] * (T(1.0) - exp(-k * t)) / k;
+        const T h = (i == 1 ? m.h12 : m.h13) * y0[m.oral];
+        // h int_0^t e^{-k u} du; at k = 0 (nothing returns) its series, which carries the first two derivatives
+        if (val(k) == 0.0) y[m.oral + i] += h * (t * (T(1.0) - k * (0.5 * t) + k * k * (t * t / 6.0)));
+        else y[m.oral + i] += h * (T(1.0) - exp(-k * t)) / k;
       }
     }
   }
