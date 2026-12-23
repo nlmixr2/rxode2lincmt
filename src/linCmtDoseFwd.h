@@ -15,6 +15,10 @@ struct LinCmtAmtOps {
     lc.dAdt(x, g, ka, oral ? b : b + 1, f);
     return f;
   }
+  void hold(int off, Vec &f) const {
+    if (oral && (off & 1)) f(0) = 0.0;
+    if (off & 2) f(oral) = 0.0;
+  }
   void drop(const lck::DoseEv &e, Vec &x) const { for (int c = 0; c < x.size(); ++c) x(c) *= 1.0 - e.drop[c]; }
   void add1(double amt, int cmt, Vec &x) const { x(cmt) += amt; }
   double amount(int cmt, const Vec &x) const { return x(cmt); }
@@ -351,6 +355,7 @@ static void linCmtFwdEvents(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_so
   const lck::DoseRec r = s.list.rec.back();
   s.b.applied(r, linCmtFwdF(ind, j));
   linCmtFwdJump(d, s, r, d.x, d.T, o);
+  if (r.type == lck::DoseRec::OFF) d.x(r.cmt) = OPT(op, inits)[off + r.cmt];  // where rxode2 holds it (not cmt(0))
   if (!own) return;
   d.due.clear();
   for (int c = 0; c < d.m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);
