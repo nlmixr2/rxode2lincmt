@@ -539,6 +539,6 @@ static double linCmtFwdRead(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_sol
   }
   const double *t = &d.hist[((size_t)idx * d.n + l) * m];
   if (out == RX_LINCMT_ORIGIN_CONC) return t[oral] / lc.getVc(th);
-  return out >= 0 && out < m ? t[out] : NA_REAL;
+  return (unsigned)out < (unsigned)m ? t[out] : NA_REAL;
 }
 #endif
