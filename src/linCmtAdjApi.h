@@ -23,8 +23,8 @@ typedef struct {
   double *p;               /* out, nLane */
   int why;                 /* 0 ok; 1 bad arguments; 2 a dose in more than one compartment; 3 no tape; 4 an event or
                               dose the sweep does not follow (a depot steady-state infusion next to a central rate);
-                              5 seed(); 6 the dosing records do not give the amounts of the solve.  4 also: complex rates (no real
-                              eigenbasis) and any result that would not be finite */
+                              5 seed(); 6 the dosing records do not give the amounts of the solve.
+                              4 also: complex rates (no real eigenbasis) and any result that would not be finite */
   /* Lanes >= 7 are dose parameters: 7 + 4 * compartment (depot first) + 0 f(), 1 alag(), 2 rate(), 3 dur(), behind the
    * slots; laneVal [nLane]: their values (slots: not read).  Not read without such a lane. */
   const double *laneVal;
