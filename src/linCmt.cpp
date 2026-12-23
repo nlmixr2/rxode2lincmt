@@ -13,6 +13,7 @@
 #include "lcHost.h"
 #include "linCmt.h"
 #include "linCmtTape.h"
+#include "linCmtAdjDose.h"
 #include "linCmtAdjApi.h"
 #include "linCmtSensType.h"
 #include "linCmtExt.h"
@@ -3939,11 +3940,80 @@ static const void *linCmtAdjUsable(rx_solving_options_ind *ind, int *n, int *why
   *why = *n == 0 ? 3 : 4;
   return NULL;
 }
+// The dosing records of the solve as the event list of the adjoint (linCmtAdjDose.h)
+struct LinCmtDoseList {
+  rx_solving_options_ind *ind;
+  std::vector<lck::DoseRec> rec;
+  std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
+
+  // the infusion that the record at sorted position at stops, as rxode2 pairs them; -1 without
+  int startOf(int at) {
+    double f;
+    const int on = _lcDoseRec(ind, at, &f);
+    for (size_t i = 0; i < open.size(); ++i) {
+      if (open[i].second != on) continue;
+      const int start = open[i].first;
+      open.erase(open.begin() + i);
+      return start;
+    }
+    return -1;
+  }
+  void infusion(int raw, int whI, lck::DoseRec& r) {
+    const bool rateOn = whI == EVIDF_MODEL_RATE_ON, durOn = whI == EVIDF_MODEL_DUR_ON;
+    const bool modelOff = whI == EVIDF_MODEL_RATE_OFF || whI == EVIDF_MODEL_DUR_OFF;
+    if (modelOff || (!rateOn && !durOn && r.amt < 0.0)) {
+      r.type = lck::DoseRec::STOP;
+      r.on = startOf(r.at);
+      return;
+    }
+    r.type = whI == EVIDF_INF_RATE ? lck::DoseRec::FIXED_RATE : lck::DoseRec::FIXED_DUR;
+    if (rateOn || durOn) {  // rxode2 keeps the rate in the record of the stop, which follows
+      r.type = rateOn ? lck::DoseRec::MODEL_RATE : lck::DoseRec::MODEL_DUR;
+      r.rate = -getDose(ind, raw + 1);
+    }
+    open.push_back(std::make_pair((int)rec.size(), raw));
+  }
+  // the record at sorted position at; false: a kind the list does not follow (a steady-state dose), or a record of
+  // which rxode2 does not tell whether it was applied
+  bool add(int at, int n, int off) {
+    const int raw = IND(ind, ix)[at], ev = getEvid(ind, raw);
+    if (ev == 3) rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
+    if (ev < 100) return true;
+    int wh, cmt, wh100, whI, wh0;
+    getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
+    const int c = cmt - off;
+    const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM || wh0 == EVID0_ONDOSE;
+    if (other) return true;
+    double f;
+    const int applied = linCmtTapeApplied(ind, at, &f);
+    if (applied == 0) return true;
+    lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
+    if (wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;
+    else if (wh0 != EVID0_REGULAR) return false;
+    else if (whI == EVIDF_REPLACE) r.type = lck::DoseRec::REPLACE;
+    else if (whI == EVIDF_MULT) r.type = lck::DoseRec::MULT;
+    else if (whI != EVIDF_NORMAL) infusion(raw, whI, r);
+    if (r.type <= lck::DoseRec::MULT && applied < 0) return false;
+    rec.push_back(r);
+    return true;
+  }
+};
+extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtAdjObsArgs *a);
+// linCmtAdjObs with dose parameters among the lanes: the dosing records apart, up to the last observation
+static int linCmtAdjObsDoseInd(rx_solving_options_ind *ind, const void *rows, int nt, linCmtAdjObsArgs *a) {
+  const linCmtBind &wsp = linCmtBindGet(ind);
+  LinCmtDoseList l{ind, {}, {}};
+  if (_lcDoseRec == NULL) { a->why = 4; return 0; }
+  for (int j = 0; a->nObs > 0 && j < a->obsRow[a->nObs - 1]; ++j)
+    if (!l.add(j, wsp.tapeN, wsp.tapeOff)) { a->why = 4; return 0; }
+  return linCmtAdjObsDose(rows, nt, l.rec.data(), (int)l.rec.size(), a);
+}
 extern "C" int linCmtAdjObsRows(const void *rows, int nt, const double *keep, linCmtAdjObsArgs *a);
 extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
   int n = 0;
   const void *rows = linCmtAdjUsable(ind, &n, &a->why);
   if (rows == NULL) return 0;
+  if (a->nLane > 0 && a->lane && a->lane[a->nLane - 1] >= lck::LANE_DOSE) return linCmtAdjObsDoseInd(ind, rows, n, a);
   // A record at the time of an event is not solved (no row): it reads the last row before it, of whose central amount
   // the events between leave the share keep (1 - drop, as for a row); what they add has no derivative
   const linCmtBind &wsp = linCmtBindGet(ind);
