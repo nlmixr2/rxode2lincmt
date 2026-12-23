@@ -6,6 +6,7 @@
 // One event moves the amounts and the infusion rates b at the time t:
 //   x+ = (1 - drop) x- + d e_cmt,   b+ = b- + r,   with d, drop, r and t functions of the lanes of its compartment;
 // between two events the amounts follow x' = K x + b, so a lane also enters through b while an infusion runs.
+#include "linCmtTape.h"
 #include <algorithm>
 #include <vector>
 
@@ -48,6 +49,29 @@ namespace lck {
     static const double *r1(const double *b, int z) { return b + 2 * (1 + z); }
     const double *r2(const double *b, int z, int y) const { return b + 2 * (1 + (m - mk) * (1 + z) + y); }
   };
+
+  // the records of a solve without an estimated dose parameter (their doses and rates hold f(), lag and length): events
+  // without lanes
+  inline void doseSeqOf(const std::vector<Rec>& R, int nSlot, DoseSeq& q) {
+    q.mk = q.m = nSlot;
+    q.seg.resize(R.size()); q.ev.clear(); q.rb.resize(2 * R.size());
+    auto put = [&](const Rec& r, int cmt, double d, bool drops) {
+      q.ev.emplace_back();
+      DoseEv& e = q.ev.back();
+      e.cmt = cmt; e.d = d; e.drops = drops;
+      if (drops) std::copy(r.drop, r.drop + 4, e.drop);
+    };
+    for (size_t k = 0; k < R.size(); ++k) {
+      const Rec& r = R[k];
+      DoseSeg& s = q.seg[k];
+      s.dt = r.dt; s.b = (int)k; s.off = r.off; s.ss = r.ss != 0 ? (int)k : -1; s.e0 = (int)q.ev.size();
+      q.rb[2 * k] = r.rd; q.rb[2 * k + 1] = r.rc;
+      const bool drops = hasDrop(r);
+      if (drops || (r.ss == 0 && r.amt != 0.0)) put(r, r.cmt, r.ss == 0 ? r.amt : 0.0, drops);
+      for (int i = 0; i < TAPE_N && r.ss == 0; ++i) if (r.more[i] != 0.0) put(r, i, r.more[i], false);
+      s.e1 = (int)q.ev.size();
+    }
+  }
 
   // x+(t) = D x-(t) + d at the time t of the event; at a fixed time next to it, with f the flow on either side,
   //   T_s+ = D (T_s- + t_s f-) + D_s x- + d_s - t_s f+
@@ -159,13 +183,21 @@ namespace lck {
       else if (r.type == DoseRec::RESET) held = 0;              // rxode2 turns every compartment on at a reset
       else if (r.type != DoseRec::STOP) held &= ~bit(r.cmt);    // and a dose its own
     }
+    // what of a stop's time depends on the solved length of the infusion of type (relative: in the logarithms)
+    void stopTimes(Inf& f, int type, double F) const {
+      const double len = clock - f.t0;
+      if (type == DoseRec::FIXED_RATE) f.t1[DOSE_F] = len / (relative ? 1.0 : F);
+      if (type != DoseRec::MODEL_RATE) return;          // length f amt / rate, f() possibly fixed, without a lane
+      f.t1[DOSE_RATE] = relative ? -len : -len / f.r;
+      f.t2[DOSE_RATE][DOSE_RATE] = 2.0 * len / (f.r * f.r);
+    }
     // the end of the infusion r.on started
     void stopOf(const DoseRec& r, DoseEv& e) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0};
       if (r.on < 0 || !inf[r.on].on) return;
       Inf f = inf[r.on];
       inf[r.on].on = false;
-      if (fixedRate[r.on]) f.t1[DOSE_F] = (clock - f.t0) / (relative ? 1.0 : val[r.cmt][DOSE_F]);
+      stopTimes(f, kind[r.on], val[r.cmt][DOSE_F]);
       addRate(f, -1.0);
       lanes(e, f.t1, f.t2, none, none);
     }
@@ -198,7 +230,7 @@ namespace lck {
       f.t0 = clock - age;
       addRate(f, 1.0);
       inf.push_back(f);
-      fixedRate.push_back(r.type == DoseRec::FIXED_RATE);
+      kind.push_back(r.type);
     }
     void stopAll() { off(-1); held = 0; }  // a steady state that replaces
     void event(const DoseRec& r) {
@@ -218,8 +250,8 @@ namespace lck {
         e.drop[r.cmt] = 1.0 - F * r.amt; m1[DOSE_F] = one * r.amt;
         lanes(e, lag, nullptr, d1, m1);
         break;
-      case DoseRec::OFF: e.drop[r.cmt] = 1.0; off(r.cmt); break;  // at its data time: rxode2 does not lag it
-      case DoseRec::ON: break;
+      case DoseRec::OFF: e.d = r.amt; e.drop[r.cmt] = 1.0; off(r.cmt); break;  // at its data time: no alag()
+      case DoseRec::ON: e.d = r.amt; break;             // an initial amount, or nothing
       case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); break;
       case DoseRec::STOP: stopOf(r, e); break;
       default:
@@ -228,7 +260,7 @@ namespace lck {
         lanes(e, lag, nullptr, none, none);
       }
       inf.push_back(r.type >= DoseRec::FIXED_RATE && r.type < DoseRec::STOP ? f : Inf());
-      fixedRate.push_back(r.type == DoseRec::FIXED_RATE);
+      kind.push_back(r.type);
       e.b1 = cur;
       for (double x : e.drop) e.drops = e.drops || x != 0.0;
       q.ev.push_back(e);
@@ -241,7 +273,7 @@ namespace lck {
       clock += dt;
     }
   private:
-    std::vector<char> fixedRate;
+    std::vector<int> kind;                              // per record: its type
   };
 }  // namespace lck
 #endif

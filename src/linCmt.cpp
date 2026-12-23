@@ -386,7 +386,7 @@ struct LinCmtDoseList {
   }
   // the kind of the dosing record r (raw record raw, compartment number cmt); false: one the list does not follow
   bool kind(int raw, int wh0, int whI, int cmt, lck::DoseRec& r) {
-    if (wh0 == EVID0_ONDOSE) r.type = lck::DoseRec::ON;
+    if (wh0 == EVID0_ONDOSE) { r.type = lck::DoseRec::ON; r.amt = 0.0; }
     else if (wh0 == EVID0_OFF) {  // rxode2 sets the amount of a turned-off compartment to its initial one
       rx_solve *rx = getRxSolve_();
       const double *ini = OPT(RXS(rx, op), inits);
@@ -4843,6 +4843,11 @@ static int linCmtAdjObsDoseInd(rx_solving_options_ind *ind, const void *rows, in
   const linCmtBind &wsp = linCmtBindGet(ind);
   LinCmtDoseList l{ind, {}, {}, true};
   if (_lcDoseRec == NULL) { a->why = 4; return 0; }
+  rx_solving_options *op = RXS(getRxSolve_(), op);
+  for (int c = 0; c < wsp.tapeN; ++c) {  // the initial amounts, before the first record
+    const double v = linCmtOriginIni0(ind, op, c);
+    if (v != 0.0) l.rec.push_back(lck::DoseRec{-1, lck::DoseRec::ON, c, v, 0.0, -1});
+  }
   for (int j = 0; a->nObs > 0 && j < a->obsRow[a->nObs - 1]; ++j)
     if (!l.add(j, wsp.tapeN, wsp.tapeOff)) { a->why = 4; return 0; }
   return linCmtAdjObsDose(rows, nt, l.rec.data(), (int)l.rec.size(), a);
