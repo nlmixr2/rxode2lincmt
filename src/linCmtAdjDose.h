@@ -167,7 +167,11 @@ namespace lck {
         if (r.on < 0 || !inf[r.on].on) break;
         f = inf[r.on];
         inf[r.on].on = false;
-        if (fixedRate[r.on]) f.t1[DOSE_F] = (clock - f.t0) / F;
+        if (kind[r.on] == DoseRec::FIXED_RATE) f.t1[DOSE_F] = (clock - f.t0) / F;
+        if (kind[r.on] == DoseRec::MODEL_RATE) {  // by the solved length f amt / rate: f() may be fixed, without a lane
+          f.t1[DOSE_RATE] = -(clock - f.t0) / f.r;
+          f.t2[DOSE_RATE][DOSE_RATE] = 2.0 * (clock - f.t0) / (f.r * f.r);
+        }
         addRate(f, -1.0);
         lanes(e, f.t1, f.t2, none, none);
         break;
@@ -177,7 +181,7 @@ namespace lck {
         lanes(e, lag, nullptr, none, none);
       }
       inf.push_back(r.type >= DoseRec::FIXED_RATE && r.type < DoseRec::STOP ? f : Inf());
-      fixedRate.push_back(r.type == DoseRec::FIXED_RATE);
+      kind.push_back(r.type);
       e.b1 = cur;
       for (double x : e.drop) e.drops = e.drops || x != 0.0;
       q.ev.push_back(e);
@@ -190,7 +194,7 @@ namespace lck {
       clock += dt;
     }
   private:
-    std::vector<char> fixedRate;
+    std::vector<int> kind;                              // per record: its type
   };
 }  // namespace lck
 #endif
