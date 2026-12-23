@@ -532,8 +532,7 @@ static double linCmtFwdRead(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_sol
   if (!d.s || (IND(ind, linCmtOriginIdx) < 0 && IND(ind, solvedIdx) < d.solved)) linCmtFwdStart(d, ind, op, m, oral);
   const int l = (int)(std::find(d.lane, d.lane + d.n, code) - d.lane);
   if (d.m != m || d.bad) return NA_REAL;
-  if (linCmtFwdStill(d, which2)) return 0.0;
-  if (l == d.n) return NA_REAL;
+  if (l == d.n) return linCmtFwdStill(d, which2) ? 0.0 : NA_REAL;  // the lanes hold no direction before moded
   if (idx >= (int)d.have.size() || !d.have[idx]) {
     const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
     if (!linCmtFwdTie(d, ind, op, idx, LinCmtAmtOps{lc, g, oral ? th(2 * ncmt) : 0.0, oral})) return NA_REAL;
