@@ -152,6 +152,12 @@ struct lcSim {
     }
   }
 
+  // the flag of a steady-state record's evid: ss + 20 is added to the amounts (ss = 2)
+  int ssFlag(int i) const {
+    if (ss[i] == 0) return 0;
+    return (ss[i] > 20 ? EVID0_SS2 : EVID0_SS) - EVID0_REGULAR;
+  }
+
   void fillRecords() {
     ix.resize(n);
     evid.assign(n, 0);
@@ -162,7 +168,7 @@ struct lcSim {
       if (doseCmt[i] >= 0) {
         int inf = doseRate[i] != 0.0;
         // an ss record carries rxode2's EVID0_SS flag, as the regimen scan reads it
-        evid[i] = lcSimEvid(doseCmt[i], inf) + (ss[i] != 0 ? EVID0_SS - EVID0_REGULAR : 0);
+        evid[i] = lcSimEvid(doseCmt[i], inf) + ssFlag(i);
         dose[i] = inf ? doseRate[i] : doseAmt[i];
         idose.push_back(i);
       }
@@ -277,7 +283,7 @@ struct lcSim {
   // a steady-state record: rxode2 switches the record's infusion on first,
   // then solves the steady state; returns whether the infusion was applied
   bool setupSs(int i, double *yp) {
-    ind.linSS = ss[i];
+    ind.linSS = ss[i] % 10;
     ind.doSS = ss[i] != 0;
     if (ss[i] == 0) return false;
     ind.linSStau = ssTau[i];
@@ -306,8 +312,13 @@ struct lcSim {
   // rxode2's extra advances at record i, from time xp; returns the time reached.
   // *ssDone: they include the record's steady state and dose.
   double runSteps(int i, double xp, double *yp, bool *ssDone) {
+    std::vector<double> found(neq, 0.0);  // the amounts a steady state is added to (ss + 20)
     for (int k = 0; k < steps.nrow(); k++) {
       if (steps(k, 0) != i) continue;
+      if (ss[i] > 20 && steps(k, 2) != 0 && !*ssDone) {
+        std::copy(yp, yp + neq, found.begin());
+        std::fill(yp, yp + neq, 0.0);
+      }
       ind.idx = (int)steps(k, 1);
       ind.doSS = (int)steps(k, 2);
       ind.linSS = (int)steps(k, 3);
@@ -328,6 +339,7 @@ struct lcSim {
       if (steps(k, 8) != 0.0) infRate[(int)steps(k, 9)] += steps(k, 8);
       else if (steps(k, 9) >= 0) yp[(int)steps(k, 9)] += steps(k, 10);
     }
+    for (int j = 0; j < neq; j++) yp[j] += found[j];
     ind.idx = i;
     ind.doSS = 0;
     ind.linSS = 0;
@@ -421,6 +433,11 @@ static bool lcSimShapeOk(int n, int m, int ncmt, int oral0, NumericMatrix theta,
   return shape && dims;
 }
 
+static bool lcSimSsOk(int ss) {
+  const int more = ss / 10;
+  return ss == 0 || (ss > 0 && ss % 10 >= 1 && ss % 10 <= 3 && (more == 0 || more == 2));
+}
+
 static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
                        NumericVector doseAmt, NumericVector doseRate,
                        NumericMatrix theta, IntegerMatrix calls, NumericVector linH,
@@ -436,7 +453,7 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
     Rcpp::stop("linCmtHostSim: inconsistent inputs");
   }
   for (int i = 0; i < n; i++) {
-    if (doseCmt[i] >= m || ss[i] < 0 || ss[i] > 3) {
+    if (doseCmt[i] >= m || !lcSimSsOk(ss[i])) {
       Rcpp::stop("linCmtHostSim: dose or steady state out of range at record %d", i + 1);
     }
   }
@@ -471,7 +488,8 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //'   passes (`NA` for the record's own); a 0 x 0 matrix for none
 //' @param linH finite-difference steps (length 7) for the FD methods
 //' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
-//'   repeated infusion, 3 repeated bolus) evaluated at that record
+//'   repeated infusion, 3 repeated bolus) evaluated at that record; 21 to 23
+//'   when it is added to the amounts (its solves are given in `steps`)
 //' @param ssTau,ssVar steady-state interval and infusion duration or bolus
 //'   amount per record
 //' @param ssCmt steady-state bolus compartment per record

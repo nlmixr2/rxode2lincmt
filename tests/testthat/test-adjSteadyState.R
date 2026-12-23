@@ -88,3 +88,39 @@ test_that("steady states at the first two records", {
   r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(first, second))
   expect_identical(r$adj$why, 4L)
 })
+
+test_that("a steady state that is added to the amounts, with iterations before its closed form", {
+  for (nm in c("P1", "IV2")) {
+    m <- .asTheta[[nm]]
+    for (amt in c(100, 0, -100)) {
+      s <- .asIterated(amt, 80)
+      s$ss[3, 1] <- 23L
+      own <- c(2, 2, 0, 0, 0, 0, 5, 24, 0, -1, 0)
+      before <- s$steps[2:4, ]
+      closed <- c(2, 2, 1, 3, 12, amt, 0, 12, 0, 0, 0)
+      after <- if (amt > 0) c(2, 2, 1, 0, 0, 0, 12, 24, 0, 0, amt) else s$steps[-1, ]
+      steps <- rbind(own, before, closed, after)
+      r <- .asFdCheck(m, s$ev, s$ss, paste(nm, amt), steps)
+      # the record's own advance, then its steady state
+      expect_identical(unname(r$tape$rows[r$tape$rows[, 1] == 2, 5]), c(0, 1))
+    }
+  }
+})
+
+test_that("a steady state added to another one that was iterated without a closed form is refused", {
+  m <- .asTheta$P1
+  ev <- data.frame(time = c(0, 5, 24, 24, 30, 50), cmt = c(0L, -1L, 0L, 0L, -1L, -1L), amt = c(500, 0, 100, 100, 0, 0))
+  ev$rate <- 0
+  ss <- .asSs("none", nrow(ev))
+  ss[3, ] <- list(3L, 12, 100, 0L)
+  ss[4, ] <- list(23L, 12, 100, 0L)
+  .iter <- function(rec) c(rec, rec, 1, 0, 0, 0, 0, 12, 0, 0, 100)
+  .closed <- function(rec) {
+    rbind(c(rec, rec, 1, 3, 12, 100, 0, 12, 0, 0, 0), c(rec, rec, 1, 0, 0, 0, 12, 24, 0, 0, 100))
+  }
+  first <- matrix(.iter(2), 40, 11, byrow = TRUE)
+  .why <- function(steps) .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), steps)$adj$why
+  expect_identical(.why(rbind(first, .closed(3))), 4L)
+  expect_identical(.why(rbind(first, .iter(3), .closed(3))), 4L)
+  expect_identical(.why(rbind(first, .closed(2), .iter(3), .closed(3))), 0L)
+})

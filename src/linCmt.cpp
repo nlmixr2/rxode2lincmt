@@ -498,8 +498,9 @@ typedef struct linCmtBind_s {
   int hessLast = -1; // record of the last second-order step taken
   int rateIdx = -1; // record whose interval's rate linCmtBcacheRate() cached last
   // adjoint tape (linCmtAdjTape): off by default, so a normal solve pays one branch per row
-  // tapeBad: a steady state the tape cannot follow (refused); tapeSkip: the solve just begun has no row; tapeIter: a
-  // steady state iterated without a closed form is running; tapeSs: the closed-form steady state waiting for its row
+  // tapeBad: a steady state the tape cannot follow (refused); tapeSkip: the solve just begun has no row; tapeIter: 1 +
+  // the record whose steady state was iterated without a closed form; tapeSs: the closed-form steady state waiting for
+  // its row
   int tapeOn = 0, tapeBad = 0, tapeSkip = 0, tapeIter = 0;
   int tapeOff = 0, tapeN = 0;  // compartment number of the first linCmt() amount, number of amounts
   lck::TapeSs tapeSs;
@@ -3937,7 +3938,8 @@ static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *in
   const lck::Rec k = linCmtTapeSsKind(ind, idx, &lagged);
   lck::TapeSs &p = wsp.tapeSs;
   if (k.ss != 0) {
-    if (wsp.tapeIter && k.carry) wsp.tapeBad = 1;  // added to an iterated steady state that has no row
+    // added to another record's iterated steady state, which has no row (iterations of its own may come first)
+    if (k.carry && wsp.tapeIter != 0 && wsp.tapeIter != idx + 1) wsp.tapeBad = 1;
     p = lck::TapeSs();
     p.on = 1; p.idx = idx; p.trans = m.trans; p.rec = k;
     std::copy(m.th, m.th + 2*m.ncmt + m.oral0, p.th);
@@ -3947,12 +3949,12 @@ static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *in
     p.rec.rd = m.oral0 && r[0] > 0.0 ? r[0] : 0.0;
     p.rec.rc = !m.oral0 ? r[0] : (p.rec.rd > 0.0 ? 0.0 : r[1]);
     p.none = k.ss == 1 ? k.amt <= 0.0 : !(p.rec.rd > 0.0 || p.rec.rc > 0.0);
-    wsp.tapeIter = lagged;  // a steady state whose dose follows after a lag (alag) is not followed
+    wsp.tapeIter = lagged ? idx + 1 : 0;  // a steady state whose dose follows after a lag (alag) is not followed
   } else if (p.on && p.idx == idx && (p.none || p.trough < 3)) {
     p.trough++;
   } else {
     p.on = 0;
-    wsp.tapeIter = 1;
+    if (wsp.tapeIter == 0) wsp.tapeIter = idx + 1;
   }
 }
 
