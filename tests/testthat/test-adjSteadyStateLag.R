@@ -2,8 +2,8 @@
 # takes the advances rxode2 takes: the closed form, a bolus's trough, the way to the record (the tail), then the doses
 # still to come, pushed between the records.
 
-# one advance of the script (`steps` of .linCmtHostSim()): record, idx, doSS, linSS, tau, var, start, end, then the event
-# that ends it: rate change, compartment, amount
+# one advance of the script (`steps` of .linCmtHostSim()): record, idx, doSS, linSS, tau, var, start, end, then the
+# event that ends it: rate change, compartment, amount
 .alStep <- function(rec, from, to, rate = 0, cmt = -1, amt = 0, doSS = 0, linSS = 0, tau = 0, var = 0) {
   c(rec, rec, doSS, linSS, tau, var, from, to, rate, cmt, amt)
 }
