@@ -57,7 +57,8 @@ test_that("the host field list keeps its released order", {
     "ind_linCmtOriginSS",
     "ind_linCmtOriginHist",
     "ind_linCmtOriginHistCap",
-    "ind_linCmtOriginHistW"
+    "ind_linCmtOriginHistW",
+    "ind_on"
   )
   .nm <- .rxode2lincmtHostFieldNames()
   # exactly the released 0.1.0 list: a row appended after a release breaks
