@@ -22,4 +22,8 @@ test_that("the host's steady-state doses: a fixed lag shorter and longer than th
   }
   # no positive amount: rxode2 iterates
   .check(.ss(1), "f(central)=-0.5", lag = FALSE)
+  # an infusion with a rate of zero
+  .zero <- list(.ahRec(0, 1, 40), .ahRec(2.2, 1, 60, rate = -2, ii = 3, ss = 1), .ahRec(5, 1, 30))
+  .check(.zero, "f(central)=(t<2)\ndur(central)=1", lag = FALSE)
+  .check(.zero, "f(central)=(t<2)\ndur(central)=1\nalag(central)=0.8", lag = FALSE)
 })
