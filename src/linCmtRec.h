@@ -20,6 +20,13 @@ namespace lck {
     else if (r.ss == 2) ssInfusion(dp, r.rd, r.rc, r.tinf, r.tau, x);
     else if (r.ss == 3) ssInfinite(dp.mc, r.rd, r.rc, x);
     else for (int i = 0; i < n; ++i) y[i] += d[i];
+    double dt[2], mult[2];
+    const int nt = r.ss != 0 ? tailSteps(r, dt, mult) : 0;
+    for (int k = 0; k < nt; ++k) {
+      T w[MS];
+      propagate(dp, x, mult[k] * r.rd, mult[k] * r.rc, dt[k], w);
+      for (int i = 0; i < n; ++i) x[i] = w[i];
+    }
     if (r.carry && r.ss != 0) for (int i = 0; i < n; ++i) y[i] += z[i];
   }
 

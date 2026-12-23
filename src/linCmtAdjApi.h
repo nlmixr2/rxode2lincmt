@@ -24,8 +24,8 @@ typedef struct {
   /* The initial amounts (cmt(0), also after a reset) are constants here: a caller whose cmt(0) depends on an
    * estimated parameter does not get that part of the derivative and must not use this entry (nlmixr2est does not). */
   int why;                 /* 0 ok; 1 bad arguments; 2 a dose in more than one compartment; 3 no tape; 4 an event or
-                              dose the sweep does not follow (a steady-state dose with a lag, or one that rxode2
-                              iterates without a closed form);
+                              dose the sweep does not follow (a steady state that rxode2 iterates without a closed
+                              form);
                               5 seed(); 6 the dosing records do not give the amounts of the solve.
                               4 also: complex rates (no real eigenbasis) and any result that would not be finite */
   /* Lanes >= 7 are dose parameters: 7 + 4 * compartment (depot first) + 0 f(), 1 alag(), 2 rate(), 3 dur(), behind the
