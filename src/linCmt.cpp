@@ -3077,14 +3077,14 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, const double *a, int n) {
 }
 
 // The amount *amt of the bolus or multiply at sorted position j into compartment c as the solve applied it: f() at the
-// record times the record's amount.  Every tape function reads it here.  false: an rxode2 that does not tell the f()
-// of a compartment that may have one.
+// record times the record's amount.  Every tape function reads it here.  false: rxode2 does not tell the f() (an older
+// one, for a compartment that may have one; or NA for this record).
 static inline bool linCmtTapeAmt(rx_solving_options_ind *ind, int j, int c, double *amt) {
   double f = 1.0;
   if (_lcDoseRec != NULL) _lcDoseRec(ind, j, &f);
   else if ((OPT(RXS(getRxSolve_(), op), linCmtOriginMask) & (1 << c)) != 0) return false;
   *amt = f * getDose(ind, IND(ind, ix)[j]);
-  return true;
+  return !std::isnan(*amt);
 }
 
 // The steady state's row, written at the next solve (record idx).  The records between are at its time: a bolus there
