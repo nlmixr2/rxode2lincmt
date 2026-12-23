@@ -467,8 +467,9 @@ static bool linCmtFwdTie(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solvi
   return true;
 }
 
-// which1 = -16: d (output) / d (dose parameter), which2 = (4*c + kind) * RX_LINCMT_ORIGIN_W2 + out, kind 0 f(),
-// 1 alag(), 2 rate(), 3 dur() of compartment c, out as for -9.  NA: not modeled, or a record the carry does not follow.
+// which1 = -16: d (output) / d (dose parameter), of f(), rate() and dur() in the logarithm (each dose with its own
+// value).  which2 = (4*c + kind) * RX_LINCMT_ORIGIN_W2 + out, kind 0 f(), 1 alag(), 2 rate(), 3 dur() of compartment c,
+// out as for -9.  NA: not modeled, or a record the carry does not follow.
 static double linCmtFwdRead(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solving_options_ind *ind,
                             rx_solving_options *op, int idx, const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
                             int ncmt, int oral, int trans, int which2) {

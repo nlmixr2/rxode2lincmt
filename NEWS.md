@@ -1,5 +1,13 @@
 # rxode2lincmt (development version)
 
+## New features
+
+- `linCmtB(which1 = -16)` gives the sensitivity of a `linCmt()` model to every modeled `f()`, `alag()`, `rate()` and
+  `dur()` at every kind of dosing record: bolus, infusions, overlapping infusions, replace, multiply, reset and steady
+  state (`ss = 1`, `2`, `3` and constant infusions).  Those of `rate()` and `dur()` did not exist, and that of `f()` was
+  wrong for infusions given by their rate.  It needs an rxode2 that has `rxode2LinCmtDoseRec()`; see
+  `.linCmtCapabilities()`.
+
 ## Performance
 
 - Solves of `linCmt()` without sensitivities keep the model's rates and
