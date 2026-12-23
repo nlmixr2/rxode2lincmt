@@ -20,6 +20,7 @@ namespace lck {
     else if (r.ss == 2) ssInfusion(dp, r.rd, r.rc, r.tinf, r.tau, x);
     else if (r.ss == 3) ssInfinite(dp.mc, r.rd, r.rc, x);
     else for (int i = 0; i < n; ++i) y[i] += d[i];
+    if (r.ss != 0 && r.off == OFF_SS) for (int i = dp.mc.oral; i < n; ++i) x[i] = T(0.0);
     if (r.carry && r.ss != 0) for (int i = 0; i < n; ++i) y[i] += z[i];
   }
 
