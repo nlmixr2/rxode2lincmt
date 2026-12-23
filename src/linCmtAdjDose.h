@@ -31,7 +31,7 @@ namespace lck {
     double t2[4][4] = {{0.0}};                          // second derivatives of the time (d and drop are linear)
     int b0 = 0, b1 = 0;                                 // the rates before and after (DoseSeq::rate)
     bool drops = false;                                 // any drop
-    int off0 = 0, off1 = 0;                             // turned-off compartments before and after (bit 0 depot, 1 central)
+    int off0 = 0, off1 = 0;                             // turned off before and after (bit 0 depot, 1 central)
   };
   // the events [e0, e1), a steady state (ss: its record, -1 without), then a step of dt at rates b
   struct DoseSeg { double dt = 0.0; int b = 0, e0 = 0, e1 = 0, ss = -1, off = 0; };
@@ -153,6 +153,12 @@ namespace lck {
     void off(int cmt) {                                 // the infusions into cmt (-1: all) end without a stop
       for (Inf& f : inf) if (f.on && (cmt < 0 || f.cmt == cmt)) { addRate(f, -1.0); f.on = false; }
     }
+    // the compartments on and off after record r
+    void turn(const DoseRec& r) {
+      if (r.type == DoseRec::OFF) held |= bit(r.cmt);
+      else if (r.type == DoseRec::RESET) held = 0;              // rxode2 turns every compartment on at a reset
+      else if (r.type != DoseRec::STOP) held &= ~bit(r.cmt);    // and a dose its own
+    }
     // the end of the infusion r.on started
     void stopOf(const DoseRec& r, DoseEv& e) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0};
@@ -199,9 +205,7 @@ namespace lck {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0}, lag[4] = {0.0, 1.0, 0.0, 0.0};
       DoseEv e;
       e.cmt = r.cmt; e.b0 = cur; e.off0 = held;
-      if (r.type == DoseRec::OFF) held |= bit(r.cmt);
-      else if (r.type == DoseRec::RESET) held = 0;              // rxode2 turns every compartment on at a reset
-      else if (r.type != DoseRec::STOP) held &= ~bit(r.cmt);    // and a dose its own
+      turn(r);
       e.off1 = held;
       double d1[4] = {0.0, 0.0, 0.0, 0.0}, m1[4] = {0.0, 0.0, 0.0, 0.0};
       const double F = val[r.cmt][DOSE_F], one = relative ? F : 1.0;
