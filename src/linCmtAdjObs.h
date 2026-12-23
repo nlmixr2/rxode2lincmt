@@ -454,13 +454,16 @@ namespace lck {
       r[1] = &row(k.tau - k.tinf, 0.0, 0.0);
       return 2;
     }
-    // a / b for the mode of a rate b; a rate of 0 that nothing feeds (no exchange with that compartment) holds nothing
-    static Num over(const Num& a, const Num& b) { return val(a) == 0.0 && val(b) == 0.0 ? Num(0.0) : a / b; }
-    void close(double tau, X& x) {
+    // a / b for the mode of a rate b.  A rate of 0 is a compartment without exchange: it is empty at steady state, and so
+    // are its derivatives and costates (lane), as in the forward solve.  Amounts that feed it have no steady state
+    static Num over(const Num& a, const Num& b, bool lane = true) {
+      return val(b) == 0.0 && (lane ? std::isfinite(val(a)) : val(a) == 0.0) ? Num(0.0) : a / b;
+    }
+    void close(double tau, X& x, bool lane) {
       const Tab& t = *row(tau, 0.0, 0.0).t;
       if (in.oral) x.d /= -Real<Num>::expm1(-s.ka * tau);
       for (int i = 0; i < n; ++i)
-        x.w[i] = over(x.w[i] + (in.oral ? c[i] * t.f2[i][D] * x.d : 0.0), -Real<Num>::expm1(s.mu[i] * tau));
+        x.w[i] = over(x.w[i] + (in.oral ? c[i] * t.f2[i][D] * x.d : 0.0), -Real<Num>::expm1(s.mu[i] * tau), lane);
     }
     void closeAdj(double tau, X& u) {
       const Tab& t = *row(tau, 0.0, 0.0).t;
@@ -480,8 +483,8 @@ namespace lck {
         St z = y;
         if (k.ss == 1 && pass == 0) add1(k.amt, k.cmt, z.x);
         for (int i = 0; i < nr && !(k.ss == 1 && pass == 0); ++i) { at[i] = z; forward(*r[i], z); }
-        if (pass == 0) { y.x = z.x; close(k.tau, y.x); }
-        if (pass == 1) for (int e = 0; e < m; ++e) { y.T[e] = z.T[e]; close(k.tau, y.T[e]); }
+        if (pass == 0) { y.x = z.x; close(k.tau, y.x, false); }
+        if (pass == 1) for (int e = 0; e < m; ++e) { y.T[e] = z.T[e]; close(k.tau, y.T[e], true); }
       }
     }
     void ssReverse(const Rec& k, const St *at, const St& y, Cs& u) {
@@ -503,7 +506,7 @@ namespace lck {
       const Num ka = s.ka;
       y = St();
       if (in.oral) y.x.d = k.rd / ka;
-      for (int j = 0; j < n; ++j) y.x.w[j] = over(-s.L[j][0] * (k.rd + k.rc), s.mu[j]);
+      for (int j = 0; j < n; ++j) y.x.w[j] = over(-s.L[j][0] * (k.rd + k.rc), s.mu[j], false);
       for (int e = 0; e < m; ++e) {
         if (e == dl) { y.T[e].d = -y.x.d / ka; continue; }  // the flow out of the depot stays rd
         for (int i = 0; i < n; ++i) {
