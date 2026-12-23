@@ -190,6 +190,11 @@ namespace {
       if (!std::isfinite(v[i])) return false;
     return true;
   }
+  // what the forward run alone tells: 6 the events do not give the solve's amounts, 4 a derivative that is not finite
+  int forwardWhy(const std::vector<double>& y, const double *end, const std::vector<double>& g) {
+    if (end && !sameAmounts(y, end)) return 6;
+    return allFinite(g.data(), g.size()) ? 0 : 4;
+  }
   // both runs over the events q; row: the step of every observation (-1: none); keep (NULL: 1): what the events between
   // that step and the observation leave of the central amount, so also of its derivatives; end (NULL: no check): the
   // solve's central amount after every step; got (NULL: not wanted): the one of the run
@@ -204,8 +209,8 @@ namespace {
     std::vector<double> y(end || got ? q.seg.size() : 0);
     k.run(row, w.g.data(), y.empty() ? nullptr : y.data());
     if (got) std::copy(y.begin(), y.end(), got);
-    if (end && !sameAmounts(y, end)) return 6;
-    if (!allFinite(w.g.data(), nw)) return 4;
+    const int bad = forwardWhy(y, end, w.g);
+    if (bad != 0) return bad;
     for (size_t i = 0; i < nw && keep; ++i) w.g[i] *= keep[i / q.m];
     if (!a->seed(a->ctx, w.g.data(), w.wH.data(), w.wA.data())) return 5;
     for (size_t o = 0; o < row.size() && keep; ++o) {
@@ -397,6 +402,20 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   return r;
 }
 
+namespace {
+  // every event of the test hook's matrix has a type, a compartment of the model and, as on, an earlier event
+  bool eventsOk(SEXP ev, int nCmt) {
+    const int n = Rf_nrows(ev);
+    const double *m = REAL(ev);
+    for (int e = 0; e < n; ++e) {
+      const double type = m[n + e], cmt = m[2 * n + e], on = m[5 * n + e];
+      const bool kind = type >= 0 && type <= lck::DoseRec::STOP, into = cmt >= 0 && cmt < nCmt;
+      if (!(kind && into && on >= -1 && on < e)) return false;
+    }
+    return true;
+  }
+}  // namespace
+
 // Test hook of linCmtAdjObs with dose lanes: ev: matrix with the columns at (0-based step it comes before), type,
 // cmt, amt, rate, on (0-based row of ev, -1); dt [step]; one observation per step.
 // list(g, H, p, central amount per step)
@@ -405,17 +424,13 @@ extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEX
   const int nL = Rf_length(lane), n = Rf_length(dt), nE = Rf_nrows(ev);
   if (Rf_length(val) != nL || Rf_length(wH) != n || Rf_length(wA) != n * nL || Rf_ncols(ev) != 6)
     (Rf_error)("lcAdjObsDose: arguments of the wrong length");
-  for (int e = 0; e < nE; ++e) {
-    const double *m = REAL(ev);
-    const bool type = m[nE + e] >= 0 && m[nE + e] <= lck::DoseRec::STOP;
-    const bool cmt = m[2 * nE + e] >= 0 && m[2 * nE + e] < INTEGER(ncmt)[0] + INTEGER(oral)[0];
-    if (!(type && cmt && m[5 * nE + e] >= -1 && m[5 * nE + e] < e)) (Rf_error)("lcAdjObsDose: bad event");
-  }
+  if (!eventsOk(ev, INTEGER(ncmt)[0] + INTEGER(oral)[0])) (Rf_error)("lcAdjObsDose: bad event");
   linCmtAdjObsArgs a = linCmtAdjObsArgs();
   a.ncmt = INTEGER(ncmt)[0]; a.oral = INTEGER(oral)[0]; a.trans = INTEGER(trans)[0];
   a.th = REAL(th); a.nLane = nL; a.lane = INTEGER(lane); a.laneVal = REAL(val); a.nObs = n;
   int mk = 0;
-  if (!modelOk(&a) || Rf_length(th) != 2 * a.ncmt + a.oral || !doseLanesOk(&a, &mk)) (Rf_error)("lcAdjObsDose: bad model or lanes");
+  const bool shape = modelOk(&a) && Rf_length(th) == 2 * a.ncmt + a.oral;
+  if (!shape || !doseLanesOk(&a, &mk)) (Rf_error)("lcAdjObsDose: bad model or lanes");
   SEXP r = PROTECT(Rf_allocVector(VECSXP, 4));
   {
     ObsHook o{REAL(wH), REAL(wA), std::vector<double>(), n, nL};
