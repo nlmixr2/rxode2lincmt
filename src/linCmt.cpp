@@ -3431,6 +3431,14 @@ static inline void linCmtBrateAfterSet(linCmtBind &wsp, rx_solving_options_ind *
   wsp.rateAfterHave[idx] = 1;
 }
 
+// The calc_lhs pass of a first record that was advanced (a steady state); in
+// the output pass, which looks the same, ind->linCmtAlast is NULL
+static inline bool linCmtBseqFirst(const linCmtBind &wsp, rx_solving_options_ind *ind,
+                                   int idx, int solved, bool lhs) {
+  return lhs && idx == 0 && solved == 0 && wsp.seqRec == 0 &&
+    IND(ind, linCmtAlast) != NULL;
+}
+
 // Follow rxode2 through the subject's solve, at every value call of a record
 // it has not finished: an advance, or the calc_lhs pass after the record's own
 // events (_rxFlag 11), whose rates the lag reads need later.  A record without
@@ -3440,10 +3448,7 @@ static inline void linCmtBseqNote(linCmtBind &wsp, rx_solving_options_ind *ind,
                                   rx_solving_options *op, int idx, int m) {
   const int solved = max2(IND(ind, solvedIdx), 0);
   const bool lhs = IND(ind, _rxFlag) == 11;
-  // the calc_lhs pass of a first record that was advanced (a steady state); in
-  // the output pass, which looks the same, ind->linCmtAlast is NULL
-  const bool first = lhs && idx == 0 && solved == 0 && wsp.seqRec == 0 &&
-    IND(ind, linCmtAlast) != NULL;
+  const bool first = linCmtBseqFirst(wsp, ind, idx, solved, lhs);
   if (first) wsp.seqFirstDone = true;
   if (!first && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx) return;
   const bool start = IND(ind, linCmtOriginIdx) == -1;
