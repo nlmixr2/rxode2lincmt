@@ -3076,6 +3076,17 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, const double *a, int n) {
   if (own && !w.rec.carry) wsp.tape.back() = w; else wsp.tape.push_back(w);
 }
 
+// The amount *amt of the bolus or multiply at sorted position j into compartment c as the solve applied it: f() at the
+// record times the record's amount.  Every tape function reads it here.  false: an rxode2 that does not tell the f()
+// of a compartment that may have one.
+static inline bool linCmtTapeAmt(rx_solving_options_ind *ind, int j, int c, double *amt) {
+  double f = 1.0;
+  if (_lcDoseRec != NULL) _lcDoseRec(ind, j, &f);
+  else if ((OPT(RXS(getRxSolve_(), op), linCmtOriginMask) & (1 << c)) != 0) return false;
+  *amt = f * getDose(ind, IND(ind, ix)[j]);
+  return true;
+}
+
 // The steady state's row, written at the next solve (record idx).  The records between are at its time: a bolus there
 // is already in a, so it comes off the steady state (the next row's dose then holds it); an infusion start or stop only
 // moves the rates, observations (evid 0, 2) read it; anything else there is refused
@@ -3089,27 +3100,19 @@ static inline void linCmtTapeSsClose(linCmtBind &wsp, rx_solving_options_ind *in
     int wh, cmt, wh100, whI, wh0;
     getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
     if (ev >= 100 && (whI == EVIDF_INF_RATE || whI == EVIDF_INF_DUR)) continue;
-    const bool bolus = ev >= 100 && whI == EVIDF_NORMAL && wh0 == EVID0_REGULAR;
-    if (bolus && cmt >= off && cmt - off < n) ss[cmt - off] -= getDose(ind, raw);
+    const int c = cmt - off;
+    const bool bolus = ev >= 100 && whI == EVIDF_NORMAL && wh0 == EVID0_REGULAR && c >= 0 && c < n;
+    double amt = 0.0;
+    if (bolus && linCmtTapeAmt(ind, j, c, &amt)) ss[c] -= amt;
     else wsp.tapeBad = 1;
   }
   linCmtTapeSsRow(wsp, ss, n);
 }
 
-// The factor *m of the multiply at sorted position j into compartment c as the solve applied it: f() times the record's
-// amount.  false: an rxode2 that does not tell the f() of a compartment that may have one.
-static inline bool linCmtTapeMult(rx_solving_options_ind *ind, int j, int c, double *m) {
-  double f = 1.0;
-  if (_lcDoseRec != NULL) _lcDoseRec(ind, j, &f);
-  else if ((OPT(RXS(getRxSolve_(), op), linCmtOriginMask) & (1 << c)) != 0) return false;
-  *m = f * getDose(ind, IND(ind, ix)[j]);
-  return true;
-}
-
 // What the records between the previous tape row (record from) and this one (to) leave of each amount, as
 // lck::Rec::drop (the share removed): a reset (EVID 3) of (from, to], a replace, multiply or compartment off of
 // [from, to), since a record's own replace or multiply applies after its row and a reset before it.  Everything
-// added (doses, replaced values) is the row's dose: before - (1 - drop) after.  false: linCmtTapeMult() cannot tell.
+// added (doses, replaced values) is the row's dose: before - (1 - drop) after.  false: linCmtTapeAmt() cannot tell.
 static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to, int n, int off, lck::Rec &rec) {
   double keep[lck::TAPE_N] = {1.0, 1.0, 1.0, 1.0};
   for (int j = from; j <= to; ++j) {
@@ -3121,7 +3124,7 @@ static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to,
     const int c = cmt - off;
     if (c < 0 || c >= n) continue;
     double m = whI == EVIDF_REPLACE || wh0 == EVID0_OFF ? 0.0 : 1.0;
-    if (m != 0.0 && whI == EVIDF_MULT && !linCmtTapeMult(ind, j, c, &m)) return false;
+    if (m != 0.0 && whI == EVIDF_MULT && !linCmtTapeAmt(ind, j, c, &m)) return false;
     keep[c] *= m;
   }
   for (int c = 0; c < n; ++c) rec.drop[c] = 1.0 - keep[c];
