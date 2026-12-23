@@ -314,6 +314,7 @@ typedef struct linCmtBind_s {
   std::vector<double> hessEv; // a restored row's Hessians at its own amounts (hessCur = -2)
   std::vector<unsigned char> hessHave;
   std::vector<double> hessCen; // central amount each step ended with, before the record's dose
+  std::vector<double> hessTh; // the parameters of each step (7 per record)
   int hessStride = 0, hessCur = -1;
   // offsets of the which1 = -20 / -21 reads in the record's Hessian block (-1: out of range), per
   // model shape key = 2*ncmt + oral0 (the read is the cheapest call a model makes: no divisions)
@@ -453,6 +454,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.hessEv.swap(b->hessEv);
       keep.hessHave.swap(b->hessHave);
       keep.hessCen.swap(b->hessCen);
+      keep.hessTh.swap(b->hessTh);
       keep.hessStride = b->hessStride;
       keep.hessCur = b->hessCur;
       keep.hessLast = b->hessLast;
@@ -1849,8 +1851,9 @@ static inline void linCmtOriginLagStep(stan::math::linCmtStan &lc, const double 
 }
 
 // Move `v` to the parameters `th`, from the rows O as they were when the
-// parameters changed.  A relative difference below 1e-9 is the rounding of the
-// scaled finite-difference parameters, not a change.
+// parameters changed (NULL: the change moves with the dose, no difference).  A
+// relative difference below 1e-9 is the rounding of the scaled finite-difference
+// parameters, not a change.
 static inline void linCmtVaryTo(stan::math::linCmtStan &lc, linCmtVary &v,
                                 const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans,
                                 const double *O, int m) {
@@ -1860,7 +1863,7 @@ static inline void linCmtVaryTo(stan::math::linCmtStan &lc, linCmtVary &v,
     same = same && std::fabs(th(k, 0) - v.th[k]) <= 1e-9*std::fabs(th(k, 0));
   }
   if (v.have != 0.0 && same) return;
-  if (v.have != 0.0) {
+  if (v.have != 0.0 && O != NULL) {
     Eigen::Matrix<double, Eigen::Dynamic, 1> th0(n), a(m), d0(m), d1(m);
     for (int k = 0; k < n; ++k) th0(k, 0) = v.th[k];
     const Eigen::Matrix<double, Eigen::Dynamic, 2> g0 =
@@ -1903,8 +1906,11 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
     if (lj != NULL) std::fill(lj, lj + m*7, 0.0);
     vary = linCmtVary();
   }
-  // before the doses are booked: one at the change is delayed under the new parameters
-  if ((int)th.size() == 2*ncmt + oral0) linCmtVaryTo(lc, vary, th, trans, O, m);
+  // before the doses are booked: one at the change is delayed under the new parameters.  The
+  // passes of a steady state meet at an infusion's start or stop, which moves with the lag.
+  if ((int)th.size() == 2*ncmt + oral0) {
+    linCmtVaryTo(lc, vary, th, trans, IND(ind, doSS) ? NULL : O, m);
+  }
   for (int j = 0; j < m; ++j) {
     double sum = linCmtOriginIniAmt(ind, op, P, m, j);
     for (int q = 0; q < m; ++q) sum += O[q*st + j];
@@ -3277,12 +3283,14 @@ static inline double *linCmtBhessSlot(linCmtBind &wsp, int idx, int ncmt, int or
     wsp.hessHist.clear();
     wsp.hessHave.clear();
     wsp.hessCen.clear();
+    wsp.hessTh.clear();
     wsp.hessStride = stride;
   }
   if ((int)wsp.hessHave.size() <= idx) {
     wsp.hessHist.resize((size_t)(idx + 1)*stride, 0.0);
     wsp.hessHave.resize(idx + 1, 0);
     wsp.hessCen.resize(idx + 1, 0.0);
+    wsp.hessTh.resize((size_t)(idx + 1)*7, 0.0);
   }
   return &wsp.hessHist[(size_t)idx*stride];
 }
@@ -3320,8 +3328,8 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
     return;
   }
   // Has a dose or a reset at this time changed the central amount since the
-  // step?  The concentration's Hessian reads it, so a step of length 0 then
-  // gives the Hessians of the amounts as they are now.
+  // step, or does this record have another volume?  The concentration's Hessian
+  // reads both, so a step of length 0 then gives the Hessians as they are now.
   int m = ncmt + oral0, n = 2*ncmt + oral0;
   const double *H = NULL;
   if (from >= 0) {
@@ -3333,7 +3341,11 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
   // rxode2 adds a dose to the row of the record it stepped to, so the amount the
   // step ended with is the kept one, not getAdvan(from)
   double central = from < 0 ? 0.0 : wsp.hessCen[from];
-  if ((getAdvan(idx))[oral0] == central || !linCmtSensIsAD(RXS(rx, sensType))) {
+  bool same = (getAdvan(idx))[oral0] == central;
+  for (int i = 0; from >= 0 && same && i < (int)theta.size(); ++i) {
+    same = linCmtSameBits(theta(i), wsp.hessTh[(size_t)from*7 + i]);
+  }
+  if (same || !linCmtSensIsAD(RXS(rx, sensType))) {
     wsp.hessCur = from < 0 ? idx : from;
     return;
   }
@@ -3348,10 +3360,14 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
   wsp.hessCur = -2;
 }
 
-// Is record idx one of rxode2's steady-state dosing records?
+// Is record idx one of rxode2's steady-state dosing records?  Only an encoded
+// dose (evid >= 100) has a wh0: the start record rxode2 adds when a subject's
+// data begin after time 0 (evid 9) would read as EVID0_SS0.
 static inline bool linCmtSsAt(rx_solving_options_ind *ind, int idx) {
   int wh, cmt, wh100, whI, wh0;
-  getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
+  const int evid = getEvid(ind, IND(ind, ix)[idx]);
+  if (evid < 100) return false;
+  getWh(evid, &wh, &cmt, &wh100, &whI, &wh0);
   return wh0 == EVID0_SS || wh0 == EVID0_SS0 || wh0 == EVID0_SS2 || wh0 == EVID0_SS20 ||
     wh0 == EVID0_SSINF;
 }
@@ -3534,6 +3550,7 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   lcb.lc.linCmtFwdHess(th0, Hprev, true, lcb.fx, lcb.J, slot, slot + (size_t)m*n*n);
   wsp.hessHave[idx] = 1;
   wsp.hessCen[idx] = lcb.fx(oral0);
+  memcpy(&wsp.hessTh[(size_t)idx*7], wsp.hessTheta, sizeof(wsp.hessTheta));
   wsp.hessCur = idx;
   wsp.hessLast = idx;
   return true;

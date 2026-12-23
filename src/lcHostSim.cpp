@@ -158,7 +158,7 @@ struct lcSim {
     dose.assign(n, 0.0);
     for (int i = 0; i < n; i++) {
       ix[i] = i;
-      if (doseCmt[i] == -3) evid[i] = 3;
+      if (doseCmt[i] == -3 || doseCmt[i] == -9) evid[i] = -doseCmt[i];
       if (doseCmt[i] >= 0) {
         int inf = doseRate[i] != 0.0;
         // an ss record carries rxode2's EVID0_SS flag, as the regimen scan reads it
@@ -452,7 +452,8 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //'
 //' @param t record times (sorted)
 //' @param doseCmt linCmt state receiving the record's dose (0 = depot when
-//'   oral, else central), -1 for an observation, or -3 for a reset (EVID 3)
+//'   oral, else central), -1 for an observation, -3 for a reset (EVID 3), or -9
+//'   for the start record rxode2 adds before data that begin after time 0
 //' @param doseAmt bolus amount (0 for none)
 //' @param doseRate infusion rate change at the record (0 for none)
 //' @param theta numeric matrix, one row of (p1, v1, p2, p3, p4, p5, ka) per

@@ -11,7 +11,8 @@
 #'
 #' @param t record times (sorted)
 #' @param doseCmt linCmt state receiving the record's dose (0 = depot when
-#'   oral, else central), -1 for an observation, or -3 for a reset (EVID 3)
+#'   oral, else central), -1 for an observation, -3 for a reset (EVID 3), or -9
+#'   for the start record rxode2 adds before data that begin after time 0
 #' @param doseAmt bolus amount (0 for none)
 #' @param doseRate infusion rate change at the record (0 for none)
 #' @param theta numeric matrix, one row of (p1, v1, p2, p3, p4, p5, ka) per

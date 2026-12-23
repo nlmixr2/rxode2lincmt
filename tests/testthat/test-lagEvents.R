@@ -284,3 +284,48 @@ test_that("the concentration Hessian at a dose's time is of the amounts after th
     }
   }
 })
+
+test_that("a steady-state dose after rxode2's start record (evid 9) keeps its own record", {
+  for (.oral0 in 0:1) {
+    .p <- .hsPar(1L, .oral0)
+    .s <- function(lag) {
+      list(
+        ev = .leEv(c(0, 4, 4, 5), c(-9L, 0L, -1L, -1L)),
+        ss = data.frame(type = c(0L, 3L, 0L, 0L), tau = 0, var = 0, cmt = 0L),
+        steps = rbind(
+          .leStep(1, 0, 4),
+          .leStep(1, 0, 1, 0, 0, 50, doSS = 1, linSS = 3, tau = 6, var = 50),
+          .leStep(1, 0, 6 - lag, doSS = 1),
+          .leStep(3, 4, 4 + lag, 0, 0, 50)
+        )
+      )
+    }
+    .v <- .leRun(.s(0.4), .p, 1L, .oral0, cbind(c(-9L, -21L), c(7L, 0L)), ndiff = 255L)[3:4, ]
+    .lag <- .leFd(function(d) .leRun(.s(0.4 + d), .p, 1L, .oral0, cbind(-1L, -1L))[3:4, 1], 1e-2)
+    .cl <- .leFd(
+      function(d) {
+        .q <- .p
+        .q[1] <- .q[1] + d
+        .leRun(.s(0.4), .q, 1L, .oral0, cbind(-2L, 0L))[3:4, 1]
+      },
+      1e-2
+    )
+    expect_equal(.v[, 1], .lag, tolerance = 1e-6)
+    expect_equal(.v[, 2], .cl, tolerance = 1e-6)
+  }
+})
+
+test_that("the Hessian of a record tied with one of other parameters is of its own volume", {
+  .p <- .hsPar(1L, 0L)
+  .ev <- .leEv(c(0, 2, 2, 2, 3), c(0L, -1L, -1L, -1L, -1L), c(100, 0, 0, 0, 0))
+  .run <- function(p, w, nd = 127L) {
+    .th <- .hsTheta(p, 5L)
+    .th[3, 1:2] <- .th[3, 1:2] + c(1.5, 12)
+    .leRun(list(ev = .ev), .th, 1L, 0L, w, mask = 0L, ndiff = nd)
+  }
+  .h <- .run(.p, cbind(-21L, c(0L, 1L, 7L, 8L)), 255L)
+  .fd <- lapply(1:2, function(j) {
+    .leFd(function(d) .run(replace(.p, j, .p[j] + d), cbind(-2L, 0:1)), 1e-2)
+  })
+  expect_equal(.h, cbind(.fd[[1]][, 1], .fd[[2]][, 1], .fd[[1]][, 2], .fd[[2]][, 2]), tolerance = 1e-6)
+})

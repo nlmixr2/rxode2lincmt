@@ -39,7 +39,8 @@
 \item{t}{record times (sorted)}
 
 \item{doseCmt}{linCmt state receiving the record's dose (0 = depot when
-oral, else central), -1 for an observation, or -3 for a reset (EVID 3)}
+oral, else central), -1 for an observation, -3 for a reset (EVID 3), or -9
+for the start record rxode2 adds before data that begin after time 0}
 
 \item{doseAmt}{bolus amount (0 for none)}
 

@@ -126,7 +126,8 @@
   steady-state dose use that dose's steady state when the first record is a
   steady-state dose too (#58).
 - At a dose into the central compartment the concentration Hessian (`-21`) is
-  that of the amounts after the dose, as the value is (#58).
+  that of the amounts after the dose, as the value is; at a record tied with one
+  of another volume it is that of the record's own volume (#58).
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at
