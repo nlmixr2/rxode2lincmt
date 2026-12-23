@@ -3070,7 +3070,8 @@ static inline int linCmtTapeApplied(rx_solving_options_ind *ind, int j, double *
 // What the records between the previous tape row (record from) and this one (to) leave of each amount, as
 // lck::Rec::drop (the share removed): a reset (EVID 3) of (from, to], a replace, multiply or compartment off of
 // [from, to), since a record's own replace or multiply applies after its row and a reset before it.  Everything
-// added (doses, replaced values) is the row's dose: before - (1 - drop) after.  false: linCmtTapeApplied() does not know.
+// added (doses, replaced values) is the row's dose: before - (1 - drop) after.  false: a record of which
+// linCmtTapeApplied() does not know.
 static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to, int n, int off, lck::Rec &rec) {
   double keep[lck::TAPE_N] = {1.0, 1.0, 1.0, 1.0};
   for (int j = from; j <= to; ++j) {
