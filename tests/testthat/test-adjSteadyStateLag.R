@@ -87,6 +87,18 @@ test_that("a lagged steady-state infusion, over before the record or still runni
   }
 })
 
+test_that("doses pushed into the interval up to a steady-state record", {
+  s <- .alCase(0L, NA, 7)
+  for (nm in c("P1", "IV2")) {
+    # two of them between the records at 5 and 24 h; the steady state starts afresh, with or without a lag
+    more <- rbind(.alStep(2, 5, 9, cmt = 0, amt = 100), .alStep(2, 9, 13, cmt = 0, amt = 100), .alStep(2, 13, 24))
+    .asFdCheck(.asTheta[[nm]], s$ev, s$ss, paste(nm, "lagged"), rbind(more, s$steps))
+    ss <- s$ss
+    ss[3, ] <- list(3L, 12, 500, 0L)
+    .asFdCheck(.asTheta[[nm]], s$ev, ss, nm, more)
+  }
+})
+
 test_that("a lagged steady state that does not end where its tail ends is refused", {
   m <- .asTheta$P1
   s <- .alCase(0L, NA, 7)
