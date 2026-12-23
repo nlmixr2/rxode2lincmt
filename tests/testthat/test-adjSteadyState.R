@@ -67,17 +67,12 @@ test_that("a steady state that is not that of its dose is refused", {
   }
 })
 
-test_that("a constant steady-state infusion with a rate of zero", {
-  for (nm in c("P1", "IV2")) {
-    m <- .asTheta[[nm]]
-    s <- .asIterated(0, 80)
-    s$ss[3, ] <- list(1L, 0, 0, 0L)
-    # rxode2's passes run at the infusion's stop record, not at the dose's
-    s$steps[, 2] <- 5
-    s$steps[1, 4:6] <- c(1, 0, 0)
-    r <- .asFdCheck(m, s$ev, s$ss, nm, s$steps)
-    expect_identical(unname(r$tape$rows[r$tape$rows[, 5] == 3, 1]), 2)
-  }
+test_that("passes that run at another record belong to the steady-state dose", {
+  # as those of an infusion, at its stop record
+  s <- .asIterated(-100, 80)
+  s$steps[, 2] <- 5
+  r <- .asFdCheck(.asTheta$P1, s$ev, s$ss, "P1", s$steps)
+  expect_identical(unname(r$tape$rows[r$tape$rows[, 5] != 0, 1]), 2)
 })
 
 test_that("steady states at the first two records", {
