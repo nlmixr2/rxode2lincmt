@@ -10,18 +10,9 @@
 character vector of capability names
 }
 \description{
-The costate-sweep entry points exist since the first version of the sweep; later fixes change what a host may
-ask of them without adding an entry point.  A host that needs one of them asks here.
-}
-\details{
 \itemize{
-\item \code{"etaOrder1"}: the direction carry takes the first-order selector (\code{which1 = -29}): the model declares it reads
-no second-order carry value, so a first-order pass is run.
-\item \code{"sameTimeObs"}: an observation at the time of a dose record (or at an infusion stop), with no tape row of its
-own, is seeded on the last row at or before it.
-\item \code{"adjSteadyState"}: the adjoint tape has rows for closed-form steady-state doses (\code{ss = 1}, \code{ss = 2}).
-\item \code{"adjEvents"}: the adjoint tape and sweep take reset, replace and multiply records and doses into any
-compartment.
+\item \code{"doseSens"}: \code{linCmtB(which1 = -16)} gives the sensitivity to every modeled \code{f()}, \code{alag()}, \code{rate()} and \code{dur()}
+of a linear compartment (listed only with an rxode2 that tells the \code{f()} and the interval of a dosing record).
 }
 }
 \examples{
