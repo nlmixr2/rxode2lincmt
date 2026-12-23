@@ -231,3 +231,36 @@ test_that("the concentration Hessian at a dose's time follows the dose", {
     }
   }
 })
+
+# rxode2 evaluates the initial amounts again at a reset: the records before it keep their sensitivities
+
+test_that("a reset with an initial amount in the model keeps the sensitivities of the records before it", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  .call <- function(w1, w2) {
+    sprintf("linCmtB(rx__PTR__, t, 2, 1, 1, %d, %d, 1, cl, v, 0, 0, 0, 0, ka)", w1, w2)
+  }
+  .new <- "doseSens" %in% .linCmtCapabilities()
+  m <- rxode2::rxode2(paste(
+    c(
+      "cl <- exp(0.5)",
+      "v <- exp(3)",
+      "ka <- exp(0.1)",
+      "f(central) <- fd",
+      "central(0) <- a0",
+      paste0("cp <- ", .call(-1, -1)),
+      paste0("dbio <- ", .call(-10, 15), " / fd"),
+      if (.new) paste0("dnew <- ", .call(-16, 39), " / fd")
+    ),
+    collapse = "\n"
+  ))
+  ev <- data.frame(time = c(0, 0.5, 1, 2, 2, 3), evid = c(1, 0, 0, 3, 0, 0), amt = c(40, 0, 0, 0, 0, 0), cmt = 2)
+  .solve <- function(fd) {
+    as.data.frame(rxode2::rxSolve(m, c(fd = fd, a0 = 48.9), ev, returnType = "data.frame", addDosing = FALSE))
+  }
+  r <- .solve(0.7)
+  .fd <- (.solve(0.701)$cp - .solve(0.699)$cp) / 2e-3
+  expect_gt(max(abs(.fd)), 1)
+  expect_equal(r$dbio, .fd, tolerance = 1e-7)
+  if (.new) expect_equal(r$dnew, .fd, tolerance = 1e-7)
+})
