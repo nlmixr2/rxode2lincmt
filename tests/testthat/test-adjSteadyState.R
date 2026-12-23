@@ -98,6 +98,12 @@ test_that("steady states at the first two records", {
   # and iterated only, in few passes (a low maxSS)
   r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(.closed(0, 0), passes[1:2, ]))
   expect_identical(r$adj$why, 4L)
+  # the first one iterated only, the closed form of the second one at another record
+  first <- passes
+  first[, 1:2] <- 0
+  ss$type <- c(3L, 3L, 0L, 0L, 0L)
+  r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(first, .closed(1, 3)))
+  expect_identical(r$adj$why, 4L)
 })
 
 test_that("a steady state that is added to the amounts, with iterations before its closed form", {
