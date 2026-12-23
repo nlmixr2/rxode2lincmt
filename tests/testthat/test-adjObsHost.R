@@ -100,7 +100,7 @@ test_that("steady state with central switched off: only the depot fills, forward
                               lapply(.obs, .x, evid = 0, cmt = "central")))
       .ev <- .ev[order(.ev$time), ]
       .info <- paste("ss", .ss, "rate", .rate)
-      adjHostArm(rxode2::.rxode2ptrs(), 1L, 1L, .par[c("cl", "v", "ka")], c(0L, 1L, 6L), c(0, 0, 0))
+      adjHostArm(rxode2::.rxode2ptrs(), 1L, 1L, .par[c("cl", "v", "ka")], c(0L, 1L, 2L), c(0, 0, 0))
       .l <- .solve(.ml, .par, .ev)
       .r <- adjHostDisarm()
       .o <- .solve(.mo, .par, .ev)
