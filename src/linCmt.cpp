@@ -4020,9 +4020,9 @@ extern "C" int linCmtTapeSsOk(const lck::TapeRow *w, const lck::TapeSs *p, int n
 
 // The row of a closed-form steady-state record, written once the next solve starts: no interval (dt = 0), its end the
 // amounts the solve had right behind the record, so an observation at the dose's time reads it.  It replaces the
-// record's own row (the advance to the dose) for ss = 1 and follows it for a carried steady state.  Records at its time
-// act in the order of the solve: those behind it belong to the next row; those before a carried one (without an own
-// row) get a row of no length that ends with the solve's amounts before the steady state.
+// record's own rows (the advances to the dose) for ss = 1 and follows them for a carried steady state.  Records at its
+// time act in the order of the solve: those behind it belong to the next row; those before a carried one (without an
+// own row) get a row of no length that ends with the solve's amounts before the steady state.
 static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int n,
                                    int oral0) {
   lck::TapeRow w = lck::TapeRow();
