@@ -172,3 +172,115 @@ test_that("nothing before a reset is left in the reads at the reset's time", {
   .w <- .leRun(list(ev = .one), .p, 1L, 1L, .r[5:6, ], ndiff = 255L)
   expect_equal(.v[7, 5:6], .w[3, ], tolerance = 1e-12)
 })
+
+test_that("successive steady-state doses keep their own state at a tied record", {
+  # ss boluses with ii 6 and 12 and another one, each with an observation after it
+  # at its time; the first two are records 0 and 1
+  for (.oral0 in 0:1) {
+    .p <- .hsPar(1L, .oral0)
+    .ev <- .leEv(c(0, 10, 10, 11, 20, 20, 24), c(0L, 0L, -1L, -1L, 0L, -1L, -1L))
+    .s <- function(lag) {
+      .one <- function(rec, prev, time, amt, tau) {
+        .x <- if (time > prev) .leStep(rec, prev, time)
+        rbind(
+          .x,
+          .leStep(rec, 0, 1, 0, 0, amt, doSS = 1, linSS = 3, tau = tau, var = amt),
+          if (lag > 0) .leStep(rec, 0, tau - lag, doSS = 1)
+        )
+      }
+      .st <- rbind(.one(0, 0, 0, 30, 6), .one(1, 0, 10, 60, 12), .one(4, 11, 20, 45, 8))
+      # the lagged doses themselves, pushed into the next interval
+      if (lag > 0) {
+        .st <- rbind(
+          .one(0, 0, 0, 30, 6),
+          .leStep(1, 0, lag, 0, 0, 30),
+          .one(1, lag, 10, 60, 12),
+          .leStep(3, 10, 10 + lag, 0, 0, 60),
+          .one(4, 11, 20, 45, 8),
+          .leStep(6, 20, 20 + lag, 0, 0, 45)
+        )
+      }
+      .ss <- data.frame(type = c(3L, 3L, 0L, 0L, 3L, 0L, 0L), tau = 0, var = 0, cmt = 0L)
+      list(ev = .ev, ss = .ss, steps = .st)
+    }
+    .obs <- c(3L, 4L, 6L, 7L)
+    .h <- .leRun(.s(0.4), .p, 1L, .oral0, cbind(-21L, 0L), ndiff = 255L)[.obs, 1]
+    .fd <- .leFd(
+      function(d) {
+        .q <- .p
+        .q[1] <- .q[1] + d
+        .leRun(.s(0.4), .q, 1L, .oral0, cbind(-2L, 0L))[.obs, 1]
+      },
+      1e-2
+    )
+    expect_equal(.h, .fd, tolerance = 1e-6)
+    .v <- .leRun(.s(0.4), .p, 1L, .oral0, cbind(c(-9L, -3L, -10L), c(7L, -3L, 7L)))[.obs, ]
+    .fd <- .leFd(function(d) .leRun(.s(0.4 + d), .p, 1L, .oral0, cbind(-1L, -1L))[.obs, 1], 1e-2)
+    expect_equal(.v[, 1], .fd, tolerance = 1e-6)
+    expect_equal(.v[, 2], .fd, tolerance = 1e-6)
+    # every dose goes into compartment 0
+    expect_equal(.v[, 3], .leRun(.s(0.4), .p, 1L, .oral0, cbind(-1L, -1L))[.obs, 1], tolerance = 1e-10)
+  }
+})
+
+test_that("the lag reads after a parameter change: first order exact, second order NA", {
+  for (.ncmt in 1:3) {
+    for (.mixed in c(FALSE, TRUE)) {
+      .p <- .hsPar(.ncmt, 1L)
+      .ev <- function(L) {
+        .e <- rbind(
+          .leEv(c(0.5, 2, 3, 3, 4, 6, 6.5, 9)),
+          .leEv(L, 0L, 100),
+          .leEv(3.5 + L, 0L, 60)
+        )
+        .e <- rbind(.e, if (.mixed) .leEv(c(0.2, 2.5, 5), 1L, c(40, 0, 0), c(0, 20, -20)))
+        .e[order(.e$time), ]
+      }
+      # cl, v and ka change at 3 (the second record there sees yet another value) and cl at 6
+      .run <- function(L, w) {
+        .e <- .ev(L)
+        .th <- .hsTheta(.p, nrow(.e))
+        .late <- .e$time >= 3
+        .th[.late, 1] <- .th[.late, 1] * 2
+        .th[.late, 2] <- .th[.late, 2] * 1.3
+        .th[.late, 7] <- .th[.late, 7] * 0.6
+        .second <- which(.e$time == 3 & .e$cmt < 0)[2]
+        .th[.second, 1] <- .p[1] * 3
+        .th[.e$time >= 6, 1] <- .p[1] * 0.7
+        .o <- .hsRun(.e, .th, .ncmt, 1L, useB = TRUE, calls = w, lagMask = 1L, originMask = 1L)
+        .o$calls[.e$cmt < 0, 1]
+      }
+      .lab <- sprintf("ncmt %d mixed %d", .ncmt, .mixed)
+      .fd <- .leFd(function(d) .run(0.1 + d, cbind(-1L, -1L)), 1e-2)
+      expect_equal(.run(0.1, cbind(-3L, -3L)), .fd, tolerance = 1e-6, label = paste(.lab, "-3"))
+      expect_equal(.run(0.1, cbind(-9L, 7L)), .fd, tolerance = 1e-6, label = paste(.lab, "-9"))
+      for (.w in list(cbind(-12L, 0L), cbind(-13L, 7L), cbind(-14L, -3L))) {
+        expect_identical(is.na(.run(0.1, .w)), c(FALSE, FALSE, rep(TRUE, 6)), label = paste(.lab, .w[1]))
+      }
+    }
+  }
+})
+
+test_that("the concentration Hessian at a dose's time is of the amounts after the dose", {
+  for (.ncmt in 1:3) {
+    for (.oral0 in 0:1) {
+      .p <- .hsPar(.ncmt, .oral0)
+      # central doses: before a tied observation, after one, and at the first record
+      .ev <- .leEv(c(0, 0, 4, 6, 6, 8, 8, 9), c(.oral0, -1L, -1L, .oral0, -1L, -1L, .oral0, -1L))
+      .ev$amt[.ev$cmt >= 0] <- c(100, 80, 50)
+      .run <- function(p, w, nd = 127L) .leRun(list(ev = .ev), p, .ncmt, .oral0, w, mask = 0L, ndiff = nd)[, 1]
+      for (.l in 0:1) {
+        .fd <- .leFd(
+          function(d) {
+            .q <- .p
+            .q[.l + 1L] <- .q[.l + 1L] * (1 + d)
+            .run(.q, cbind(-2L, 1L))
+          },
+          1e-2
+        ) /
+          .p[.l + 1L]
+        expect_equal(.run(.p, cbind(-21L, 7L + .l), 255L), .fd, tolerance = 1e-6)
+      }
+    }
+  }
+})
