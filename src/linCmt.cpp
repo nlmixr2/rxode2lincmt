@@ -3043,12 +3043,10 @@ static inline const linCmtLagView *linCmtLagViewGet(linB_t &lcb, rx_solving_opti
   return &lv;
 }
 
-// Is the theta slot of a -12 / -13 read one the ndiff mask differentiates (0: every slot)?  A
+// Is the theta slot of a -12 / -13 read one the kernel differentiates (effDiff())?  A
 // masked slot has a zero column in the row's Jacobian, so the read would be partial: NA instead.
-static inline bool linCmtBlagSlotDiffed(int ndiff, int ncmt, int oral0, int which1, int which2) {
+static inline bool linCmtBlagSlotDiffed(int nd, int ncmt, int oral0, int which1, int which2) {
   if (which1 != -12 && which1 != -13) return true;
-  const int nd = ndiff & ~diffHess;
-  if (nd == 0) return true;
   const int k = which1 == -13 ? (which2 >= 0 ? which2 % 7 : -1) : which2;
   if (k < 0) return true;  // out of range: linCmtBdoseTime() answers NA
   if (k < 2*ncmt) return (nd & (diffP1 << k)) != 0;
@@ -3071,7 +3069,7 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // correctness over a lost short-circuit.
   wsp.memoIdx = -1;
   if (linCmtBisLagRead(which1)) {
-    if (!linCmtBlagSlotDiffed(RXS(rx, ndiff), ncmt, oral0, which1, which2)) {
+    if (!linCmtBlagSlotDiffed(lcb.lc.effDiff(), ncmt, oral0, which1, which2)) {
       *out = NA_REAL;
       return true;
     }

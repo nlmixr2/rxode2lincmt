@@ -329,3 +329,15 @@ test_that("the Hessian of a record tied with one of other parameters is of its o
   })
   expect_equal(.h, cbind(.fd[[1]][, 1], .fd[[2]][, 1], .fd[[1]][, 2], .fd[[2]][, 2]), tolerance = 1e-6)
 })
+
+test_that("a mask without the model's parameters differentiates every lag slot", {
+  # 65: ka and p5, which a one-compartment IV model does not have
+  .p <- .hsPar(1L, 0L)
+  .s <- list(ev = .leEv(c(0.5, 1, 3), c(0L, -1L, -1L), c(100, 0, 0)))
+  .w <- cbind(-12L, 0:1)
+  .all <- .leRun(.s, .p, 1L, 0L, .w)
+  expect_false(anyNA(.all))
+  expect_identical(.leRun(.s, .p, 1L, 0L, .w, ndiff = 65L), .all)
+  # 2: cl only
+  expect_identical(is.na(.leRun(.s, .p, 1L, 0L, .w, ndiff = 2L)[3, ]), c(FALSE, TRUE))
+})
