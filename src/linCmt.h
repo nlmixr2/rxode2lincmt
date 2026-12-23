@@ -99,6 +99,7 @@ namespace stan {
 
     struct linCmtStan {
       int ncmt_, oral0_, trans_, id_;
+      int off_ = 0;  // turned-off compartments of the row being solved (lck::Micro::off)
       double *rate_; // This comes from the ode system
       double *A_;    // This comes from the ode system
       double *Asave_; // This comes from the ode system
@@ -832,6 +833,11 @@ namespace stan {
         mc.k21 = ncmt_ > 1 ? g(1, 1) : T(0.0);
         mc.k13 = ncmt_ > 2 ? g(2, 0) : T(0.0);
         mc.k31 = ncmt_ > 2 ? g(2, 1) : T(0.0);
+        mc.off = off_;
+        if (off_ & 2) {
+          mc.h12 = mc.k12; mc.h13 = mc.k13;
+          mc.k10 = T(0.0); mc.k12 = T(0.0); mc.k13 = T(0.0);
+        }
         return mc;
       }
 
@@ -1331,7 +1337,7 @@ namespace stan {
 
       void ctxKeyBegin() {
         ctxKey_.clear();
-        ctxKey_.push_back(ncmt_*1000 + oral0_*100 + trans_);
+        ctxKey_.push_back(off_*10000 + ncmt_*1000 + oral0_*100 + trans_);
         ctxKey_.push_back(numDiff_);
       }
 

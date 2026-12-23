@@ -16,6 +16,10 @@
   a depot steady-state infusion next to a central rate.  Zero, equal and nearly equal rates (for example
   `q = 0`) are served in double-double arithmetic by the same sweep.
 
+- The depot and central compartments of a `linCmt()` model can be turned off (`EVID = 2`, negative `cmt`).  While one is
+  off its amount is held and nothing flows out of or into it, as in the same model written as ODEs; values and
+  sensitivities are exact.  It needs an rxode2 that gives `ind->on` to rxode2lincmt.
+
 - `linCmtB(which1 = -16)` gives the sensitivity of a `linCmt()` model to every modeled `f()`, `alag()`, `rate()` and
   `dur()` at every kind of dosing record: bolus, infusions, overlapping infusions, replace, multiply, reset and steady
   state (`ss = 1`, `2`, `3` and constant infusions).  Those of `rate()` and `dur()` did not exist, and that of `f()` was

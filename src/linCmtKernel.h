@@ -77,6 +77,8 @@ namespace lck {
   template <class T> struct Micro {
     int ncmt, oral;
     T ka, k10, k12, k21, k13, k31;
+    int off = 0;               // turned-off compartments (bit 0 depot, bit 1 central): their amounts are held
+    T h12 = T(0.0), h13 = T(0.0);  // central off: k12, k13 of the held amount (the ones above are then 0)
   };
 
   // double-double arithmetic for the cubic: near-confluent rates are roots of
@@ -1157,7 +1159,40 @@ namespace lck {
     applyProp(p, d, y0, rd, rc, y);
   }
 
+  template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y);
+
+  // A turned-off compartment: its row of the system is zero (what an ODE model does), so its amount is held and enters
+  // the others as a constant inflow.  Central off: k10, k12, k13 are 0 here and what it receives is discarded.
+  template <class T> __attribute__((noinline)) void propOff(const Disp<T>& dp, const T *y0, double rd, double rc,
+                                                            double t, T *y) {
+    const Micro<T>& m = dp.mc;
+    const bool depot = m.oral && (m.off & 1), central = (m.off & 2) != 0;
+    const int n = m.ncmt + m.oral;
+    Disp<T> d = dp;
+    d.mc.off = 0;
+    T z[MS], u[MS];
+    for (int i = 0; i < n; ++i) z[i] = y0[i];
+    if (depot) z[0] = T(0.0);
+    if (central) z[m.oral] = T(0.0);
+    propagate(d, z, depot ? 0.0 : rd, rc, t, y);
+    if (depot) {
+      y[0] = y0[0];
+      for (int i = 0; i < n; ++i) z[i] = T(0.0);
+      propagate(d, z, 0.0, 1.0, t, u);  // the response to a unit rate into central
+      for (int i = 1; i < n; ++i) y[i] += m.ka * y0[0] * u[i];
+    }
+    if (central) {
+      using std::exp;
+      y[m.oral] = y0[m.oral];
+      for (int i = 1; i < m.ncmt; ++i) {
+        const T& k = i == 1 ? m.k21 : m.k31;
+        y[m.oral + i] += (i == 1 ? m.h12 : m.h13) * y0[m.oral] * (T(1.0) - exp(-k * t)) / k;
+      }
+    }
+  }
+
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y) {
+    if (dp.mc.off) { propOff(dp, y0, rd, rc, t, y); return; }
     if (shortStep(dp, t)) {
       propShort(dp, y0, rd, rc, t, y);
       return;
@@ -1209,7 +1244,8 @@ namespace lck {
 
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc,
                                     double t, T *y, PropCache<T>& pc) {
-    if (shortStep(dp, t)) propShort(dp, y0, rd, rc, t, y);
+    if (dp.mc.off) propOff(dp, y0, rd, rc, t, y);
+    else if (shortStep(dp, t)) propShort(dp, y0, rd, rc, t, y);
     else applyProp(pc.get(dp, needOf(rd, rc), t), dp, y0, rd, rc, y);
   }
 

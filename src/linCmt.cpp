@@ -41,6 +41,14 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 #define getLinRate IND(ind, InfusionRate) + OPT(op, linOffset)
 #define isSameTime(xout, xp) (fabs((xout)-(xp)) <= 2.0*DBL_EPSILON*max2(fabs(xout),fabs(xp)))
 
+// The linCmt() compartments rxode2 has turned off (lck::Micro::off); 0 in a steady state solve and with an rxode2
+// whose table does not give ind->on.
+static inline int linCmtOffMask(rx_solving_options_ind *ind, rx_solving_options *op, int oral0) {
+  if (!LC_HAS(ind, on) || IND(ind, linSS) != 0 || IND(ind, on) == NULL) return 0;
+  const int *on = IND(ind, on) + OPT(op, linOffset);
+  return (oral0 && !on[0] ? 1 : 0) | (on[oral0] ? 0 : 2);
+}
+
 // What does this individual's REGIMEN look like, as far as the dose-time
 // sensitivity (linCmtB which1 = -3) is concerned?
 //
@@ -341,10 +349,11 @@ struct LinCmtDoseList {
     int wh, cmt, wh100, whI, wh0;
     getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
     const int c = cmt - off;
-    const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM || wh0 == EVID0_ONDOSE;
+    const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM;
     if (other) return true;
     lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
-    if (wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;
+    if (wh0 == EVID0_ONDOSE) r.type = lck::DoseRec::ON;
+    else if (wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;
     else if (wh0 != EVID0_REGULAR) return false;
     else if (whI == EVIDF_REPLACE) r.type = lck::DoseRec::REPLACE;
     else if (whI == EVIDF_MULT) r.type = lck::DoseRec::MULT;
@@ -1363,6 +1372,7 @@ static LINCMT_NOINLINE double linCmtAbody(linA_t &lca, rx_solve *rx,
 #define theta lca.theta
 #define yp    lca.yp
   // Create the solved system object
+  lc.off_ = linCmtOffMask(ind, op, oral0);
   if (!lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) {
     lc.setModelType(ncmt, oral0, trans, IND(ind, linSS), RXS(rx, ndiff));
     // only resize when needed
@@ -4130,6 +4140,7 @@ extern "C" double linCmtB(rx_solve *rx, int id,
   }
   int _tid = lcIndThread(ind, (int)__linCmtB.size());
   linB_t &lcb = __linCmtB[_tid];
+  lcb.lc.off_ = linCmtOffMask(ind, RXS(rx, op), oral0);
   // Diagnostic only (linCmtBThreads()).  The plain read in front of the
   // atomic matters: this is on the entry of a function a FOCEi fit calls
   // upwards of a million times per objective evaluation, and the only
@@ -4447,6 +4458,7 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   wsp.etaPrevIdx = idx;
   int nE = wsp.etaN;
   stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, 0);
+  lc.off_ = linCmtOffMask(ind, op, oral0);
   Eigen::Matrix<double, -1, 1> th(lc.getNpars());
   linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
   // this row's local parameter model becomes the previous one for the next
