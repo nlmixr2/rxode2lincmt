@@ -4,7 +4,7 @@
 test_that("the carry empties and holds a turned-off compartment", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
-  skip_if_not("doseSens" %in% .linCmtCapabilities(), "needs an rxode2 with doseSens")
+  skip_if_not("compOff" %in% .linCmtCapabilities(), "needs an rxode2 that tells which compartments are off")
   l <- function(w1, w2, x = 0, p = "cl, v") {
     sprintf("linCmtB(rx__PTR__, t, 0, 1, 1, %d, %d, 1, %s, %s, 0, 0, 0, ka)", w1, w2, p, x)
   }
