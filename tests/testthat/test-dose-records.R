@@ -494,3 +494,55 @@ test_that("the rates at a dose rxode2 pushed itself read no row", {
     }
   }
 })
+
+test_that("the second derivatives of a linCmt() beside ODEs continue from the end of an infusion's phase", {
+  .drSkip()
+  # rxode2 evaluates the rates at the start and stop of the infusion too, from amounts the last advance ended in
+  ex <- "d/dt(eff)=cp-eff"
+  lm <- rxode2::rxode2(paste(c(paste0("cp=", .drLin(-1, -1)), paste0("h=", .drLin(-21, 8)), ex), collapse = "\n"))
+  om <- rxode2::rxode2(paste(c("d/dt(central)=-cl/v*central", "cp=central/v", ex), collapse = "\n"))
+  p <- c(cl = 0.3, v = 2)
+  h <- 1e-3
+  for (e in list(
+    rbind(.drDose(0, 100, 25, ss = 1, ii = 12), .drObs(1, 6, 9)),
+    rbind(.drDose(0, 80), .drDose(5, 100, 25, ss = 2, ii = 12), .drObs(6, 9, 17)),
+    # the interval after the steady state has the times of its last cycle
+    rbind(.drDose(4, 100, 25, ss = 1, ii = 8), .drDose(4, 30, 10), .drDose(4, 20), .drObs(8, 12, 13))
+  )) {
+    f <- vapply(
+      -2:2 * h,
+      function(d) {
+        .drRun(om, p + c(0, d), e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)$cp
+      },
+      numeric(3)
+    )
+    fd <- (16 * (f[, 4] + f[, 2]) - 30 * f[, 3] - f[, 5] - f[, 1]) / (12 * h^2)
+    expect_equal(.drRun(lm, p, e)$h, fd, tolerance = 1e-5)
+  }
+})
+
+test_that("the second derivatives of a linCmt() beside ODEs at a steady state that rxode2 accelerates", {
+  .drSkip()
+  # ssMethod = "anderson" moves the amounts between cycles; a fixed number of doses is iterated as it is
+  l <- function(w1, w2) .drLin(w1, w2, "q,vp,0,0", 2)
+  ex <- "d/dt(eff)=cp-eff"
+  lm <- rxode2::rxode2(paste(c(paste0("cp=", l(-1, -1)), paste0("h=", l(-21, 0)), ex), collapse = "\n"))
+  om <- rxode2::rxode2(paste(
+    c("d/dt(central)=-cl/v*central-q/v*central+q/vp*per", "d/dt(per)=q/v*central-q/vp*per", "cp=central/v", ex),
+    collapse = "\n"
+  ))
+  p <- c(cl = 0.3, v = 2, q = 0.4, vp = 3)
+  h <- 1e-3
+  check <- function(e, ...) {
+    f <- vapply(-2:2 * h, function(d) .drRun(om, p + c(d, 0, 0, 0), e, ...)$cp, numeric(3))
+    fd <- (16 * (f[, 4] + f[, 2]) - 30 * f[, 3] - f[, 5] - f[, 1]) / (12 * h^2)
+    expect_equal(.drRun(lm, p, e, ...)$h, fd, tolerance = 1e-5)
+  }
+  for (rate in c(0, 25, 7)) {
+    for (ss in 1:2) {
+      e <- rbind(.drDose(0, 80), .drDose(5, 100, rate, ss = ss, ii = 12), .drObs(6, 9, 17))
+      check(e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)
+      check(e, minSS = 4, maxSS = 4)
+    }
+  }
+})

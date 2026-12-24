@@ -160,3 +160,35 @@ test_that("a reset as the second record keeps the derivatives of the steady stat
   expect_equal(z$c1, (f[[3L]] - f[[1L]]) / (2 * h), tolerance = 1e-5)
   expect_equal(z$c2, (f[[3L]] - 2 * f[[2L]] + f[[1L]]) / h^2, tolerance = 1e-4)
 })
+
+test_that("the eta carry reads NA where a midpoint covariate moves that only multiplies eta", {
+  .erSkip()
+  l <- function(w1, w2, p = "0,0,0,0") sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, %s, 0.0)", w1, w2, p)
+  lin <- rxode2::rxode2(paste(
+    c(
+      "cl=0.37*exp(e*WT)\nv=2.7",
+      paste0("cp=", l(-1, -1)),
+      paste0("g=", l(-30, 0, "WT*cl,0,0,0")),
+      paste0("h=", l(-31, 0, "WT*WT*cl,0,0,0")),
+      paste0("a=", l(-32, 0)),
+      paste0("c1=", l(-33, 0))
+    ),
+    collapse = "\n"
+  ))
+  ode <- rxode2::rxode2("cl=0.37*exp(e*WT)\nv=2.7\nd/dt(central)=-cl/v*central\ncp=central/v")
+  # at e = 0 every record has the same clearance, and another derivative of it
+  for (dose in list(.erRec(0, 1, 100), .erRec(0, 1, 100, 20, ss = 1, ii = 60))) {
+    e <- rbind(dose, .erRec(c(2, 4, 8, 20)))
+    for (at in c(Inf, 4)) {
+      e$WT <- ifelse(e$time >= at, 2, 1)
+      run <- function(m, d) {
+        .drRun(m, c(e = d), e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000, covsInterpolation = "midpoint")
+      }
+      fd <- (run(ode, 1e-4)$cp - run(ode, -1e-4)$cp) / 2e-4
+      z <- run(lin, 0)$c1
+      still <- e$time[e$evid == 0] < at
+      expect_equal(z[still], fd[still], tolerance = 1e-6)
+      expect_true(all(is.na(z[!still])))
+    }
+  }
+})
