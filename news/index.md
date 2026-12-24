@@ -4,6 +4,24 @@
 
 ### Performance
 
+- One templated modal-form kernel with divided differences now solves
+  every `linCmt()` model (1, 2 and 3 compartments, oral and IV,
+  infusions, steady states, time-varying parameters). It replaces the
+  closed-form families, the steady-state routes, the generic
+  matrix-exponential routes and the window, tail, phi and delta-memo
+  machinery. The gradient pass of a two-compartment model is several
+  times cheaper than before and the value pass about 1.4 times. The
+  solution is a sum of positive terms: an amount keeps its relative
+  accuracy (about 1e-15) however late the time and however far apart the
+  rates, and never turns negative (non-negative constants). Gradients
+  and Hessians stay accurate where rates coincide, nearly coincide or
+  are 0 (no distribution, `q = 0`; equal `alpha` and `beta`) and in any
+  time unit, and negative micro constants are served as well, checked
+  against 90-digit references. The pointer list carries
+  `RXLC_LAYOUT_VERSION` (1), read by `rxode2lincmtLayoutVersion()`; a
+  consumer checks it where it needs that layout, never at load. Values
+  are no longer bitwise identical to rxode2 5.1.7.
+
 - The second-order (Hessian) and eta-space nested passes build the
   carried amounts in closed form. Each pass differentiates along one
   inner and one outer direction, so the carry `A + J d + 1/2 d' H d`
@@ -55,6 +73,18 @@
   ([\#29](https://github.com/nlmixr2/rxode2lincmt/issues/29)).
 
 ### Bug fixes
+
+- The closed-form steady states serve a peripheral compartment without
+  exchange (`q = 0`, `q2 = 0`): it is empty, as when the doses are
+  repeated from empty compartments. They were `NaN`, so rxode2 repeated
+  the dose up to `maxSS` times, the second derivatives of a steady-state
+  bolus stayed `NaN`, and a continuous infusion at steady state could
+  not be solved. The derivative with respect to `q` at exactly `q = 0`
+  is that of an empty compartment and differs from the limit `q -> 0`
+  (for example -1.850 against +0.233 for a repeated bolus), so estimate
+  `q` on the log scale or with a lower bound above 0. Where an amount
+  has no steady state (`cl = q = 0`, or a compartment that only takes
+  up) every amount is `NaN`.
 
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new
   pass only when the record index or time went back, so a one-record

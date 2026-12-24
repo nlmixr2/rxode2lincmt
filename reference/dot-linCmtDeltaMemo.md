@@ -1,6 +1,7 @@
-# Force the delta-keyed exponential memo on or off (tests/benchmarks)
+# Removed: the memo of exponentials that 'rxode2' could switch
 
-Force the delta-keyed exponential memo on or off (tests/benchmarks)
+An 'rxode2' made for the earlier kernels still exports
+`linCmtDeltaMemo()`, which calls this. The kernel has no such memo.
 
 ## Usage
 
@@ -12,10 +13,8 @@ Force the delta-keyed exponential memo on or off (tests/benchmarks)
 
 - on:
 
-  integer: 1 forces the memo on, 0 forces it off, -1 (the default)
-  follows the RX_LINCMT_DELTA_MEMO environment latch read at window-fill
-  time
+  ignored
 
 ## Value
 
-the previous setting, invisibly usable to restore it
+none, called for its error

@@ -117,6 +117,15 @@ list with `val` (central concentration) and `Alast` (carried state after
 the step); with `deriv = TRUE` also `J` (Jacobian of the amounts) and
 `Jg` (gradient of `val`)
 
+## Details
+
+At a steady state with exactly `q = 0` the derivative with respect to
+`q` is that of an empty peripheral compartment and differs from the
+limit `q -> 0`: estimate `q` on the log scale or with a lower bound
+above 0. This holds for automatic differentiation (the default); at
+`q = 0` forward differences give the limit and central differences
+`NaN`, because their step below 0 has no steady state.
+
 ## Examples
 
 ``` r

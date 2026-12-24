@@ -11,7 +11,7 @@ derivatives.  This is the per-row kernel behind rxode2's linCmt()."></head><body
 
     <a class="navbar-brand me-2" href="../index.html">rxode2lincmt</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.1.9000</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.1.9002</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -156,6 +156,15 @@ central differences with step <code>sensH</code></p></dd>
     <p>list with <code>val</code> (central concentration) and <code>Alast</code> (carried
 state after the step); with <code>deriv = TRUE</code> also <code>J</code> (Jacobian of the
 amounts) and <code>Jg</code> (gradient of <code>val</code>)</p>
+    </div>
+    <div class="section level2">
+    <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
+    <p>At a steady state with exactly <code>q = 0</code> the derivative with respect to <code>q</code> is
+that of an empty peripheral compartment and differs from the limit
+<code>q -&gt; 0</code>: estimate <code>q</code> on the log scale or with a lower bound above 0.
+This holds for automatic differentiation (the default); at <code>q = 0</code> forward
+differences give the limit and central differences <code>NaN</code>, because their step
+below 0 has no steady state.</p>
     </div>
 
     <div class="section level2">
