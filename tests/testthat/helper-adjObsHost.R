@@ -43,7 +43,7 @@
     }
     get(k, envir = .models)
   }
-  .check <- function(records, extra = NULL, lag = TRUE) {
+  .check <- function(records, extra = NULL, lag = TRUE, why = 0L) {
     .more <- c(extra, if (lag) "alag(central)=LAG")
     .ml <- .model(c(.lin, .more))
     .mo <- .model(c(.ode, .more))
@@ -63,7 +63,10 @@
     .solve(.ml, .par, .ev)
     .r <- adjHostDisarm()
     on.exit()
-    expect_identical(.r$why, 0L)
+    expect_identical(.r$why, why)
+    if (why != 0L) {
+      return(invisible())
+    }
     .fd <- vapply(
       .prm,
       function(j) {

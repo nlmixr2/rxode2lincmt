@@ -74,9 +74,9 @@ passes (\code{NA} for the record's own); a 0 x 0 matrix for none}
 \item{linH}{finite-difference steps (length 7) for the FD methods}
 
 \item{ss}{per-record steady-state type (0 none, 1 infinite infusion, 2
-repeated infusion, 3 repeated bolus) evaluated at that record; 11 to 13
-when its dose follows after a lag, 21 to 23 when it is added to the
-amounts (its solves are given in \code{steps})}
+repeated infusion, 3 repeated bolus) evaluated at that record; more by 10
+when its dose follows after a lag, by 20 when it is added to the amounts,
+by 30 for both (its solves are given in \code{steps})}
 
 \item{ssTau, ssVar}{steady-state interval and infusion duration or bolus
 amount per record}
@@ -109,8 +109,9 @@ send it}
 order: the pieces before the doses it pushed into the interval, and the
 passes of a lagged steady state.  One row each: the record, \code{ind->idx},
 \code{ind->doSS}, \code{ind->linSS}, \code{ssTau}, \code{ssVar}, start, end, then the event
-that ends it: rate change, compartment (-1 none), bolus amount.  Record
-and index are 0-based; a 0 x 11 matrix for none}
+that ends it: rate change, compartment (-1 none; -2 for a call of the
+model that is no advance), bolus amount.  Record and index are 0-based;
+a 0 x 11 matrix for none}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass

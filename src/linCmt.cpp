@@ -4045,7 +4045,8 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind,
   const double *a = getAdvan(w.idx);
   std::copy(a, a + n, w.after);
   if (!linCmtTapeSsOk(&w, &wsp.tapeSs, n - oral0, oral0)) wsp.tapeBad = 1;
-  if (own && !carry) wsp.tape.back() = w; else wsp.tape.push_back(w);
+  while (!carry && !wsp.tape.empty() && wsp.tape.back().idx == w.idx) wsp.tape.pop_back();
+  wsp.tape.push_back(w);
 }
 
 // Is the solve of record idx that of the last row once more?  A record takes one solve for each piece between the doses

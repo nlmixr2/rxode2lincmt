@@ -21,9 +21,21 @@ test_that("the host's steady-state doses: a fixed lag shorter and longer than th
     }
   }
   # no positive amount: rxode2 iterates
-  .check(.ss(1), "f(central)=-0.5", lag = FALSE)
+  for (.s in 1:2) {
+    .check(.ss(.s), "f(central)=-0.5", lag = FALSE)
+    .check(.ss(.s), "f(central)=-0.5\nalag(central)=0.8", lag = FALSE)
+  }
   # an infusion with a rate of zero
   .zero <- list(.ahRec(0, 1, 40), .ahRec(2.2, 1, 60, rate = -2, ii = 3, ss = 1), .ahRec(5, 1, 30))
   .check(.zero, "f(central)=(t<2)\ndur(central)=1", lag = FALSE)
   .check(.zero, "f(central)=(t<2)\ndur(central)=1\nalag(central)=0.8", lag = FALSE)
+  # an infusion that stops between the last observation and a steady-state dose
+  .stop <- list(.ahRec(0, 1, 40), .ahRec(7.7, 1, 60, rate = 60), .ahRec(9, 1, 60, ii = 3, ss = 1))
+  .check(.stop, "alag(central)=0", lag = FALSE)
+  # an infusion longer than the interval has no closed form, also when a second steady state is added to it
+  .long <- .ahRec(2.2, 1, 60, rate = 15, ii = 3, ss = 1)
+  .added <- .ahRec(2.2, 1, 60, ii = 3, ss = 2)
+  .check(list(.long), "alag(central)=0.8", lag = FALSE, why = 4L)
+  .check(list(.long, .added), "alag(central)=0.8", lag = FALSE, why = 4L)
+  .check(list(.long, .added), "f(central)=1", lag = FALSE, why = 4L)
 })

@@ -13,8 +13,15 @@
   if (is.na(dur)) {
     return(rbind(
       .alStep(rec, 0, 12, doSS = 1, linSS = 3, tau = 12, var = 500, cmt = cmt),
-      .alStep(rec, 0, 12, cmt = cmt, amt = 500, doSS = 1),
+      .alStep(rec, 12, 24, cmt = cmt, amt = 500, doSS = 1),
       .alStep(rec, 0, tail, doSS = 1)
+    ))
+  }
+  if (tail == 12) {
+    # a lag of whole intervals: the infusion starts at the record, no advance
+    return(rbind(
+      .alStep(rec, 0, 0, 100, cmt, doSS = 1),
+      .alStep(rec, 24, 24 + dur, cmt = cmt, doSS = 1, linSS = 2, tau = 12, var = dur)
     ))
   }
   on <- min(dur, tail)
@@ -35,10 +42,16 @@
   running <- lag %% 12 + dur > 12 # the infusion of the cycle before is still on at the record
   p <- data.frame(time = c(at, at + dur, if (running) at[1] + dur - 12), rate = 100, cmt = cmt, amt = 0)
   p$rate[-seq_along(at)] <- -100
-  p[order(p$time), ]
+  p <- p[order(p$time), ]
+  p[p$time > 24, ] # the start at the record itself is part of its steady state
 }
 
-.alCase <- function(cmt, dur, lag) {
+# ss = 2: the interval up to the record keeps its row, and rxode2 evaluates the model before it adds the amounts
+.alAdded <- function(inside) {
+  rbind(.alStep(2, 5, 24), inside, .alStep(2, 0, 0, cmt = -2, doSS = 1), .alStep(2, 0, 0, cmt = -2, doSS = 1))
+}
+
+.alCase <- function(cmt, dur, lag, carry = FALSE) {
   ev <- data.frame(
     time = c(0, 5, 24, 24, 24.5, 27, 33, 41, 53.5, 64, 80),
     cmt = c(0L, -1L, cmt, rep(-1L, 8)),
@@ -46,8 +59,11 @@
     rate = 0
   )
   ss <- .asSs("none", nrow(ev))
-  ss[3, ] <- list(if (is.na(dur)) 13L else 12L, 12, 0, cmt)
+  ss[3, ] <- list((if (is.na(dur)) 13L else 12L) + 20L * carry, 12, 0, cmt)
   steps <- .alInside(2, cmt, dur, 12 - lag %% 12)
+  if (carry) {
+    steps <- .alAdded(steps)
+  }
   p <- .alPushed(cmt, dur, lag)
   for (i in seq_len(nrow(p))) {
     rec <- which(ev$time > p$time[i])[1]
@@ -57,18 +73,19 @@
   list(ev = ev, ss = ss, steps = steps)
 }
 
-.alCheck <- function(nm, dur) {
+.alCheck <- function(nm, dur, carry = FALSE) {
   m <- .asTheta[[nm]]
   for (cmt in 0:m$oral) {
     for (lag in c(0.7, 7, 12, 29.3)) {
-      s <- .alCase(cmt, dur, lag)
-      info <- paste(nm, "into", cmt, "for", dur, "lag", lag)
+      s <- .alCase(cmt, dur, lag, carry)
+      info <- paste(nm, "into", cmt, "for", dur, "lag", lag, "added", carry)
       r <- .asFdCheck(m, s$ev, s$ss, info, s$steps)
       rows <- r$tape$rows
-      expect_equal(rows[rows[, 5] != 0, 10], 12 - lag %% 12, info = info)
+      tail <- if (!is.na(dur) && lag %% 12 == 0) 0 else 12 - lag %% 12
+      expect_equal(rows[rows[, 5] != 0, 10], tail, info = info)
       # every advance is a row: the intervals add up to the time of the last record, but for that up to the steady
-      # state (from 5 to 24 h), which starts afresh
-      expect_equal(sum(rows[, 2]), 80 - 19, info = info)
+      # state (from 5 to 24 h) when that starts afresh
+      expect_equal(sum(rows[, 2]), if (carry) 80 else 80 - 19, info = info)
     }
   }
 }
@@ -83,6 +100,14 @@ test_that("a lagged steady-state infusion, over before the record or still runni
   for (nm in c("P1", "IV2")) {
     for (dur in c(2, 8.5)) {
       .alCheck(nm, dur)
+    }
+  }
+})
+
+test_that("a lagged steady state that is added to the amounts (ss = 2)", {
+  for (nm in c("P1", "IV2")) {
+    for (dur in c(NA, 2, 8.5)) {
+      .alCheck(nm, dur, carry = TRUE)
     }
   }
 })
