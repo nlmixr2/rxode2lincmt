@@ -571,6 +571,24 @@ test_that("second derivatives beside ODEs: an added steady state at the start of
   }
 })
 
+test_that("second derivatives beside ODEs: central turned off at the time of an added steady state of the depot", {
+  .drSkip("compOff")
+  l <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 1, 1, %d, %d, 1, cl, v, 0,0,0,0, ka)", w1, w2)
+  m <- rxode2::rxode2(paste(
+    c(paste0("cp=", l(-1, -1)), paste0("h=", l(-21, 0)), "d/dt(eff)=cp-eff"),
+    collapse = "\n"
+  ))
+  e <- .drEv(
+    .drDose(0),
+    .drRec(9, 1, 50, ss = 2, ii = 6, cmt = "depot"),
+    .drRec(9, 2, cmt = "-central"),
+    .drObs(9, 9.5, 16)
+  )
+  z <- .drRun(m, c(cl = 0.37, v = 2.7, ka = 1.2), e)
+  expect_equal(z$cp, c(0, 0, 0))
+  expect_equal(z$h, c(0, 0, 0))
+})
+
 test_that("the eta-space carry is no input of an ODE", {
   .drSkip()
   l <- function(w1, w2, p = "0,0,0,0") .drLin(w1, w2, p)
