@@ -99,10 +99,7 @@ static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   d.s.reset(new LinCmtDoseFwd::Seq(ind, oral, d.lane, val, d.n));
   d.at = d.solved = d.done = -1;
   d.bad = d.ss = false;
-  d.shift = 0.0;
-  d.clock = -1;
   d.from = NAN;
-  d.time = getTime(IND(ind, ix)[0], ind);
   d.due.clear(); d.skip.clear();
   d.x.resize(m);
   for (int c = 0; c < m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);
@@ -371,22 +368,23 @@ static inline void linCmtFwdDisp(const LinCmtAmtOps &o, int off, lck::Disp<doubl
   lck::makeDisp(dp, o.lc.linCmtMicro<double>(o.g, o.ka, off));
 }
 
-// the state carried on to time t by itself, through what is due in between
-static void linCmtFwdGap(LinCmtDoseFwd &d, double t, const LinCmtAmtOps &o) {
-  if (!(t > d.time)) return;
+// the state carried on by itself over dt, through what is due in between
+static void linCmtFwdGap(LinCmtDoseFwd &d, double dt, const LinCmtAmtOps &o) {
+  if (!(dt > 0.0)) return;
   lck::Disp<double> dp;
   int off = d.s->b.heldNow();
   linCmtFwdDisp(o, off, dp);
-  const double end = d.s->b.now() + (t - d.time);
+  const double end = d.s->b.now() + dt;
   for (;;) {
     double next = end;
     for (const LinCmtDoseFwd::Due &e : d.due) next = std::min(next, e.at);
     linCmtFwdStep(d, *d.s, dp, next - d.s->b.now(), d.x, d.T);
     if (next >= end) break;
     linCmtFwdDue(d, o);
-    if (off != d.s->b.heldNow()) linCmtFwdDisp(o, off = d.s->b.heldNow(), dp);  // a dose turned one on
+    if (off == d.s->b.heldNow()) continue;
+    off = d.s->b.heldNow();   // a dose turned one on
+    linCmtFwdDisp(o, off, dp);
   }
-  d.time = t;
 }
 
 // The doses of a steady state that are still to come, and the stops of those running at its record: one entry for the
@@ -522,6 +520,13 @@ static inline void linCmtFwdEnd(LinCmtDoseFwd &d) {
   if (d.at >= 0 && d.at == d.solved && d.done < d.at) { d.x = d.xEnd; d.T = d.tEnd; }
 }
 
+// from the record before sorted record idx to idx, by the event table; 0 for the first record and at one time
+static inline double linCmtFwdSpan(rx_solving_options_ind *ind, int idx) {
+  if (idx <= 0) return 0.0;
+  const double t = getTime(IND(ind, ix)[idx], ind), from = getTime(IND(ind, ix)[idx - 1], ind);
+  return isSameTime(t, from) ? 0.0 : t - from;
+}
+
 // the state before the interval that ends at record idx; the records in between are at the time of the one before them
 static inline void linCmtFwdTo(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
                                const LinCmtAmtOps &o) {
@@ -529,7 +534,7 @@ static inline void linCmtFwdTo(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx
     linCmtFwdAfter(d, ind, op, o);
     ++d.at;
     // a record the solve reached in its search for a steady state: its interval was not handed over
-    if (d.at < idx) linCmtFwdGap(d, getTime(IND(ind, ix)[d.at], ind), o);
+    if (d.at < idx) linCmtFwdGap(d, linCmtFwdSpan(ind, d.at), o);
     linCmtFwdEvents(d, ind, op, d.at, true, o);
   }
 }
@@ -591,26 +596,18 @@ static bool linCmtFwdNoRow(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int id
   return d.search == idx && linCmtSsFlagAt(ind, idx).any;
 }
 
-// The solve's time goes back at a reset (a second period), that of the event table does not: the first interval after
-// one, from the time of the record before it, gives the difference
-static void linCmtFwdClock(LinCmtDoseFwd &d, rx_solving_options_ind *ind, LinCmtFwdIv &v) {
-  for (int j = d.clock + 1; v.dt >= 0.0 && j < v.idx; ++j) {
-    if (getEvid(ind, IND(ind, ix)[j]) == 3) d.shift = v.from - getTime(IND(ind, ix)[v.idx - 1], ind);
-  }
-  if (v.dt >= 0.0) d.clock = std::max(d.clock, v.idx - 1);
-  v.from -= d.shift;
-}
-
-// Has the interval been taken?  A record at the time of the one before it has no interval of its own: a call repeated
-// for it (a second read of the value) gives the interval before it again
-static inline bool linCmtFwdTaken(const LinCmtDoseFwd &d, const LinCmtFwdIv &v) {
-  return v.dt < 0.0 || v.idx <= d.done || (v.idx != d.solved && v.from < d.time - 1e-8 * std::max(1.0, std::fabs(d.time)));
+// Has the interval been taken, or leaves it nothing?  A record at the time of the one before it has no interval of its
+// own: a call repeated for it (a second read of the value) gives the interval before it again.  An interval up to a
+// reset leaves nothing.  By the records, not by the solve's clock, which can go back at a reset
+static inline bool linCmtFwdTaken(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, int idx) {
+  if (idx <= d.done || getEvid(ind, IND(ind, ix)[idx]) == 3) return true;
+  return idx != d.solved && !(linCmtFwdSpan(ind, idx) > 0.0);
 }
 
 // rxode2 takes several intervals for one record when a dose it pushed falls inside; one with the same start is the last
 // one done again (a model that mixes linCmt() with ODEs)
 static void linCmtFwdRow(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solving_options_ind *ind,
-                         rx_solving_options *op, LinCmtFwdIv v,
+                         rx_solving_options *op, const LinCmtFwdIv &v,
                          const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int ncmt, int oral, int trans) {
   if (linCmtFwdNoRow(d, ind, v.idx, v.r, oral, th)) return;
   if (!d.s) linCmtFwdStart(d, ind, op, ncmt + oral, oral);
@@ -619,14 +616,12 @@ static void linCmtFwdRow(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solvin
   if (d.bad) { d.solved = std::max(d.solved, v.idx); return; }
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
   const LinCmtAmtOps o{lc, g, oral ? th(2 * ncmt) : 0.0, oral};
-  linCmtFwdClock(d, ind, v);
-  if (linCmtFwdTaken(d, v)) return;
+  if (linCmtFwdTaken(d, ind, v.idx)) return;
   if (v.idx != d.solved || v.from != d.from) {
     if (!linCmtFwdBegin(d, ind, op, v, o)) { d.bad = true; d.solved = v.idx; return; }
   } else {
     d.s->b.restep(v.dt);
   }
-  d.time = v.from + v.dt;
   const double *b = d.s->b.rateNow();
   for (int l = 0; l < d.n; ++l) {
     const double *bl = lck::DoseSeq::r1(b, l);
