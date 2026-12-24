@@ -99,7 +99,7 @@ static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   d.s.reset(new LinCmtDoseFwd::Seq(ind, oral, d.lane, val, d.n));
   d.at = d.solved = d.done = -1;
   d.bad = d.ss = false;
-  d.from = NAN;
+  d.from = d.end = NAN;
   d.due.clear(); d.skip.clear();
   d.x.resize(m);
   for (int c = 0; c < m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);
@@ -619,7 +619,7 @@ static bool linCmtFwdNoRow(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int id
 // own: a call repeated for it (a second read of the value) gives the interval before it again.  An interval up to a
 // reset leaves nothing
 static inline bool linCmtFwdTaken(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, const LinCmtFwdIv &v) {
-  if (v.idx <= d.done || getEvid(ind, IND(ind, ix)[v.idx]) == 3) return true;
+  if (v.dt < 0.0 || v.idx <= d.done || getEvid(ind, IND(ind, ix)[v.idx]) == 3) return true;
   if (v.idx == d.solved) return false;
   if (linCmtFwdReset(d, ind, v.idx)) return !(linCmtFwdSpan(ind, v.idx) > 0.0);
   return v.from < d.end - 1e-8 * std::max(1.0, std::fabs(d.end));
