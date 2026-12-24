@@ -544,8 +544,8 @@ static inline void linCmtFwdTo(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx
   }
 }
 
-// each amount to its own size (and the rounding of the largest); ss: a steady state since the last interval, which rxode2
-// may have iterated: to its ssAtol and ssRtol only
+// each amount to its own size (and the rounding of the largest); ss: a steady state since the last interval, which
+// rxode2 may have iterated: to its ssAtol and ssRtol only
 static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, bool ss) {
   double big = 0.0;
   for (int c = 0; c < x.size(); ++c) big = std::max(big, std::fabs(a[c]));
