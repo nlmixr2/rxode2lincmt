@@ -82,6 +82,14 @@ Advances the amounts of a one, two or three compartment linear model by
 \code{dt} and returns the central concentration, optionally with its
 derivatives.  This is the per-row kernel behind rxode2's \code{linCmt()}.
 }
+\details{
+At a steady state with exactly \code{q = 0} the derivative with respect to \code{q} is
+that of an empty peripheral compartment and differs from the limit
+\code{q -> 0}: estimate \code{q} on the log scale or with a lower bound above 0.
+This holds for automatic differentiation (the default); at \code{q = 0} forward
+differences give the limit and central differences \code{NaN}, because their step
+below 0 has no steady state.
+}
 \examples{
 linCmtModelDouble(1, 2, 20, 0, 0, 0, 0, 0, 100, 0, 1L, 0L, 1L, FALSE,
                   0L, 0, 0, 0, 0L, 0L)

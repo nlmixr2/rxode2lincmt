@@ -3,7 +3,8 @@
 
 #include "macros2micros.h"
 #include "solComp.h"
-#include "linCmtDualN.h"
+#include "linCmtJet.h"
+#include "linCmtKernel.h"
 #include "linCmtDiffConstant.h"
 #include "lcHost.h"
 #include <cstring>
@@ -110,6 +111,10 @@ namespace stan {
       int bolusCmt_ = 0;
       int type_ = 0;
       int numDiff_ = 0;
+      long long shapeKey_ = 0;  // the four shape fields packed (isSame is one compare)
+      static long long packShape(int ncmt, int oral0, int trans, int numDiff) {
+        return ((long long)numDiff << 24) | ((long long)trans << 16) | ((long long)oral0 << 8) | ncmt;
+      }
 
       bool isAD_ = false;
       bool scaleSetup_ = false;
@@ -140,24 +145,54 @@ namespace stan {
       Eigen::Matrix<stan::math::fvar<double>, Eigen::Dynamic, 1> fwdRet_;
       Eigen::Matrix<stan::math::fvar<double>, Eigen::Dynamic, 2> fwdG_;
 
-      // Persistent multi-directional (dualN) work buffers for the full
-      // evaluator; sized lazily via resize() like the fvar set above, so a
-      // row makes no heap allocations.
-      Eigen::Matrix<stan::math::dualN<RX_LINCMT_DUAL_MAX>, Eigen::Dynamic, 1> dualThetaF_;
-      Eigen::Matrix<stan::math::dualN<RX_LINCMT_DUAL_MAX>, Eigen::Dynamic, 1> dualFullTheta_;
-      Eigen::Matrix<stan::math::dualN<RX_LINCMT_DUAL_MAX>, Eigen::Dynamic, 1> dualYp_;
-      Eigen::Matrix<stan::math::dualN<RX_LINCMT_DUAL_MAX>, Eigen::Dynamic, 1> dualRet_;
-      Eigen::Matrix<stan::math::dualN<RX_LINCMT_DUAL_MAX>, Eigen::Dynamic, 2> dualG_;
+
+      // The theta-only part of a second-order or multi-direction pass: the full
+      // theta as the pass's number type and the kernel's disposition.  Built
+      // once per subject and theta; the key says when it is stale (theta, the
+      // seeds, the fixed parameters or the model changed).
+      // fixed-size key (at most 2 + 1 + 7 + 7 entries): no heap, no growth check
+      struct CtxKey {
+        int n;
+        double v[24];
+        CtxKey() : n(0) {}
+        void clear() { n = 0; }
+        void push_back(double x) { v[n++] = x; }
+        void append(const double *x, int k) { memcpy(v + n, x, (size_t)k*sizeof(double)); n += k; }
+        // bitwise: a NaN key entry matches itself (one rebuild fewer), -0 and +0 differ (never wrong)
+        bool operator==(const CtxKey& o) const {
+          return n == o.n && memcmp(v, o.v, (size_t)n*sizeof(double)) == 0;
+        }
+      };
+      template <typename T> struct ThetaCtx {
+        bool ok;
+        CtxKey key;
+        Eigen::Matrix<T, Eigen::Dynamic, 1> th, yp, ret;  // yp, ret: the pass's buffers
+        lck::Disp<T> dp;
+        lck::PropCache<T> pc;  // per-dt divided differences (dual and Hessian pass)
+        T vc;
+        ThetaCtx() : ok(false) {}
+      };
+      // one Hessian context per jet width (the driver takes the smallest
+      // width that holds the differentiated directions)
+      ThetaCtx<stan::math::jet2<3> > hessCtx3_;
+      ThetaCtx<stan::math::jet2<5> > hessCtx5_;
+      ThetaCtx<stan::math::jet2<7> > hessCtx7_;
+      template <int NM> ThetaCtx<stan::math::jet2<NM> >& hessCtx() {
+        if constexpr (NM == 3) return hessCtx3_;
+        else if constexpr (NM == 5) return hessCtx5_;
+        else return hessCtx7_;
+      }
+      ThetaCtx<stan::math::dualN<3> > dualCtx3_;
+      ThetaCtx<stan::math::dualN<5> > dualCtx5_;
+      ThetaCtx<stan::math::dualN<7> > dualCtx7_;
+      template <int N> ThetaCtx<stan::math::dualN<N> >& dualCtx() {
+        if constexpr (N == 3) return dualCtx3_;
+        else if constexpr (N == 5) return dualCtx5_;
+        else return dualCtx7_;
+      }
+      CtxKey ctxKey_;
 
       double c1_, c2_;
-      // Value-path (linCmtA) constant cache: the micro-constants g_ and the
-      // 2/3-cmt eigen-decomposition for the theta in valTheta_ (bitwise),
-      // so a row under an unchanged theta only evaluates the dt tail.
-      bool valOk_ = false;
-      int valN_ = 0;
-      double valTheta_[7];
-      stan::math::solComp2struct<double> valSol2_;
-      stan::math::solComp3struct<double> valSol3_;
 
       //' The initialization of this class
       //'
@@ -184,7 +219,8 @@ namespace stan {
         trans_(trans),
         grad_(grad),
         type_(type),
-        numDiff_(numDiff)
+        numDiff_(numDiff),
+        shapeKey_(packShape(ncmt, oral0, trans, numDiff))
       { }
 
       //' The initialization of this class without arguments
@@ -195,7 +231,8 @@ namespace stan {
         trans_(0),
         grad_(false),
         type_(0),
-        numDiff_(0)
+        numDiff_(0),
+        shapeKey_(packShape(0, 0, 0, 0))
       { }
 
       // This resents the flags so that scales ar
@@ -261,16 +298,29 @@ namespace stan {
       //'
       void setModelType(const int ncmt, const int oral0, const int trans, const int type,
                         const int numDiff) {
-        // The cached variables need to expire
-        valOk_ = false;
         ncmt_ = ncmt;
         oral0_ = oral0;
         trans_ = trans;
         type_  = type;
         numDiff_ = numDiff;
+        shapeKey_ = packShape(ncmt, oral0, trans, numDiff);
         if (grad_) {
           resizeModel();
         }
+      }
+
+      // The ndiff bits that belong to this model's parameters.  A mask with
+      // none of them (say only ka for a model without a depot) selects no
+      // direction; reading it literally left the sensitivity block empty and
+      // the value read from memory nobody wrote, so it means "every
+      // parameter", as ndiff = 0 does.
+      int effDiff() const {
+        int mask = diffP1 | diffV1;
+        if (ncmt_ >= 2) mask |= diffP2 | diffP3;
+        if (ncmt_ >= 3) mask |= diffP4 | diffP5;
+        if (oral0_) mask |= diffKa;
+        int nd = numDiff_ & mask;
+        return nd != 0 ? nd : mask;
       }
 
       //' Get the number of sensitivity parameters
@@ -281,13 +331,14 @@ namespace stan {
         if (numDiff_ == 0) {
           return 2*ncmt_ + 1;
         }
-        int ka = (diffKa & numDiff_) != 0;
-        int p1 = (diffP1 & numDiff_) != 0;
-        int v1 = (diffV1 & numDiff_) != 0;
-        int p2 = (diffP2 & numDiff_) != 0;
-        int p3 = (diffP3 & numDiff_) != 0;
-        int p4 = (diffP4 & numDiff_) != 0;
-        int p5 = (diffP5 & numDiff_) != 0;
+        const int nd = effDiff();
+        int ka = (diffKa & nd) != 0;
+        int p1 = (diffP1 & nd) != 0;
+        int v1 = (diffV1 & nd) != 0;
+        int p2 = (diffP2 & nd) != 0;
+        int p3 = (diffP3 & nd) != 0;
+        int p4 = (diffP4 & nd) != 0;
+        int p5 = (diffP5 & nd) != 0;
         int sw = ncmt_ + 10*oral0_;
         switch (sw) {
         case 11: return ka+p1+v1;
@@ -458,32 +509,10 @@ namespace stan {
                      bool isAD, double *scale) {
         trueTheta_ = theta;
         isAD_ = isAD;
-        int nd = numDiff_;
-        if (nd == 0) {
-          int sw = ncmt_*10+oral0_;
-          switch (sw) {
-          case 11: // cl v ka
-            nd = diffP1 + diffV1 + diffKa;
-            break;
-          case 10: // cl v
-            nd = diffP1 + diffV1;
-            break;
-          case 21: // cl v q v2 ka
-            nd = diffP1 + diffV1 + diffP2 + diffP3 + diffKa;
-            break;
-          case 20: // cl v q v2
-            nd = diffP1 + diffV1 + diffP2 + diffP3;
-            break;
-          case 31: // cl v q v2 q2 v3 ka
-            nd = diffP1 + diffV1 + diffP2 + diffP3 + diffP4 + diffP5 + diffKa;
-            break;
-          case 30: // cl v q v2 q2 v3
-            nd = diffP1 + diffV1 + diffP2 + diffP3 + diffP4 + diffP5;
-            break;
-          default:
-            Rcpp::stop("Unknown linear compartment model: %d %d", ncmt_, oral0_);
-          }
+        if (ncmt_ < 1 || ncmt_ > 3 || (oral0_ != 0 && oral0_ != 1)) {
+          Rcpp::stop("Unknown linear compartment model: %d %d", ncmt_, oral0_);
         }
+        const int nd = effDiff();
         if (isAD) {
           // AD: an unscaled copy of the requested parameters, in the
           // sensThetaElt() order; this runs on every linCmtB() row.
@@ -498,7 +527,7 @@ namespace stan {
         }
         int i = 0, j=0;
 
-        if (!isAD && !scaleSetup_) {
+        if (!scaleSetup_) {
           // Setup the sizes for scales
           initPar_.resize(sensTheta.size());
           scaleC_.resize(sensTheta.size());
@@ -508,51 +537,34 @@ namespace stan {
 
         bool unscaled = false;
 
-        switch (ncmt_) {
-        case 1: {
-          sensThetaElt(diffP1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffV1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          if (oral0_) sensThetaElt(diffKa, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
+        static const int bits[6] = {diffP1, diffV1, diffP2, diffP3, diffP4, diffP5};
+        for (int p = 0; p < 2*ncmt_; p++) {
+          sensThetaElt(bits[p], theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
         }
-          break;
-        case 2: {
-          sensThetaElt(diffP1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffV1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP2, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP3, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          if (oral0_) sensThetaElt(diffKa, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
+        if (oral0_) sensThetaElt(diffKa, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
+        finishScaleSetup(sensTheta, mn, mx, unscaled);
+      }
+
+      // This finishes the scaling setup
+      void finishScaleSetup(Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1>>& sensTheta,
+                            double mn, double mx, bool unscaled) {
+        if (isAD_ || scaleSetup_) return;
+        if (unscaled || fabs(mx-mn) < DBL_EPSILON) {
+          c1_ = 0.0;
+          c2_ = 1.0;
+        } else {
+          c1_ = (mx+mn)/2.0;
+          c2_ = (mx-mn)/2.0;
         }
-          break;
-        case 3: {
-          sensThetaElt(diffP1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffV1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP2, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP3, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP4, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP5, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          if (oral0_) sensThetaElt(diffKa, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
+        for (int i = 0; i < initPar_.size(); i++) {
+          sensTheta(i, 0) = (initPar_(i, 0) - c1_)/c2_;
+          if (unscaled) {
+            scaleC_(i, 0) = 1.0; // No scaling
           }
-          break;
         }
-        // This finishes the scaling setup
-        if (!isAD_ && !scaleSetup_) {
-          if (unscaled || fabs(mx-mn) < DBL_EPSILON) {
-            c1_ = 0.0;
-            c2_ = 1.0;
-          } else {
-            c1_ = (mx+mn)/2.0;
-            c2_ = (mx-mn)/2.0;
-          }
-          for (int i = 0; i < initPar_.size(); i++) {
-            sensTheta(i, 0) = (initPar_(i, 0) - c1_)/c2_;
-            if (unscaled) {
-              scaleC_(i, 0) = 1.0; // No scaling
-            }
-          }
-          // REprintf("scaleC_: nd: %d\n", nd);
-          // Rcpp::print(Rcpp::wrap(scaleC_));
-          scaleSetup_ = true;
-        }
+        // REprintf("scaleC_: nd: %d\n", nd);
+        // Rcpp::print(Rcpp::wrap(scaleC_));
+        scaleSetup_ = true;
       }
 
 
@@ -600,7 +612,6 @@ namespace stan {
                         const Eigen::Matrix<stan::math::var, Eigen::Dynamic, 1>& theta,
                         Eigen::Matrix<stan::math::var, Eigen::Dynamic, 1>& fullTheta,
                         int &nd, int& i, int& j) const {
-
         if ((nd & d) != 0) {
           fullTheta(j, 0) = theta(i, 0);
           i++;
@@ -675,8 +686,7 @@ namespace stan {
       Eigen::Matrix<T, Eigen::Dynamic, 1>
       trueTheta(const Eigen::Matrix<T, Eigen::Dynamic, 1>& theta) const {
         Eigen::Matrix<T, Eigen::Dynamic, 1> fullTheta(ncmt_*2 + oral0_);
-        int nd = numDiff_;
-        if (nd == 0) nd = 127; // all terms
+        int nd = effDiff();
         int i = 0, j=0;
 
         switch (ncmt_) {
@@ -713,8 +723,7 @@ namespace stan {
       template <typename T>
       void trueThetaInplace(const Eigen::Matrix<T, Eigen::Dynamic, 1>& theta,
                             Eigen::Matrix<T, Eigen::Dynamic, 1>& fullTheta) const {
-        int nd = numDiff_;
-        if (nd == 0) nd = 127;
+        int nd = effDiff();
         int i = 0, j = 0;
         switch (ncmt_) {
         case 1:
@@ -749,9 +758,8 @@ namespace stan {
       //'
       void updateJfromJs(Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& J,
                          const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Js) {
-        int nd = numDiff_;
-        if (nd == 0) nd = 127; // all terms
-        int i = 0, j=0;
+        int nd = effDiff();
+        int i = 0;
         // A column nobody requested is never differentiated, but saveJac()
         // carries every column into the next row's Alast reconstruction
         // (AlastA = A - J*theta), so it must be a finite 0 there -- the
@@ -759,105 +767,12 @@ namespace stan {
         // an all-NA solve after a steady-state row under a partial mask).
         J.setZero();
 
-        switch (ncmt_) {
-        case 1: {
-          if ((nd & diffP1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffV1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if (oral0_ && (nd & diffKa) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          return;
+        static const int bits[6] = {diffP1, diffV1, diffP2, diffP3, diffP4, diffP5};
+        const int np = 2*ncmt_;
+        for (int p = 0; p < np; p++) {
+          if ((nd & bits[p]) != 0) J.col(p) = Js.col(i++);
         }
-
-        case 2: {
-          if ((nd & diffP1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffV1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP2) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP3) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if (oral0_ && (nd & diffKa) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-          return;
-        }
-
-        case 3: {
-          if ((nd & diffP1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffV1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP2) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP3) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP4) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP5) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if (oral0_ && (nd & diffKa) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-          return;
-        }
-        }
+        if (oral0_ && (nd & diffKa) != 0) J.col(np) = Js.col(i);
       }
 
       //' Is this linear compartment model the same as the current one?
@@ -874,8 +789,7 @@ namespace stan {
       //'
       bool isSame(const int ncmt, const int oral0, const int trans,
                   const int numDiff) {
-        return (ncmt == ncmt_ && oral0 == oral0_ && trans_ == trans &&
-                numDiff_ == numDiff);
+        return shapeKey_ == packShape(ncmt, oral0, trans, numDiff);
       }
 
       //' Get the number of parameters
@@ -902,1558 +816,105 @@ namespace stan {
         return 1 + oral0_;
       }
 
-      //////////////////////////////////////////////////////////////////
-      // Solved One compartment steady state solutions
-      //////////////////////////////////////////////////////////////////
-
-      //' This function calculates the steady state for a one compartment
-      //' infinite infusion
-      //'
-      //' @param g The micro-constants matrix
-      //'
-      //' @param ret The returned matrix
-      //'
-      //' @return nothing, updates ret instead
-      //'
+      // ---- the one modal kernel (linCmtKernel.h) -----------------------------
+      // Every route (value, tangent, nested tangent, steady state) runs this one
+      // function family on the scalar type T; coinciding rates are exact there.
       template <typename T>
-      void
-      linCmtStan1ssInf8(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                        T ka, Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        if (linCmtSsGeneric(g, ka, ret, linCmtSsInf8)) return; // #18 band
-#define v     g(0, 0)
-#define k     g(0, 1)
-        if (oral0_  == 1) {
-          T rDepot = rate_[0];
-          T rCentral = rate_[1];
-          if (rate_[0] > 0) {
-            ret(0, 0) = rDepot/ka;
-            ret(1, 0) = rDepot/k;
-            return;
-          } else if (rate_[1] > 0) {
-            ret(0, 0) = 0;
-            ret(1, 0) = rCentral/k;
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            ret(1, 0) = NA_REAL;
-            return;
-          }
-        } else {
-          T rCentral = rate_[0];
-          if (rate_[0] > 0) {
-            ret(0, 0) = rCentral/k;
-          } else {
-            ret(0, 0) = NA_REAL;
-          }
-          return;
-        }
-#undef v
-#undef k
+      lck::Micro<T> linCmtMicro(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka) const {
+        lck::Micro<T> mc;
+        mc.ncmt = ncmt_;
+        mc.oral = oral0_;
+        mc.ka = ka;
+        mc.k10 = g(0, 1);
+        mc.k12 = ncmt_ > 1 ? g(1, 0) : T(0.0);
+        mc.k21 = ncmt_ > 1 ? g(1, 1) : T(0.0);
+        mc.k13 = ncmt_ > 2 ? g(2, 0) : T(0.0);
+        mc.k31 = ncmt_ > 2 ? g(2, 1) : T(0.0);
+        return mc;
       }
 
-      //' This function calculates the steady state for a one compartment
-      //' infusion
-      //'
-      //' This uses the the tau_ and tinf_ to calculate the steady state
-      //'
-      //' These parameters are set in the linCmtStan class
-      //'
-      //' @param g The micro-constants matrix
-      //'
-      //' @param ka The absorption rate
-      //'
-      //' @param ret The returned matrix
-      //'
-      //' @return nothing, updates ret instead
-      //'
+      // Everything the kernel needs of theta, built once per subject and theta.
       template <typename T>
-      void
-      linCmtStan1ssInf(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                       T ka,
-                       Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        if (linCmtSsGeneric(g, ka, ret, linCmtSsInf)) return; // #18 band
-#define v     g(0, 0)
-#define k     g(0, 1)
-        if (oral0_  == 1) {
-          T rDepot = rate_[0];
-          T rCentral = rate_[1];
-          if (rate_[0] > 0) {
-            T eKa     = exp(-(ka)*((tau_)-(tinf_)))/(1.0-exp(-(tau_)*(ka)));
-            T eiKa    = exp(-(ka)*(tinf_));
-            T eiK     = exp(-(k)*(tinf_));
-            T eK      = exp(-(k)*((tau_)-(tinf_)))/(1.0-exp(-(tau_)*(k)));
-            ret(0, 0) = eKa*(rDepot)*(1.0 - eiKa)/(ka);
-            ret(1, 0) = eK*((rDepot)/(k) + eiKa*(rDepot)/(-(k) + (ka)) - eiK*(rDepot)*(ka)/((ka)*(k) - (k)*(k))) + (ka)*(eK - eKa)*((rDepot)/(ka) - eiKa*(rDepot)/(ka))/(-(k) + (ka));
-            return;
-          } else if (rate_[1] > 0) {
-            T eiK = exp(-(k)*(tinf_));
-            T eK = exp(-(k)*(tau_-tinf_))/(1.0-exp(-(k)*tau_));
-            ret(0, 0) = 0.0;
-            ret(1, 0) = (rCentral)*(1-eiK)*eK/(k);
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            ret(1, 0) = NA_REAL;
-            return;
-          }
-        } else {
-          T rCentral = rate_[0];
-          T eiK = exp(-(k)*(tinf_));
-          T eK = exp(-(k)*(tau_-tinf_))/(1.0-exp(-(k)*tau_));
-          ret(0, 0) = (rCentral)*(1.0-eiK)*eK/(k);
-          return;
-        }
-#undef v
-#undef k
-        return;
+      void linCmtDisp(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka,
+                      lck::Disp<T>& dp) const {
+        lck::makeDisp(dp, linCmtMicro<T>(g, ka));
       }
 
-      //' This function calculates the steady state for a one compartment
-      //' bolus compartment
-      //'
-      //' This uses the the tau_ and bolusAmt_ to calculate the steady state
-      //'
-      //' @param g The micro-constants matrix
-      //'
-      //' @param ka The absorption rate
-      //'
-      //' @param ret The returned matrix
-      //'
-      //' @return nothing, updates ret instead
-      //'
+      // One step of dt_ from the amounts yp with the rates rate_ (depot, central).
       template <typename T>
-      void
-      linCmtStan1ssBolus(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                         T ka, Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        if (linCmtSsGeneric(g, ka, ret, linCmtSsBolus)) return; // #18 band
-#define v     g(0, 0)
-#define k     g(0, 1)
-        if (oral0_  == 1) {
-          if (bolusCmt_ == 0) {
-            T eKa = 1.0/(1.0 - exp(-(tau_)*(ka)));
-            T eK =  1.0/(1.0 - exp(-(tau_)*(k)));
-            ret(0, 0) = eKa*(bolusAmt_);
-            ret(1, 0) = (ka)*(bolusAmt_)*(eK - eKa)/(-(k) + (ka));
-            return;
-          } else if (bolusCmt_ == 1) {
-            T eK =  1.0/(1.0-exp(-(tau_)*(k)));
-            ret(0, 0)=0.0;
-            ret(1, 0)=eK*(bolusAmt_);
-            return;
-          } else {
-            ret(0, 0)=NA_REAL;
-            ret(1, 0)=NA_REAL;
-            return;
-          }
-        } else {
-          if (bolusCmt_ == 0) {
-            T eK =  1.0/(1.0 - exp(-(tau_)*(k)));
-            ret(0, 0) = eK * (bolusAmt_);
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            return;
-          }
-        }
-#undef v
-#undef k
-        return;
+      void linCmtStep(const lck::Disp<T>& dp,
+                      const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp,
+                      Eigen::Matrix<T, Eigen::Dynamic, 1>& ret,
+                      lck::PropCache<T> *pc = NULL) const {
+        const int n = ncmt_ + oral0_;
+        T y0[lck::MS], y[lck::MS];
+        for (int i = 0; i < n; i++) y0[i] = yp(i);
+        const double rd = oral0_ ? rate_[0] : 0.0, rc = oral0_ ? rate_[1] : rate_[0];
+        if (pc != NULL) lck::propagate(dp, y0, rd, rc, dt_, y, *pc);
+        else lck::propagate(dp, y0, rd, rc, dt_, y);
+        for (int i = 0; i < n; i++) ret(i) = y[i];
       }
 
-      //////////////////////////////////////////////////////////////////
-      // Solved One compartment wnl solutions
-      //////////////////////////////////////////////////////////////////
-
-      //' This calculates the one compartment wnl solution
-      //'
-      //' The dt_ represents the time step
-      //'
-      //' @param g The micro-constants matrix
-      //'
-      //' @param yp The prior state
-      //'
-      //' @param ka The absorption rate
-      //'
-      //' @param ret The returned matrix
-      //'
-      //' @return nothing, updates ret instead
-      //'
-      // ---- Confluences (rxode2lincmt#18) -------------------------------------
-      //
-      // The closed forms divide by differences of the rates the solution is
-      // built from -- the disposition rates (the eigenvalues), ka for an oral
-      // model, and 0 for an input rate (an infusion integral).  Two of them
-      // close together over the step (ka at a disposition rate, a double root,
-      // a slow system under an infusion) make those quotients 0/0-like: the
-      // values, and more so their derivatives, lose their digits.  A
-      // disposition rate far below the largest one loses its own digits to
-      // cancellation in the eigen-decomposition.
-      //
-      // Inside those bands the step and the steady states are computed from
-      // the matrix exponential of the compartment generator instead -- no rate
-      // differences and no eigenvalues, so no singular derivatives either --
-      // by Taylor expansion with scaling and squaring, on any scalar type.
-      // Outside them the closed forms run unchanged (bitwise).  One function
-      // decides, for the time-propagation solutions, the steady states and the
-      // windowed fast path alike (linCmtRateBand).
-      static constexpr double linCmtRootGapRel = 1e-3;   // |L_i - L_j| / largest
-      static constexpr double linCmtSmallRootRel = 1e-4; // smallest / largest rate
-      static constexpr double linCmtKaGap = 1e-2;        // |ka - L| * t
-      static constexpr double linCmtZeroGap = 1e-3;      // max L * t (a slow system)
-
-      // The double value of any scalar type the kernels run on.
-      static inline double linCmtVal(double x) { return x; }
-      template <typename U>
-      static inline double linCmtVal(const stan::math::fvar<U>& x) { return linCmtVal(x.val_); }
-      static inline double linCmtVal(const stan::math::var& x) { return x.val(); }
-      template <int N>
-      static inline double linCmtVal(const stan::math::dualN<N>& x) { return x.v_; }
-
-      // The band rule.  L: the nL disposition rates; t: the step or the
-      // dosing interval (0: no interval).  Each kind of rate pair is measured
-      // the way its quotient cancels:
-      //   - two disposition rates: the eigen coefficients 1/(L_i - L_j), whatever
-      //     the step -- a relative gap below 1e-3, or a rate below 1e-4 of the
-      //     largest (which also cancels in the decomposition itself);
-      //   - ka and a disposition rate: (E - Ea)/(ka - L), which closes with the
-      //     step -- |ka - L| t below 1e-2;
-      //   - a slow system over a time step (step = true): every rate close to 0
-      //     (the largest times t below 1e-3) -- the input integrals (1 - E)/L
-      //     and the eigen coefficients of the decay cancel alike.  Not for a
-      //     steady state, where (I - exp(A tau)) cancels the same way.
-      // The thresholds keep ordinary dense sampling on the closed forms.
-      static bool linCmtRateBand(const double *L, int nL, bool oral, double kaD,
-                                 bool step, double t) {
-        double lmax = 0.0, lmin = HUGE_VAL;
-        for (int i = 0; i < nL; i++) {
-          if (!std::isfinite(L[i])) return true;
-          lmax = std::max(lmax, std::fabs(L[i]));
-          lmin = std::min(lmin, std::fabs(L[i]));
-        }
-        if (nL >= 2) {
-          if (lmin < linCmtSmallRootRel*lmax) return true;
-          for (int i = 0; i < nL; i++) {
-            for (int j = i + 1; j < nL; j++) {
-              if (std::fabs(L[i] - L[j]) < linCmtRootGapRel*lmax) return true;
-            }
-          }
-        }
-        double at = std::fabs(t);
-        if (!(at > 0.0)) return false;
-        for (int i = 0; i < nL; i++) {
-          if (oral && std::fabs(kaD - L[i])*at < linCmtKaGap) return true;
-        }
-        if (step && lmax*at < linCmtZeroGap) return true;
-        return false;
-      }
-
-      // Disposition rates (double) of the micro constants g; false if the
-      // decomposition does not resolve.
       template <typename T>
-      bool linCmtRatesD(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, double *L, int &nL) const {
-        double k10 = linCmtVal(g(0, 1));
-        if (ncmt_ == 1) {
-          L[0] = k10; nL = 1;
-          return true;
-        }
-        double k12 = linCmtVal(g(1, 0)), k21 = linCmtVal(g(1, 1));
-        if (ncmt_ == 2) {
-          stan::math::solComp2struct<double> s2 = stan::math::computeSolComp2(k10, k12, k21);
-          L[0] = s2.L(0, 0); L[1] = s2.L(1, 0); nL = 2;
-          return s2.success;
-        }
-        double k13 = linCmtVal(g(2, 0)), k31 = linCmtVal(g(2, 1));
-        stan::math::solComp3struct<double> s3 = stan::math::computeSolComp3(k10, k12, k21, k13, k31);
-        nL = 3;
-        if (!s3.success) return false;
-        L[0] = s3.L(0, 0); L[1] = s3.L(1, 0); L[2] = s3.L(2, 0);
-        return true;
+      void linCmtStep(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+                      const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp, T ka,
+                      Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
+        lck::Disp<T> dp;
+        linCmtDisp<T>(g, ka, dp);
+        linCmtStep<T>(dp, yp, ret);
       }
 
-      // Is this step (dt_ > 0, the rates in rate_) in a band?  L: its rates.
-      bool linCmtStepBand(const double *L, int nL, double kaD) const {
-        if (!(dt_ > 0.0)) return false; // same-time records stay closed form
-        return linCmtRateBand(L, nL, oral0_ != 0, kaD, true, dt_);
-      }
-
-      // The compartment generator A (depot, central, peripherals): x' = A x + r.
+      // The steady states: infinite infusion, infusion (tinf_ every tau_) and
+      // bolus (bolusAmt_ into bolusCmt_ every tau_).  NA where the rate or
+      // the dosed compartment says there is no solution.
       template <typename T>
-      Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>
-      linCmtGenerator(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, const T& ka) const {
-        int m = ncmt_ + oral0_, c = oral0_;
-        Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> A(m, m);
-        for (int i = 0; i < m; i++) for (int j = 0; j < m; j++) A(i, j) = T(0.0);
-        T out = g(0, 1);
-        if (oral0_) {
-          A(0, 0) = -ka;
-          A(c, 0) = ka;
-        }
-        if (ncmt_ >= 2) {
-          out = out + g(1, 0);
-          A(c, c + 1) = g(1, 1);
-          A(c + 1, c) = g(1, 0);
-          A(c + 1, c + 1) = -g(1, 1);
-        }
-        if (ncmt_ >= 3) {
-          out = out + g(2, 0);
-          A(c, c + 2) = g(2, 1);
-          A(c + 2, c) = g(2, 0);
-          A(c + 2, c + 2) = -g(2, 1);
-        }
-        A(c, c) = -out;
-        return A;
-      }
-
-      // exp(B t) by Taylor expansion with scaling and squaring.
-      template <typename T>
-      static Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>
-      linCmtExpm(const Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>& B, double t) {
-        int n = B.rows();
-        double nrm = 0.0;
-        for (int i = 0; i < n; i++) {
-          double r = 0.0;
-          for (int j = 0; j < n; j++) r += std::fabs(linCmtVal(B(i, j)))*std::fabs(t);
-          nrm = std::max(nrm, r);
-        }
-        int sq = 0;
-        while (nrm > 0.5 && sq < 60) { nrm *= 0.5; sq++; }
-        double sc = std::ldexp(t, -sq);
-        Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> X(n, n), E(n, n), term(n, n);
-        for (int i = 0; i < n; i++) {
-          for (int j = 0; j < n; j++) {
-            X(i, j) = B(i, j)*sc;
-            E(i, j) = T(i == j ? 1.0 : 0.0);
-            term(i, j) = E(i, j);
-          }
-        }
-        for (int k = 1; k <= 16; k++) {
-          Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> nt = term*X;
-          for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) nt(i, j) = nt(i, j)/(double)k;
-          term = nt;
-          E = E + term;
-        }
-        for (int k = 0; k < sq; k++) {
-          Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> E2 = E*E;
-          E = E2;
-        }
-        return E;
-      }
-
-      // Phi = exp(A t) and u = int_0^t exp(A(t-s)) r ds, from one augmented
-      // exponential [[A, r], [0, 0]].
-      template <typename T>
-      static void linCmtExpmAug(const Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>& A,
-                                const T* r, double t,
-                                Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>& Phi,
-                                Eigen::Matrix<T, Eigen::Dynamic, 1>& u) {
-        int m = A.rows();
-        Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> B(m + 1, m + 1);
-        for (int i = 0; i <= m; i++) for (int j = 0; j <= m; j++) B(i, j) = T(0.0);
-        for (int i = 0; i < m; i++) {
-          for (int j = 0; j < m; j++) B(i, j) = A(i, j);
-          B(i, m) = r[i];
-        }
-        Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> E = linCmtExpm<T>(B, t);
-        Phi.resize(m, m);
-        u.resize(m);
-        for (int i = 0; i < m; i++) {
-          for (int j = 0; j < m; j++) Phi(i, j) = E(i, j);
-          u(i) = E(i, m);
-        }
-      }
-
-      // Solve M x = b (small; partial pivoting on the values).
-      template <typename T>
-      static Eigen::Matrix<T, Eigen::Dynamic, 1>
-      linCmtSolve(Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> M,
-                  Eigen::Matrix<T, Eigen::Dynamic, 1> b) {
-        int n = M.rows();
-        for (int c = 0; c < n; c++) {
-          int piv = c;
-          double best = std::fabs(linCmtVal(M(c, c)));
-          for (int r = c + 1; r < n; r++) {
-            double v = std::fabs(linCmtVal(M(r, c)));
-            if (v > best) { best = v; piv = r; }
-          }
-          if (piv != c) {
-            for (int j = 0; j < n; j++) std::swap(M(c, j), M(piv, j));
-            std::swap(b(c), b(piv));
-          }
-          for (int r = c + 1; r < n; r++) {
-            T f = M(r, c)/M(c, c);
-            for (int j = c; j < n; j++) M(r, j) = M(r, j) - f*M(c, j);
-            b(r) = b(r) - f*b(c);
-          }
-        }
-        Eigen::Matrix<T, Eigen::Dynamic, 1> x(n);
-        for (int r = n - 1; r >= 0; r--) {
-          T acc = b(r);
-          for (int j = r + 1; j < n; j++) acc = acc - M(r, j)*x(j);
-          x(r) = acc/M(r, r);
-        }
-        return x;
-      }
-
-      // One step through the generator (a banded time-propagation step).
-      template <typename T>
-      void linCmtStanExpm(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                          const T* yp, const T& ka, T* ret) const {
-        int m = ncmt_ + oral0_;
-        Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> A = linCmtGenerator<T>(g, ka), Phi;
-        Eigen::Matrix<T, Eigen::Dynamic, 1> u;
-        std::vector<T> r(m, T(0.0));
-        // rate_ holds getNrate() = 1 + oral0_ entries (depot, central)
-        for (int i = 0; i <= oral0_; i++) r[i] = T(rate_[i]);
-        linCmtExpmAug<T>(A, r.data(), dt_, Phi, u);
-        for (int i = 0; i < m; i++) {
-          T acc = u(i);
-          for (int j = 0; j < m; j++) acc = acc + Phi(i, j)*yp[j];
-          ret[i] = acc;
-        }
-      }
-
-      // The steady states through the generator, inside their band (the same
-      // rule over the dosing interval):
-      //   bolus:     (I - exp(A tau)) x = d   (the state at the dose, dose in)
-      //   infusion:  (I - exp(A tau)) x = q   (the trough at the infusion
-      //              start; q = one interval from 0 with the infusion)
-      //   infinite:  A x = -r
-      // Returns true when it handled the call.
-      template <typename T>
-      bool linCmtSsGeneric(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka,
-                           Eigen::Matrix<T, Eigen::Dynamic, 1>& ret, int kind) const {
-        double L[3];
-        int nL = 0;
-        bool ok = linCmtRatesD(g, L, nL);
-        if (ok && !linCmtRateBand(L, nL, oral0_ != 0, linCmtVal(ka), false,
-                                  kind == linCmtSsInf8 ? 0.0 : tau_)) {
-          return false;
-        }
-        int m = ncmt_ + oral0_;
-        // The dose the closed forms take: a bolus into the depot or central
-        // compartment; the depot rate if positive, else the central rate.
-        // Anything else is left to the closed forms (NA).
-        std::vector<T> r(m, T(0.0)), z(m, T(0.0));
-        if (kind == linCmtSsBolus) {
-          if (bolusCmt_ < 0 || bolusCmt_ > oral0_) return false;
-        } else if (rate_[0] > 0) {
-          r[0] = T(rate_[0]);
-        } else if (oral0_ && rate_[1] > 0) {
-          r[1] = T(rate_[1]);
-        } else {
-          return false;
-        }
-        Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> A = linCmtGenerator<T>(g, ka);
-        Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> I =
-          Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>::Identity(m, m);
-        Eigen::Matrix<T, Eigen::Dynamic, 1> b(m), x(m);
-        if (kind == linCmtSsBolus) {
-          for (int i = 0; i < m; i++) b(i) = T(i == bolusCmt_ ? bolusAmt_ : 0.0);
-          Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> P = linCmtExpm<T>(A, tau_);
-          x = linCmtSolve<T>(I - P, b);
-        } else if (kind == linCmtSsInf) {
-          Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> Pon, Poff;
-          Eigen::Matrix<T, Eigen::Dynamic, 1> uon, uoff;
-          linCmtExpmAug<T>(A, r.data(), tinf_, Pon, uon);
-          linCmtExpmAug<T>(A, z.data(), tau_ - tinf_, Poff, uoff);
-          b = Poff*uon;
-          x = linCmtSolve<T>(I - Poff*Pon, b);
-        } else {
-          for (int i = 0; i < m; i++) b(i) = -r[i];
-          x = linCmtSolve<T>(A, b);
-        }
-        ret.resize(m);
-        for (int i = 0; i < m; i++) ret(i) = x(i);
+      bool linCmtSteadyBolus(const lck::Disp<T>& dp, T* y) const {
+        T d[lck::MS];
+        for (int i = 0; i < ncmt_ + oral0_; i++) d[i] = 0.0;
+        if (!(bolusCmt_ == 0 || (oral0_ == 1 && bolusCmt_ == 1))) return false;
+        d[bolusCmt_] = bolusAmt_;
+        lck::ssBolus(dp, d, tau_, y);
         return true;
       }
 
       template <typename T>
-      void linCmtStan1(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                       const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp,
-                       T ka,
-                       Eigen::Matrix<T, Eigen::Dynamic, 1> &ret) const {
-        {
-          double L0 = linCmtVal(g(0, 1));
-          if (linCmtStepBand(&L0, 1, linCmtVal(ka))) {
-            linCmtStanExpm<T>(g, yp.data(), ka, ret.data());
-            return;
-          }
-        }
-        linCmtStan1Tail<T>(g(0, 1), yp.data(), ka, ret.data());
+      bool linCmtSteadyInf(const lck::Disp<T>& dp, T* y) const {
+        // a depot rate wins over a central rate, as the closed forms did
+        const double rd = oral0_ && rate_[0] > 0 ? rate_[0] : 0.0;
+        const double rc = oral0_ ? (rd > 0 ? 0.0 : rate_[1]) : rate_[0];
+        if (!(rd > 0 || rc > 0)) return false;
+        if (type_ == linCmtSsInf8) lck::ssInfinite(dp.mc, rd, rc, y);
+        else lck::ssInfusion(dp, rd, rc, tinf_, tau_, y);
+        return true;
       }
 
-      // The part of the one-compartment solution that depends on dt_, rate_
-      // and the prior state, given the elimination constant; the hybrid
-      // strategy (linCmt.cpp) evaluates it with constants fixed per window.
-      // preE, when non-NULL, supplies the delta-keyed memoized exponentials
-      // (linCmt.cpp linCmtWinDeltaSlot): [exp(-k10*dt_), exp(-ka*dt_)] --
-      // exact caching of the same values, never an approximation.
       template <typename T>
-      void linCmtStan1Tail(const T k10, const T* yp, T ka, T* ret,
-                           const T* preE = NULL) const {
-#define max2( a , b )  ( (a) > (b) ? (a) : (b) )
-        // Constants that would be in common and could be calculated once:
-        const T E            = preE ? preE[0] : exp(-k10 * dt_);
-
-        ret[oral0_] = yp[oral0_]*E;
-        T R            = rate_[0];
-
-        // Handle oral absorption case
-        if (oral0_ == 1) {
-          const T Ea =  preE ? preE[1] : exp(-ka*dt_);
-          const T ka10 = ka - k10;
-
-          R += rate_[1];
-          ret[0] = rate_[0] * (1.0 - Ea) / ka + yp[0] * Ea;
-
-          if (abs(ka10) <= sqrt(DBL_EPSILON)) {
-            ret[1] += (yp[0] * k10 - rate_[0]) * dt_ * E;
-          } else {
-            ret[1] += (yp[0] * ka  - rate_[0]) * (E - Ea) / ka10;
-          }
-        }
-        // Handle the case with infusion
-        if (abs(R) > sqrt(DBL_EPSILON)) {
-          ret[oral0_] += R * (1.0 - E) / k10;
-        }
+      void linCmtSteady(const lck::Disp<T>& dp,
+                        Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
+        T y[lck::MS];
+        const bool ok = type_ == linCmtSsBolus ? linCmtSteadyBolus<T>(dp, y)
+                                               : linCmtSteadyInf<T>(dp, y);
+        for (int i = 0; i < ncmt_ + oral0_; i++) ret(i) = ok ? y[i] : T(NA_REAL);
       }
 
-      //////////////////////////////////////////////////////////////////
-      // Solved Two compartment steady state solutions
-      //////////////////////////////////////////////////////////////////
-
-      //' This calculates the two compartment steady state solution for
-      //' infinite infusion
-      //'
-      //' @param g The micro-constants matrix
-      //'
-      //' @param ka The absorption rate
-      //'
-      //' @param ret The returned matrix
-      //'
-      //' @return nothing, updates ret instead
-      //'
+      // The state a solve of type_ ends in, whatever the number type.
       template <typename T>
-      void
-      linCmtStan2ssInf8(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+      void linCmtKernel(const lck::Disp<T>& dp,
+                        const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp,
+                        Eigen::Matrix<T, Eigen::Dynamic, 1>& ret,
+                        lck::PropCache<T> *pc = NULL) const {
+        if (type_ == linCmtNormal) linCmtStep<T>(dp, yp, ret, pc);
+        else linCmtSteady<T>(dp, ret);
+      }
+
+      template <typename T>
+      void linCmtKernel(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+                        const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp,
                         T ka,
                         Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        if (linCmtSsGeneric(g, ka, ret, linCmtSsInf8)) return; // #18 band
-#define v     g(0, 0)
-#define k     g(0, 1)
-#define k20   g(0, 1)
-
-#define k12   g(1, 0)
-#define k23   g(1, 0)
-
-#define k21   g(1, 1)
-#define k32   g(1, 1)
-
-
-        if (oral0_  == 1) {
-          T rDepot = rate_[0];
-          T rCentral = rate_[1];
-          if (rate_[0] > 0) {
-            T s = (k23)+(k32)+(k20);
-            T beta  = 0.5*(s - sqrt(s*s - 4*(k32)*(k20)));
-            T alpha = (k32)*(k20)/beta;
-            ret(0, 0) = rDepot/(ka);
-            ret(1, 0) = (rDepot)*(k32)/(beta*alpha);
-            ret(2, 0)=(rDepot)*(k23)/(beta*alpha);
-            return;
-          } else if (rate_[1] > 0) {
-            T s = (k23)+(k32)+(k20);
-            T beta  = 0.5*(s - sqrt(s*s - 4*(k32)*(k20)));
-            T alpha = (k32)*(k20)/beta;
-            ret(0, 0) = 0;
-            ret(1, 0) = (rCentral)*(k32)/(beta*alpha);
-            ret(2, 0) = (rCentral)*(k23)/(beta*alpha);
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            ret(1, 0) = NA_REAL;
-            ret(2, 0) = NA_REAL;
-            return;
-          }
-        } else {
-          T rCentral = rate_[0];
-          if (rate_[0] > 0) {
-            T s = (k23)+(k32)+(k20);
-            T beta  = 0.5*(s - sqrt(s*s - 4*(k32)*(k20)));
-            T alpha = (k32)*(k20)/beta;
-            ret(0, 0) = (rCentral)*(k32)/(beta*alpha);
-            ret(1, 0) = (rCentral)*(k23)/(beta*alpha);
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            ret(1, 0) = NA_REAL;
-            return;
-          }
-          return;
-        }
-#undef k21
-#undef k32
-#undef k12
-#undef k23
-#undef v
-#undef k
-      }
-
-      //' This calculates the two compartment steady state solution for
-      //' infusion with tinf_ and tau_
-      //'
-      //' @param g The micro-constants matrix
-      //'
-      //' @param ka The absorption rate
-      //'
-      //' @param ret The returned matrix
-      //'
-      //' @return nothing, updates ret instead
-      template <typename T>
-      void
-      linCmtStan2ssInf(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                       T ka,
-                       Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        if (linCmtSsGeneric(g, ka, ret, linCmtSsInf)) return; // #18 band
-#define v     g(0, 0)
-#define k     g(0, 1)
-#define k20   g(0, 1)
-
-#define k12   g(1, 0)
-#define k23   g(1, 0)
-
-#define k21   g(1, 1)
-#define k32   g(1, 1)
-        if (oral0_  == 1) {
-          T rDepot = rate_[0];
-          T rCentral = rate_[1];
-          if (rate_[0] > 0) {
-            T s = (k23)+(k32)+(k20);
-            T beta  = 0.5*(s - sqrt(s*s - 4*(k32)*(k20)));
-            T alpha = (k32)*(k20)/beta;
-
-            T eA = exp(-alpha*((tau_)-(tinf_)))/(1.0-exp(-alpha*(tau_)));
-            T eB = exp(-beta*((tau_)-(tinf_)))/(1.0-exp(-beta*(tau_)));
-
-            T eiA = exp(-alpha*(tinf_));
-            T eiB = exp(-beta*(tinf_));
-
-            T alpha2 = alpha*alpha;
-            T alpha3 = alpha2*alpha;
-
-            T beta2 = beta*beta;
-            T beta3 = beta2*beta;
-
-            T ka2 = (ka)*(ka);
-
-            T eKa = exp(-(ka)*((tau_)-(tinf_)))/(1.0-exp(-(ka)*(tau_)));
-            T eiKa = exp(-(ka)*(tinf_));
-
-            ret(0, 0) = eKa*((rDepot)/(ka) - eiKa*(rDepot)/(ka));
-            ret(1, 0) =(eA*(-alpha*((rDepot)*(k32)/(beta*alpha) + eiKa*(rDepot)*(-(k32) + (ka))/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(-alpha + (k32))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(-beta + (k32))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k32)*((rDepot)*(k23)/(beta*alpha) - eiKa*(rDepot)*(k23)/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(k23)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(k23)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k32)*((rDepot)*(k32)/(beta*alpha) + eiKa*(rDepot)*(-(k32) + (ka))/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(-alpha + (k32))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(-beta + (k32))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))) - eB*(-beta*((rDepot)*(k32)/(beta*alpha) + eiKa*(rDepot)*(-(k32) + (ka))/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(-alpha + (k32))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(-beta + (k32))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k32)*((rDepot)*(k23)/(beta*alpha) - eiKa*(rDepot)*(k23)/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(k23)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(k23)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k32)*((rDepot)*(k32)/(beta*alpha) + eiKa*(rDepot)*(-(k32) + (ka))/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(-alpha + (k32))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(-beta + (k32))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))))/(-alpha + beta) + (ka)*(eA*(-alpha + (k32))/((-alpha + beta)*(-alpha + (ka))) + eB*(-beta + (k32))/((-beta + (ka))*(alpha - beta)) + eKa*((k32) - (ka))/((beta - (ka))*(alpha - (ka))))*((rDepot)/(ka) - eiKa*(rDepot)/(ka));
-            ret(2, 0)=(eA*(-alpha*((rDepot)*(k23)/(beta*alpha) - eiKa*(rDepot)*(k23)/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(k23)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(k23)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k23)*((rDepot)*(k32)/(beta*alpha) + eiKa*(rDepot)*(-(k32) + (ka))/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(-alpha + (k32))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(-beta + (k32))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + ((k20) + (k23))*((rDepot)*(k23)/(beta*alpha) - eiKa*(rDepot)*(k23)/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(k23)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(k23)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))) - eB*(-beta*((rDepot)*(k23)/(beta*alpha) - eiKa*(rDepot)*(k23)/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(k23)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(k23)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k23)*((rDepot)*(k32)/(beta*alpha) + eiKa*(rDepot)*(-(k32) + (ka))/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(-alpha + (k32))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(-beta + (k32))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + ((k20) + (k23))*((rDepot)*(k23)/(beta*alpha) - eiKa*(rDepot)*(k23)/(beta*alpha + (ka)*(-alpha - beta) + ka2) - eiA*(rDepot)*(ka)*(k23)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rDepot)*(ka)*(k23)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))))/(-alpha + beta) + (ka)*(k23)*(eA/((-alpha + beta)*(-alpha + (ka))) + eB/((-beta + (ka))*(alpha - beta)) + eKa/((beta - (ka))*(alpha - (ka))))*((rDepot)/(ka) - eiKa*(rDepot)/(ka));
-            return;
-          } else if (rate_[1] > 0) {
-            T E2 = (k20)+(k23);
-            T E3 = (k32);
-            T s = (k23)+(k32)+(k20);
-            T beta  = 0.5*(s - sqrt(s*s - 4*(k32)*(k20)));
-            T alpha = (k32)*(k20)/beta;
-
-            T eA = exp(-alpha*((tau_)-(tinf_)))/(1.0-exp(-alpha*(tau_)));
-            T eB = exp(-beta*((tau_)-(tinf_)))/(1.0-exp(-beta*(tau_)));
-
-            T eiA = exp(-alpha*(tinf_));
-            T eiB = exp(-beta*(tinf_));
-
-            T alpha2 = alpha*alpha;
-            T alpha3 = alpha2*alpha;
-
-            T beta2 = beta*beta;
-            T beta3 = beta2*beta;
-
-            ret(0, 0) = 0.0;
-            ret(1, 0) = (eA*(E3*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) - alpha*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k32)*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))) - eB*(E3*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) - beta*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k32)*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))))/(-alpha + beta);
-            ret(2, 0)=(eA*(E2*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) - alpha*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k23)*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))) - eB*(E2*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) - beta*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k23)*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))))/(-alpha + beta);
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            ret(1, 0) = NA_REAL;
-            ret(2, 0) = NA_REAL;
-            return;
-          }
-        } else {
-          T rCentral = rate_[0];
-
-          T E2 = (k20)+(k23);
-          T E3 = (k32);
-          T s = (k23)+(k32)+(k20);
-          T beta  = 0.5*(s - sqrt(s*s - 4*(k32)*(k20)));
-          T alpha = (k32)*(k20)/beta;
-
-          T eA = exp(-alpha*((tau_)-(tinf_)))/(1.0-exp(-alpha*(tau_)));
-          T eB = exp(-beta*((tau_)-(tinf_)))/(1.0-exp(-beta*(tau_)));
-
-          T eiA = exp(-alpha*(tinf_));
-          T eiB = exp(-beta*(tinf_));
-
-          T alpha2 = alpha*alpha;
-          T alpha3 = alpha2*alpha;
-
-          T beta2 = beta*beta;
-          T beta3 = beta2*beta;
-
-          ret(0, 0) = (eA*(E3*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) - alpha*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k32)*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))) - eB*(E3*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) - beta*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k32)*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))))/(-alpha + beta);
-          ret(1, 0)=(eA*(E2*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) - alpha*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k23)*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))) - eB*(E2*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) - beta*((rCentral)*(k23)/(beta*alpha) - eiA*(rCentral)*(-(k23)*alpha + (ka)*(k23))/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k23)*beta + (ka)*(k23))/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3)) + (k23)*((rCentral)*(k32)/(beta*alpha) - eiA*(rCentral)*(-(k32)*alpha + (ka)*(-alpha + (k32)) + alpha2)/(-beta*alpha2 + (ka)*(beta*alpha - alpha2) + alpha3) + eiB*(rCentral)*(-(k32)*beta + (ka)*(-beta + (k32)) + beta2)/(beta2*alpha + (ka)*(-beta*alpha + beta2) - beta3))))/(-alpha + beta);
-          return;
-        }
-#undef k21
-#undef k32
-#undef k12
-#undef k23
-#undef v
-#undef k
-        return;
-      }
-
-      //' This calculates the two compartment steady state solution for
-      //' bolus with tinf_ and bolusAmt_ to the bolusCmt_
-      //'
-      //' @param g The micro-constants matrix
-      //'
-      //' @param ka The absorption rate
-      //'
-      //' @param ret The returned matrix
-      //'
-      //' @return nothing, updates ret instead
-      //'
-      template <typename T>
-      void
-      linCmtStan2ssBolus(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                         T ka,
-                         Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        if (linCmtSsGeneric(g, ka, ret, linCmtSsBolus)) return; // #18 band
-
-#define v     g(0, 0)
-#define k     g(0, 1)
-#define k20   g(0, 1)
-
-#define k12   g(1, 0)
-#define k23   g(1, 0)
-
-#define k21   g(1, 1)
-#define k32   g(1, 1)
-        if (oral0_  == 1) {
-          if (bolusCmt_ == 0) {
-
-            T E2 = (k20)+(k23);
-            T E3 = (k32);
-            T e2e3 = E2+E3;
-            T s = sqrt(e2e3*e2e3-4*(E2*E3-(k23)*(k32)));
-
-            T lambda1 = 0.5*(e2e3+s);
-            T lambda2 = 0.5*(e2e3-s);
-            T eKa=1.0/(1.0-exp(-(tau_)*(ka)));
-            T eL1=1.0/(1.0-exp(-(tau_)*lambda1));
-            T eL2=1.0/(1.0-exp(-(tau_)*lambda2));
-
-            ret(0, 0) = eKa*(bolusAmt_);
-            ret(1, 0) = (ka)*(bolusAmt_)*(eL1*(E3 - lambda1)/((-lambda1 + lambda2)*((ka) - lambda1)) + eL2*(E3 - lambda2)/((lambda1 - lambda2)*((ka) - lambda2)) + eKa*(E3 - (ka))/((-(ka) + lambda2)*(-(ka) + lambda1)));
-            ret(2, 0) = (ka)*(bolusAmt_)*(k23)*(eL1/((-lambda1 + lambda2)*((ka) - lambda1)) + eL2/((lambda1 - lambda2)*((ka) - lambda2)) + eKa/((-(ka) + lambda2)*(-(ka) + lambda1)));
-            return;
-          } else if (bolusCmt_ == 1) {
-
-            T E2 = (k20)+(k23);
-            T E3 = (k32);
-            T e2e3 = E2+E3;
-            T s = sqrt(e2e3*e2e3-4*(E2*E3-(k23)*(k32)));
-
-            T lambda1 = 0.5*(e2e3+s);
-            T lambda2 = 0.5*(e2e3-s);
-            T eL1=1.0/(1.0-exp(-(tau_)*lambda1));
-            T eL2=1.0/(1.0-exp(-(tau_)*lambda2));
-
-            ret(0, 0) = 0.0;
-            ret(1, 0) = (eL1*((bolusAmt_)*E3 - (bolusAmt_)*lambda1) - eL2*((bolusAmt_)*E3 - (bolusAmt_)*lambda2))/(-lambda1 + lambda2);
-            ret(2, 0) = (eL1*(bolusAmt_)*(k23) - eL2*(bolusAmt_)*(k23))/(-lambda1 + lambda2);
-
-            return;
-          } else {
-            ret(0, 0)=NA_REAL;
-            ret(1, 0)=NA_REAL;
-            ret(2, 0)=NA_REAL;
-            return;
-          }
-        } else {
-          if (bolusCmt_ == 0) {
-
-            T E2 = (k20)+(k23);
-            T E3 = (k32);
-            T e2e3 = E2+E3;
-            T s = sqrt(e2e3*e2e3-4*(E2*E3-(k23)*(k32)));
-
-            T lambda1 = 0.5*(e2e3+s);
-            T lambda2 = 0.5*(e2e3-s);
-            T eL1=1.0/(1.0-exp(-(tau_)*lambda1));
-            T eL2=1.0/(1.0-exp(-(tau_)*lambda2));
-
-            ret(0, 0) = (eL1*((bolusAmt_)*E3 - (bolusAmt_)*lambda1) - eL2*((bolusAmt_)*E3 - (bolusAmt_)*lambda2))/(-lambda1 + lambda2);
-            ret(1, 0) = (eL1*(bolusAmt_)*(k23) - eL2*(bolusAmt_)*(k23))/(-lambda1 + lambda2);
-
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            ret(1, 0) = NA_REAL;
-            return;
-          }
-        }
-#undef k21
-#undef k32
-#undef k12
-#undef k23
-#undef v
-#undef k
-        return;
-      }
-
-      //////////////////////////////////////////////////////////////////
-      // Solved Two compartment wnl solutions
-      //////////////////////////////////////////////////////////////////
-
-      //' This calculates the two compartment wnl solution for
-      //' the two compartment model
-      //'
-      //' @param g The micro-constants matrix
-      //'
-      //' @param yp The prior amount matrix
-      //'
-      //' @param ka The absorption rate
-      //'
-      //' @param ret The returned matrix
-      //'
-      //' @return nothing, updates ret instead
-      //'
-      template <typename T>
-      void
-      linCmtStan2(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                  const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp,
-                  T ka,
-                  Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-#define k12   g(1, 0)
-#define k21   g(1, 1)
-#define k10   g(0, 1)
-        // if (abs(k12-k21) < DBL_EPSILON) {
-        //   linCmtStan1(g, yp, ka, ret);
-        //   ret(oral0_ + 1, 0) = yp(oral0_ + 1, 0);
-        //   return;
-        // }
-
-        stan::math::solComp2struct<T> sol2 =
-          stan::math::computeSolComp2(k10, k12, k21);
-        {
-          double L[2] = {linCmtVal(sol2.L(0, 0)), linCmtVal(sol2.L(1, 0))};
-          if (linCmtStepBand(L, 2, linCmtVal(ka))) {
-            linCmtStanExpm<T>(g, yp.data(), ka, ret.data());
-            return;
-          }
-        }
-        linCmtStan2Tail<T>(sol2, yp.data(), ka, ret.data());
-#undef k12
-#undef k21
-#undef k10
-        return;
-      }
-
-      // The dt_/rate_/prior-state part of the two-compartment solution
-      // given its eigen-decomposition (constant per theta).
-      template <typename T>
-      void
-      linCmtStan2Tail(const stan::math::solComp2struct<T>& sol2,
-                      const T* yp, T ka, T* ret,
-                      const T* preE = NULL) const {
-        T rDepot = 0.0;
-        T R      = rate_[oral0_];
-
-        Eigen::Matrix<T, 2, 1> Xo;
-        Eigen::Matrix<T, 2, 1> Rm;
-        // preE = [exp(-L_0*dt_), exp(-L_1*dt_), exp(-ka*dt_)] (exact memo)
-        Eigen::Matrix<T, 2, 1> E;
-        if (preE) { E(0, 0) = preE[0]; E(1, 0) = preE[1]; }
-        // Elementwise rather than exp(-sol2.L * dt_): the vectorized form
-        // resolves through Stan's apply_scalar_unary, which only covers
-        // arithmetic and stan-scalar containers, so it excludes the
-        // multi-direction dualN scalar.  Same operations in the same order,
-        // so the fvar result is unchanged bit for bit.
-        else for (int i_ = 0; i_ < 2; ++i_) E(i_, 0) = exp(-sol2.L(i_, 0) * dt_);
-        Eigen::Matrix<T, 2, 1> Ea = E;
-
-        Xo =(yp[oral0_]*sol2.C1) * E +
-          (yp[oral0_ + 1]*sol2.C2) * E;
-
-        if (oral0_ == 1) {
-          // Xo = Xo + Ka*pX[1]*(Co[, , 1] %*% ((E - Ea)/(Ka - L)))
-          rDepot = rate_[0];
-          R += rDepot;
-          Eigen::Matrix<T, 2, 1> expa = Eigen::Matrix<T, 2, 1>::Constant(2, 1, preE ? preE[2] : exp(-ka*dt_));
-          Eigen::Matrix<T, 2, 1> ka2 = Eigen::Matrix<T, 2, 1>::Constant(2, 1, ka);
-          Ea =  (E - expa).array()/(ka2 - sol2.L).array();
-          T cf = ka*yp[0] - rDepot;
-          Xo += (cf*sol2.C1)*Ea;
-          ret[0] = yp[0]*expa(0, 0);
-          if (rate_[0] > 0) {
-            ret[0] += rDepot*(1.0-expa(0, 0))/ka;
-          }
-        }
-        if (R > 0.0) {
-          // Xo = Xo + ((cR*Co[, , 1]) %*% ((1 - E)/L)) # Infusion
-          Eigen::Matrix<T, 2, 1> o2 = Eigen::Matrix<T, 2, 1>::Constant(2, 1, 1.0);
-          Rm = (o2 - E).array()/sol2.L.array();
-          Xo += (R*sol2.C1)*Rm;
-        }
-        ret[oral0_]     = Xo(0, 0);
-        ret[oral0_ + 1] = Xo(1, 0);
-      }
-
-      //////////////////////////////////////////////////////////////////
-      // Solved Three compartment steady state solutions
-      //////////////////////////////////////////////////////////////////
-
-      //' This calculates the three compartment steady state solution for
-      //' the three compartment model infinite infusion
-      //'
-      //' @param g The micro-constants matrix
-      //'
-      //' @param ka The absorption rate
-      //'
-      //' @param ret The returned matrix
-      //'
-      //' @return nothing, updates ret instead
-      //'
-      template <typename T>
-      void
-      linCmtStan3ssInf8(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                        T ka,
-                        Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        if (linCmtSsGeneric(g, ka, ret, linCmtSsInf8)) return; // #18 band
-#define v     g(0, 0)
-#define k20   g(0, 1)
-
-#define k12   g(1, 0)
-#define k23   g(1, 0)
-
-#define k21   g(1, 1)
-#define k32   g(1, 1)
-
-#define k13   g(2, 0)
-#define k24   g(2, 0)
-
-#define k31   g(2, 1)
-#define k42   g(2, 1)
-
-        if (oral0_  == 1) {
-          T rDepot = rate_[0];
-          T rCentral = rate_[1];
-          if (rate_[0] > 0) {
-            T j = (k23)+(k20)+(k32)+(k42)+(k24);
-            T k = (k23)*(k42)+(k20)*(k32)+(k20)*(k42)+(k32)*(k42)+(k24)*(k32);
-            T l = (k20)*(k32)*(k42);
-
-            T m = (3.0*k- j*j)/3.0;
-            T n = (2.0*j*j*j - 9.0*j*k + 27.0*l)/27.0;
-            T Q = 0.25*n*n + m*m*m/27.0;
-
-            T alpha = sqrt(-Q);
-            T beta = -0.5*n;
-            T rho=sqrt(beta*beta+alpha*alpha);
-            T theta = atan2(alpha,beta);
-            T ct3 = cos(theta/3.0);
-            T rho3 = pow(rho,1.0/3.0);
-            T st3 = 1.732050807568877193177*sin(theta/3.0);
-            T j3 = j/3.0;
-            T lam1 = j3  + rho3*(ct3 + st3);
-            T lam2 = j3 + rho3*(ct3 - st3);
-            T lam3 = j3 -(2.0*rho3*ct3);
-            T l123 = 1.0/(lam1*lam2*lam3);
-            ret(0, 0)=rDepot/(ka);
-            ret(1, 0)=rDepot*(k42)*(k32)*l123;
-            ret(2, 0)=rDepot*(k42)*(k23)*l123;
-            ret(3, 0)=rDepot*(k24)*(k32)*l123;
-            return;
-          } else if (rate_[1] > 0) {
-            T j = (k23)+(k20)+(k32)+(k42)+(k24);
-            T k = (k23)*(k42)+(k20)*(k32)+(k20)*(k42)+(k32)*(k42)+(k24)*(k32);
-            T l = (k20)*(k32)*(k42);
-
-            T m = (3.0*k - j*j)/3.0;
-            T n = (2.0*j*j*j - 9.0*j*k + 27.0*l)/27.0;
-            T Q = 0.25*n*n + m*m*m/27.0;
-
-            T alpha = sqrt(-Q);
-            T beta = -0.5*n;
-            T rho=sqrt(beta*beta+alpha*alpha);
-            T theta = atan2(alpha,beta);
-            T ct3 = cos(theta/3.0);
-            T rho3 = pow(rho,1.0/3.0);
-            T st3 = 1.732050807568877193177*sin(theta/3.0);
-            T j3   = j/3.0;
-            T lam1 = j3  + rho3*(ct3 + st3);
-            T lam2 = j3 + rho3*(ct3 - st3);
-            T lam3 = j3 -(2.0*rho3*ct3);
-            T l123 = 1.0/(lam1*lam2*lam3);
-
-            ret(0, 0)=0.0;
-            ret(1, 0)=(rCentral)*(k42)*(k32)*l123;
-            ret(2, 0)=(rCentral)*(k42)*(k23)*l123;
-            ret(3, 0)=(rCentral)*(k24)*(k32)*l123;
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            ret(1, 0) = NA_REAL;
-            ret(2, 0) = NA_REAL;
-            ret(3, 0) = NA_REAL;
-            return;
-          }
-        } else {
-          T rCentral = rate_[0];
-          if (rate_[0] > 0) {
-            T j = (k23)+(k20)+(k32)+(k42)+(k24);
-            T k = (k23)*(k42)+(k20)*(k32)+(k20)*(k42)+(k32)*(k42)+(k24)*(k32);
-            T l = (k20)*(k32)*(k42);
-
-            T m = 0.3333333333333333*(3.0*k - j*j);
-            T n = 0.03703703703703703*(2.0*j*j*j - 9.0*j*k + 27.0*l);
-            T Q = 0.25*n*n + 0.03703703703703703*m*m*m;
-
-            T alpha = sqrt(-Q);
-            T beta = -0.5*n;
-            T rho=sqrt(beta*beta+alpha*alpha);
-            T theta = atan2(alpha,beta);
-            T ct3 = cos(0.3333333333333333*theta);
-            T rho3 = pow(rho,0.3333333333333333);
-            T st3 = 1.732050807568877193177*sin(0.3333333333333333*theta);
-            T j3 = 0.3333333333333333*j;
-            T lam1 = j3  + rho3*(ct3 + st3);
-            T lam2 = j3 + rho3*(ct3 - st3);
-            T lam3 = j3 -(2.0*rho3*ct3);
-            T l123 = 1.0/(lam1*lam2*lam3);
-
-            ret(0, 0)=(rCentral)*(k42)*(k32)*l123;
-            ret(1, 0)=(rCentral)*(k42)*(k23)*l123;
-            ret(2, 0)=(rCentral)*(k24)*(k32)*l123;
-
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            ret(1, 0) = NA_REAL;
-            ret(2, 0) = NA_REAL;
-
-            return;
-          }
-          return;
-        }
-
-#undef k13
-#undef k24
-#undef k31
-#undef k42
-#undef k21
-#undef k32
-#undef k12
-#undef k23
-#undef v
-        //#undef k
-      }
-
-      template <typename T>
-      void
-      linCmtStan3ssInf(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                       T ka,
-                       Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        if (linCmtSsGeneric(g, ka, ret, linCmtSsInf)) return; // #18 band
-#define v     g(0, 0)
-#define k20   g(0, 1)
-
-#define k12   g(1, 0)
-#define k23   g(1, 0)
-
-#define k21   g(1, 1)
-#define k32   g(1, 1)
-
-#define k13   g(2, 0)
-#define k24   g(2, 0)
-
-#define k31   g(2, 1)
-#define k42   g(2, 1)
-        if (oral0_  == 1) {
-          T rDepot = rate_[0];
-          T rCentral = rate_[1];
-          if (rate_[0] > 0) {
-            T E2 =  (k20)+ (k23) + (k24);
-            T E3 = (k32);
-            T E4 = (k42);
-            T j = (k23)+(k20)+(k32)+(k42)+(k24);
-            T k = (k23)*(k42)+(k20)*(k32)+(k20)*(k42)+(k32)*(k42)+(k24)*(k32);
-            T l = (k20)*(k32)*(k42);
-
-            T m = 0.3333333333333333*(3.0*k - j*j);
-            T n = 0.03703703703703703*(2.0*j*j*j - 9.0*j*k + 27.0*l);
-            T Q = 0.25*n*n + 0.03703703703703703*m*m*m;
-
-            T alpha = sqrt(-Q);
-            T beta = -0.5*n;
-            T rho=sqrt(beta*beta+alpha*alpha);
-            T theta = atan2(alpha,beta);
-            T ct3 = cos(0.3333333333333333*theta);
-            T rho3 = pow(rho,0.3333333333333333);
-            T st3 = 1.732050807568877193177*sin(0.3333333333333333*theta);
-            T j3 = 0.3333333333333333*j;
-            T lam1 = j3  + rho3*(ct3 + st3);
-            T lam2 = j3 + rho3*(ct3 - st3);
-            T lam3 = j3 -(2.0*rho3*ct3);
-
-            T eKa = exp(-(ka)*((tau_)-(tinf_)))/(1.0-exp(-(ka)*(tau_)));
-            T eiKa = exp(-(ka)*(tinf_));
-
-            T eL1 = exp(-lam1*((tau_)-(tinf_)))/(1.0-exp(-lam1*(tau_)));
-            T eiL1 = exp(-lam1*(tinf_));
-
-            T eL2 = exp(-lam2*((tau_)-(tinf_)))/(1.0-exp(-lam2*(tau_)));
-            T eiL2 = exp(-lam2*(tinf_));
-
-            T eL3 = exp(-lam3*((tau_)-(tinf_)))/(1.0-exp(-lam3*(tau_)));
-            T eiL3 = exp(-lam3*(tinf_));
-
-            T ka2 = (ka)*(ka);
-            T ka3 = ka2*(ka);
-
-            T lam12 = lam1*lam1;
-            T lam13 = lam12*lam1;
-            T lam14 = lam13*lam1;
-
-            T lam22 = lam2*lam2;
-            T lam23 = lam22*lam2;
-            T lam24 = lam23*lam2;
-
-            T lam32 = lam3*lam3;
-            T lam33 = lam32*lam3;
-            T lam34 = lam33*lam3;
-            ret(0, 0) =eKa*((rDepot)/(ka) - eiKa*(rDepot)/(ka));
-            ret(1, 0)=(eL1*(E4 - lam1)*(E3 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)) + eL2*(E4 - lam2)*(E3 - lam2)/((-lam2 + lam3)*(lam1 - lam2)) + eL3*(E3 - lam3)*(E4 - lam3)/((lam2 - lam3)*(lam1 - lam3)))*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) + (ka)*(eL1*(E4 - lam1)*(E3 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)*((ka) - lam1)) + eL2*(E4 - lam2)*(E3 - lam2)/((-lam2 + lam3)*(lam1 - lam2)*((ka) - lam2)) + eL3*(E3 - lam3)*(E4 - lam3)/((lam2 - lam3)*(lam1 - lam3)*((ka) - lam3)) + eKa*(E3 - (ka))*(E4 - (ka))/((-(ka) + lam1)*(-(ka) + lam2)*(-(ka) + lam3)))*((rDepot)/(ka) - eiKa*(rDepot)/(ka)) + eL1*(-lam1*((k32)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3)) + (k42)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3))) + E3*(k42)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3)) + E4*(k32)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3)))/((lam1 - lam3)*(lam1 - lam2)) + eL3*(lam3*((k32)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3)) + (k42)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3))) - (E3*(k42)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3)) + E4*(k32)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3))))/((-lam2 + lam3)*(lam1 - lam3)) + eL2*(lam2*((k32)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3)) + (k42)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3))) - (E3*(k42)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3)) + E4*(k32)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3))))/((lam2 - lam3)*(lam1 - lam2));
-            ret(2, 0)=(eL1*(E4 - lam1)*(E2 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)) + eL2*(E4 - lam2)*(E2 - lam2)/((-lam2 + lam3)*(lam1 - lam2)) + eL3*(E2 - lam3)*(E4 - lam3)/((lam2 - lam3)*(lam1 - lam3)))*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3)) + (ka)*(k23)*(eL1*(E4 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)*((ka) - lam1)) + eL2*(E4 - lam2)/((-lam2 + lam3)*(lam1 - lam2)*((ka) - lam2)) + eL3*(E4 - lam3)/((lam2 - lam3)*(lam1 - lam3)*((ka) - lam3)) + eKa*(E4 - (ka))/((-(ka) + lam1)*(-(ka) + lam2)*(-(ka) + lam3)))*((rDepot)/(ka) - eiKa*(rDepot)/(ka)) + eL1*(E4*(k23)*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*lam1*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) + (k42)*(k23)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3)) - (k42)*(k24)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3)))/((lam1 - lam3)*(lam1 - lam2)) + eL3*((k23)*lam3*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) - (E4*(k23)*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) + (k42)*(k23)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3)) - (k42)*(k24)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3))))/((-lam2 + lam3)*(lam1 - lam3)) + eL2*((k23)*lam2*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) - (E4*(k23)*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) + (k42)*(k23)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3)) - (k42)*(k24)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3))))/((lam2 - lam3)*(lam1 - lam2));
-            ret(3, 0)=(eL1*(E3 - lam1)*(E2 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)) + eL2*(E2 - lam2)*(E3 - lam2)/((-lam2 + lam3)*(lam1 - lam2)) + eL3*(E2 - lam3)*(E3 - lam3)/((lam2 - lam3)*(lam1 - lam3)))*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3)) + (ka)*(k24)*(eL1*(E3 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)*((ka) - lam1)) + eL2*(E3 - lam2)/((-lam2 + lam3)*(lam1 - lam2)*((ka) - lam2)) + eL3*(E3 - lam3)/((lam2 - lam3)*(lam1 - lam3)*((ka) - lam3)) + eKa*(E3 - (ka))/((-(ka) + lam1)*(-(ka) + lam2)*(-(ka) + lam3)))*((rDepot)/(ka) - eiKa*(rDepot)/(ka)) + eL1*(E3*(k24)*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*(k32)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3)) + (k24)*(k32)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3)) - (k24)*lam1*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)))/((lam1 - lam3)*(lam1 - lam2)) + eL3*((k24)*lam3*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) - (E3*(k24)*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*(k32)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3)) + (k24)*(k32)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3))))/((-lam2 + lam3)*(lam1 - lam3)) + eL2*((k24)*lam2*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) - (E3*(k24)*(-eiKa*(rDepot)*((k42)*(k32) + (-(k32) - (k42))*(ka) + ka2)/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) - eiL1*(rDepot)*(-(ka)*lam12 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rDepot)*(-(ka)*lam22 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rDepot)*(-(ka)*lam32 - (ka)*(k42)*(k32) + ((k32) + (k42))*(ka)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*(k32)*(eiKa*(rDepot)*(-(k24)*(k32) + (ka)*(k24))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam1)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam2)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*((ka)*(k24)*(k32) - (ka)*(k24)*lam3)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k24)*(k32)/(lam2*lam1*lam3)) + (k24)*(k32)*(eiKa*(rDepot)*(-(k42)*(k23) + (ka)*(k23))/(ka2*lam1 + lam2*(-(ka)*lam1 + ka2) + lam3*(-(ka)*lam1 + lam2*(-(ka) + lam1) + ka2) - ka3) + eiL1*(rDepot)*(-(ka)*(k23)*lam1 + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rDepot)*(-(ka)*(k23)*lam2 + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rDepot)*(-(ka)*(k23)*lam3 + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rDepot)*(k42)*(k23)/(lam2*lam1*lam3))))/((lam2 - lam3)*(lam1 - lam2));
-            return;
-          } else if (rate_[1] > 0) {
-            T E2 =  (k20)+ (k23) + (k24);
-            T E3 = (k32);
-            T E4 = (k42);
-            T j = (k23)+(k20)+(k32)+(k42)+(k24);
-            T k = (k23)*(k42)+(k20)*(k32)+(k20)*(k42)+(k32)*(k42)+(k24)*(k32);
-            T l = (k20)*(k32)*(k42);
-
-            T m = 0.3333333333333333*(3.0*k - j*j);
-            T n = 0.03703703703703703*(2.0*j*j*j - 9.0*j*k + 27.0*l);
-            T Q = 0.25*n*n + 0.03703703703703703*m*m*m;
-
-            T alpha = sqrt(-Q);
-            T beta = -0.5*n;
-            T rho=sqrt(beta*beta+alpha*alpha);
-            T theta = atan2(alpha,beta);
-            T ct3 = cos(0.3333333333333333*theta);
-            T rho3 = pow(rho,0.3333333333333333);
-            T st3 = 1.732050807568877193177*sin(0.3333333333333333*theta);
-            T j3 = 0.3333333333333333*j;
-            T lam1 = j3  + rho3*(ct3 + st3);
-            T lam2 = j3 + rho3*(ct3 - st3);
-            T lam3 = j3 -(2.0*rho3*ct3);
-
-            T eL1 = exp(-lam1*((tau_)-(tinf_)))/(1.0-exp(-lam1*(tau_)));
-            T eiL1 = exp(-lam1*(tinf_));
-
-            T eL2 = exp(-lam2*((tau_)-(tinf_)))/(1.0-exp(-lam2*(tau_)));
-            T eiL2 = exp(-lam2*(tinf_));
-
-            T eL3 = exp(-lam3*((tau_)-(tinf_)))/(1.0-exp(-lam3*(tau_)));
-            T eiL3 = exp(-lam3*(tinf_));
-
-            T lam12 = lam1*lam1;
-            T lam13 = lam12*lam1;
-            T lam14 = lam13*lam1;
-
-            T lam22 = lam2*lam2;
-            T lam23 = lam22*lam2;
-            T lam24 = lam23*lam2;
-
-            T lam32 = lam3*lam3;
-            T lam33 = lam32*lam3;
-            T lam34 = lam33*lam3;
-            ret(0, 0) = 0.0;
-            ret(1, 0) =(eL1*(E4 - lam1)*(E3 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)) + eL2*(E4 - lam2)*(E3 - lam2)/((-lam2 + lam3)*(lam1 - lam2)) + eL3*(E3 - lam3)*(E4 - lam3)/((lam2 - lam3)*(lam1 - lam3)))*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) + eL1*(-lam1*((k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)) + (k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3))) + E3*(k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + E4*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)))/((lam1 - lam3)*(lam1 - lam2)) + eL3*(lam3*((k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)) + (k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3))) - (E3*(k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + E4*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((-lam2 + lam3)*(lam1 - lam3)) + eL2*(lam2*((k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)) + (k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3))) - (E3*(k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + E4*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((lam2 - lam3)*(lam1 - lam2));
-            ret(2, 0)=(eL1*(E4 - lam1)*(E2 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)) + eL2*(E4 - lam2)*(E2 - lam2)/((-lam2 + lam3)*(lam1 - lam2)) + eL3*(E2 - lam3)*(E4 - lam3)/((lam2 - lam3)*(lam1 - lam3)))*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)) + eL1*(E4*(k23)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*lam1*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) + (k42)*(k23)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) - (k42)*(k24)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)))/((lam1 - lam3)*(lam1 - lam2)) + eL3*((k23)*lam3*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (E4*(k23)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) + (k42)*(k23)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) - (k42)*(k24)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((-lam2 + lam3)*(lam1 - lam3)) + eL2*((k23)*lam2*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (E4*(k23)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) + (k42)*(k23)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) - (k42)*(k24)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((lam2 - lam3)*(lam1 - lam2));
-            ret(3, 0)=(eL1*(E3 - lam1)*(E2 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)) + eL2*(E2 - lam2)*(E3 - lam2)/((-lam2 + lam3)*(lam1 - lam2)) + eL3*(E2 - lam3)*(E3 - lam3)/((lam2 - lam3)*(lam1 - lam3)))*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + eL1*(E3*(k24)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*(k32)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + (k24)*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)) - (k24)*lam1*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)))/((lam1 - lam3)*(lam1 - lam2)) + eL3*((k24)*lam3*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (E3*(k24)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*(k32)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + (k24)*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((-lam2 + lam3)*(lam1 - lam3)) + eL2*((k24)*lam2*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (E3*(k24)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*(k32)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + (k24)*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((lam2 - lam3)*(lam1 - lam2));
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            ret(1, 0) = NA_REAL;
-            ret(2, 0) = NA_REAL;
-            ret(3, 0) = NA_REAL;
-            return;
-          }
-        } else {
-          T rCentral = rate_[0];
-          if (rate_[0] > 0) {
-            T E2 = (k20) + (k23) + (k24);
-            T E3 = (k32);
-            T E4 = (k42);
-            T j = (k23)+(k20)+(k32)+(k42)+(k24);
-            T k = (k23)*(k42)+(k20)*(k32)+(k20)*(k42)+(k32)*(k42)+(k24)*(k32);
-            T l = (k20)*(k32)*(k42);
-
-            T m = 0.3333333333333333*(3.0*k - j*j);
-            T n = 0.03703703703703703*(2.0*j*j*j - 9.0*j*k + 27.0*l);
-            T Q = 0.25*n*n + 0.03703703703703703*m*m*m;
-
-            T alpha = sqrt(-Q);
-            T beta = -0.5*n;
-            T rho=sqrt(beta*beta+alpha*alpha);
-            T theta = atan2(alpha,beta);
-            T ct3 = cos(0.3333333333333333*theta);
-            T rho3 = pow(rho,0.3333333333333333);
-            T st3 = 1.732050807568877193177*sin(0.3333333333333333*theta);
-            T j3 = 0.3333333333333333*j;
-            T lam1 = j3  + rho3*(ct3 + st3);
-            T lam2 = j3 + rho3*(ct3 - st3);
-            T lam3 = j3 -(2.0*rho3*ct3);
-
-            T eL1 = exp(-lam1*((tau_)-(tinf_)))/(1.0-exp(-lam1*(tau_)));
-            T eiL1 = exp(-lam1*(tinf_));
-
-            T eL2 = exp(-lam2*((tau_)-(tinf_)))/(1.0-exp(-lam2*(tau_)));
-            T eiL2 = exp(-lam2*(tinf_));
-
-            T eL3 = exp(-lam3*((tau_)-(tinf_)))/(1.0-exp(-lam3*(tau_)));
-            T eiL3 = exp(-lam3*(tinf_));
-
-            T lam12 = lam1*lam1;
-            T lam13 = lam12*lam1;
-            T lam14 = lam13*lam1;
-
-            T lam22 = lam2*lam2;
-            T lam23 = lam22*lam2;
-            T lam24 = lam23*lam2;
-
-            T lam32 = lam3*lam3;
-            T lam33 = lam32*lam3;
-            T lam34 = lam33*lam3;
-            ret(0, 0) =(eL1*(E4 - lam1)*(E3 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)) + eL2*(E4 - lam2)*(E3 - lam2)/((-lam2 + lam3)*(lam1 - lam2)) + eL3*(E3 - lam3)*(E4 - lam3)/((lam2 - lam3)*(lam1 - lam3)))*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) + eL1*(-lam1*((k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)) + (k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3))) + E3*(k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + E4*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)))/((lam1 - lam3)*(lam1 - lam2)) + eL3*(lam3*((k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)) + (k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3))) - (E3*(k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + E4*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((-lam2 + lam3)*(lam1 - lam3)) + eL2*(lam2*((k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)) + (k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3))) - (E3*(k42)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + E4*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((lam2 - lam3)*(lam1 - lam2));
-            ret(1, 0)=(eL1*(E4 - lam1)*(E2 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)) + eL2*(E4 - lam2)*(E2 - lam2)/((-lam2 + lam3)*(lam1 - lam2)) + eL3*(E2 - lam3)*(E4 - lam3)/((lam2 - lam3)*(lam1 - lam3)))*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)) + eL1*(E4*(k23)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*lam1*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) + (k42)*(k23)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) - (k42)*(k24)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)))/((lam1 - lam3)*(lam1 - lam2)) + eL3*((k23)*lam3*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (E4*(k23)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) + (k42)*(k23)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) - (k42)*(k24)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((-lam2 + lam3)*(lam1 - lam3)) + eL2*((k23)*lam2*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (E4*(k23)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) + (k42)*(k23)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) - (k42)*(k24)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((lam2 - lam3)*(lam1 - lam2));
-            ret(2, 0)=(eL1*(E3 - lam1)*(E2 - lam1)/((-lam1 + lam3)*(-lam1 + lam2)) + eL2*(E2 - lam2)*(E3 - lam2)/((-lam2 + lam3)*(lam1 - lam2)) + eL3*(E2 - lam3)*(E3 - lam3)/((lam2 - lam3)*(lam1 - lam3)))*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + eL1*(E3*(k24)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*(k32)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + (k24)*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3)) - (k24)*lam1*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)))/((lam1 - lam3)*(lam1 - lam2)) + eL3*((k24)*lam3*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (E3*(k24)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*(k32)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + (k24)*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((-lam2 + lam3)*(lam1 - lam3)) + eL2*((k24)*lam2*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (E3*(k24)*(-eiL1*(rCentral)*(lam1*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam12 - (ka)*(k42)*(k32) + lam13)/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) + eiL2*(rCentral)*(lam2*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam22 - (ka)*(k42)*(k32) + lam23)/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) - eiL3*(rCentral)*(lam3*((k42)*(k32) + ((k32) + (k42))*(ka)) + (-(k32) - (k42) - (ka))*lam32 - (ka)*(k42)*(k32) + lam33)/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k32)/(lam2*lam1*lam3)) - (k23)*(k32)*(eiL1*(rCentral)*((k24)*lam12 + lam1*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k24)*lam22 + lam2*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k24)*lam32 + lam3*(-(k24)*(k32) - (ka)*(k24)) + (ka)*(k24)*(k32))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k24)*(k32)/(lam2*lam1*lam3)) + (k24)*(k32)*(eiL1*(rCentral)*((k23)*lam12 + lam1*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(-(ka)*lam13 + lam2*((ka)*lam12 - lam13) + lam3*((ka)*lam12 + lam2*(-(ka)*lam1 + lam12) - lam13) + lam14) - eiL2*(rCentral)*((k23)*lam22 + lam2*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam23*((ka) + lam1) + lam3*(lam22*(-(ka) - lam1) + (ka)*lam2*lam1 + lam23) - (ka)*lam22*lam1 - lam24) + eiL3*(rCentral)*((k23)*lam32 + lam3*(-(k42)*(k23) - (ka)*(k23)) + (ka)*(k42)*(k23))/(lam32*((ka)*lam1 + lam2*((ka) + lam1)) + (-(ka) - lam1 - lam2)*lam33 - (ka)*lam2*lam1*lam3 + lam34) + (rCentral)*(k42)*(k23)/(lam2*lam1*lam3))))/((lam2 - lam3)*(lam1 - lam2));
-            return;
-          } else {
-            ret(0, 0) = NA_REAL;
-            ret(1, 0) = NA_REAL;
-            ret(2, 0) = NA_REAL;
-            return;
-          }
-          return;
-        }
-
-#undef k13
-#undef k24
-#undef k31
-#undef k42
-#undef k21
-#undef k32
-#undef k12
-#undef k23
-#undef v
-      }
-
-      //' Three compartment steady state bolus
-      //' tau_ and bolusAmt_ are used
-      //'
-      //' @param g macro constants matrix
-      //'
-      //' @param ka absorption rate constant
-      //'
-      //' @param ret returned matrix
-      //'
-      //' @return nothing, called for side effects
-      //'
-      template <typename T>
-      void
-      linCmtStan3ssBolus(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                         T ka,
-                         Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        if (linCmtSsGeneric(g, ka, ret, linCmtSsBolus)) return; // #18 band
-#define v     g(0, 0)
-#define k20   g(0, 1)
-
-#define k12   g(1, 0)
-#define k23   g(1, 0)
-
-#define k21   g(1, 1)
-#define k32   g(1, 1)
-
-#define k13   g(2, 0)
-#define k24   g(2, 0)
-
-#define k31   g(2, 1)
-#define k42   g(2, 1)
-
-        if (oral0_  == 1) {
-          if (bolusCmt_ == 0) {
-            T E2 = (k20)+(k23)+(k24);
-            T E3 = (k32);
-            T E4 = (k42);
-
-            T a = E2+E3+E4;
-            T b = E2*E3+E4*(E2+E3)-(k23)*(k32)-(k24)*(k42);
-            T c = E2*E3*E4-E4*(k23)*(k32)-E3*(k24)*(k42);
-
-            T a2 = a*a;
-            T m = 0.333333333333333*(3.0*b - a2);
-            T n = 0.03703703703703703*(2.0*a2*a - 9.0*a*b + 27.0*c);
-            T Q = 0.25*(n*n) + 0.03703703703703703*(m*m*m);
-
-            T alpha = sqrt(-Q);
-            T beta = -0.5*n;
-            T gamma = sqrt(beta*beta+alpha*alpha);
-            T theta = atan2(alpha,beta);
-            T theta3 = 0.333333333333333*theta;
-            T ctheta3 = cos(theta3);
-            T stheta3 = 1.7320508075688771932*sin(theta3);
-            T gamma3 = pow(gamma,0.333333333333333);
-
-            T lambda1 = 0.333333333333333*a + gamma3*(ctheta3 + stheta3);
-            T lambda2 = 0.333333333333333*a + gamma3*(ctheta3 -stheta3);
-            T lambda3 = 0.333333333333333*a -(2.0*gamma3*ctheta3);
-
-            T eKa = 1.0/(1.0-exp(-(tau_)*(ka)));
-            T eL1 = 1.0/(1.0-exp(-(tau_)*lambda1));
-            T eL2 = 1.0/(1.0-exp(-(tau_)*lambda2));
-            T eL3 = 1.0/(1.0-exp(-(tau_)*lambda3));
-
-            ret(0, 0) = eKa*(bolusAmt_);
-            ret(1, 0) = (ka)*(bolusAmt_)*(eL1*(E3 - lambda1)*(E4 - lambda1)/((-lambda1 + lambda3)*(-lambda1 + lambda2)*((ka) - lambda1)) + eL2*(E3 - lambda2)*(E4 - lambda2)/((lambda1 - lambda2)*(-lambda2 + lambda3)*((ka) - lambda2)) + eL3*(E3 - lambda3)*(E4 - lambda3)/((lambda1 - lambda3)*(lambda2 - lambda3)*((ka) - lambda3)) + eKa*(E3 - (ka))*(E4 - (ka))/((-(ka) + lambda1)*(-(ka) + lambda3)*(-(ka) + lambda2)));
-            ret(2, 0) = (ka)*(bolusAmt_)*(k23)*(eL1*(E4 - lambda1)/((-lambda1 + lambda3)*(-lambda1 + lambda2)*((ka) - lambda1)) + eL2*(E4 - lambda2)/((lambda1 - lambda2)*(-lambda2 + lambda3)*((ka) - lambda2)) + eL3*(E4 - lambda3)/((lambda1 - lambda3)*(lambda2 - lambda3)*((ka) - lambda3)) + eKa*(E4 - (ka))/((-(ka) + lambda1)*(-(ka) + lambda3)*(-(ka) + lambda2)));
-            ret(3, 0) = (ka)*(bolusAmt_)*(k24)*(eL1*(E3 - lambda1)/((-lambda1 + lambda3)*(-lambda1 + lambda2)*((ka) - lambda1)) + eL2*(E3 - lambda2)/((lambda1 - lambda2)*(-lambda2 + lambda3)*((ka) - lambda2)) + eL3*(E3 - lambda3)/((lambda1 - lambda3)*(lambda2 - lambda3)*((ka) - lambda3)) + eKa*(E3 - (ka))/((-(ka) + lambda1)*(-(ka) + lambda3)*(-(ka) + lambda2)));
-            return;
-          } else if (bolusCmt_ == 1) {
-
-            T E2 = (k20)+(k23)+(k24);
-            T E3 = (k32);
-            T E4 = (k42);
-
-            T a = E2+E3+E4;
-            T b = E2*E3+E4*(E2+E3)-(k23)*(k32)-(k24)*(k42);
-            T c = E2*E3*E4-E4*(k23)*(k32)-E3*(k24)*(k42);
-
-            T a2 = a*a;
-            T m = 0.333333333333333*(3.0*b - a2);
-            T n = 0.03703703703703703*(2.0*a2*a - 9.0*a*b + 27.0*c);
-            T Q = 0.25*(n*n) + 0.03703703703703703*(m*m*m);
-
-            T alpha = sqrt(-Q);
-            T beta = -0.5*n;
-            T gamma = sqrt(beta*beta+alpha*alpha);
-            T theta = atan2(alpha,beta);
-            T theta3 = 0.333333333333333*theta;
-            T ctheta3 = cos(theta3);
-            T stheta3 = 1.7320508075688771932*sin(theta3);
-            T gamma3 = pow(gamma,0.333333333333333);
-
-            T lambda1 = 0.333333333333333*a + gamma3*(ctheta3 + stheta3);
-            T lambda2 = 0.333333333333333*a + gamma3*(ctheta3 -stheta3);
-            T lambda3 = 0.333333333333333*a -(2.0*gamma3*ctheta3);
-
-            T eL1 = 1.0/(1.0-exp(-(tau_)*lambda1));
-            T eL2 = 1.0/(1.0-exp(-(tau_)*lambda2));
-            T eL3 = 1.0/(1.0-exp(-(tau_)*lambda3));
-
-            ret(0, 0)=0.0;
-            ret(1, 0)=(bolusAmt_)*(eL1*(E3 - lambda1)*(E4 - lambda1)/((-lambda1 + lambda3)*(-lambda1 + lambda2)) + eL2*(E3 - lambda2)*(E4 - lambda2)/((lambda1 - lambda2)*(-lambda2 + lambda3)) + eL3*(E3 - lambda3)*(E4 - lambda3)/((lambda1 - lambda3)*(lambda2 - lambda3)));
-            ret(2, 0)=eL2*(-(bolusAmt_)*E4*(k23) + (bolusAmt_)*(k23)*lambda2)/((lambda1 - lambda2)*(lambda2 - lambda3)) + eL1*((bolusAmt_)*E4*(k23) - (bolusAmt_)*(k23)*lambda1)/((lambda1 - lambda3)*(lambda1 - lambda2)) + eL3*(-(bolusAmt_)*E4*(k23) + (bolusAmt_)*(k23)*lambda3)/((lambda1 - lambda3)*(-lambda2 + lambda3));
-            ret(3, 0)=eL2*(-(bolusAmt_)*E3*(k24) + (bolusAmt_)*(k24)*lambda2)/((lambda1 - lambda2)*(lambda2 - lambda3)) + eL1*((bolusAmt_)*E3*(k24) - (bolusAmt_)*(k24)*lambda1)/((lambda1 - lambda3)*(lambda1 - lambda2)) + eL3*(-(bolusAmt_)*E3*(k24) + (bolusAmt_)*(k24)*lambda3)/((lambda1 - lambda3)*(-lambda2 + lambda3));
-            return;
-          } else {
-            ret(0, 0)=NA_REAL;
-            ret(1, 0)=NA_REAL;
-            ret(2, 0)=NA_REAL;
-            ret(3, 0)=NA_REAL;
-            return;
-          }
-        } else {
-          if (bolusCmt_ == 0) {
-            T E2 = (k20)+(k23)+(k24);
-            T E3 = (k32);
-            T E4 = (k42);
-
-            T a = E2+E3+E4;
-            T b = E2*E3+E4*(E2+E3)-(k23)*(k32)-(k24)*(k42);
-            T c = E2*E3*E4-E4*(k23)*(k32)-E3*(k24)*(k42);
-
-            T a2 = a*a;
-            T m = 0.333333333333333*(3.0*b - a2);
-            T n = 0.03703703703703703*(2.0*a2*a - 9.0*a*b + 27.0*c);
-            T Q = 0.25*(n*n) + 0.03703703703703703*(m*m*m);
-
-            T alpha = sqrt(-Q);
-            T beta = -0.5*n;
-            T gamma = sqrt(beta*beta+alpha*alpha);
-            T theta = atan2(alpha,beta);
-            T theta3 = 0.333333333333333*theta;
-            T ctheta3 = cos(theta3);
-            T stheta3 = 1.7320508075688771932*sin(theta3);
-            T gamma3 = pow(gamma,0.333333333333333);
-
-            T lambda1 = 0.333333333333333*a + gamma3*(ctheta3 + stheta3);
-            T lambda2 = 0.333333333333333*a + gamma3*(ctheta3 -stheta3);
-            T lambda3 = 0.333333333333333*a -(2.0*gamma3*ctheta3);
-
-            T eL1 = 1.0/(1.0-exp(-(tau_)*lambda1));
-            T eL2 = 1.0/(1.0-exp(-(tau_)*lambda2));
-            T eL3 = 1.0/(1.0-exp(-(tau_)*lambda3));
-
-            ret(0, 0)=(bolusAmt_)*(eL1*(E3 - lambda1)*(E4 - lambda1)/((-lambda1 + lambda3)*(-lambda1 + lambda2)) + eL2*(E3 - lambda2)*(E4 - lambda2)/((lambda1 - lambda2)*(-lambda2 + lambda3)) + eL3*(E3 - lambda3)*(E4 - lambda3)/((lambda1 - lambda3)*(lambda2 - lambda3)));
-            ret(1, 0)=eL2*(-(bolusAmt_)*E4*(k23) + (bolusAmt_)*(k23)*lambda2)/((lambda1 - lambda2)*(lambda2 - lambda3)) + eL1*((bolusAmt_)*E4*(k23) - (bolusAmt_)*(k23)*lambda1)/((lambda1 - lambda3)*(lambda1 - lambda2)) + eL3*(-(bolusAmt_)*E4*(k23) + (bolusAmt_)*(k23)*lambda3)/((lambda1 - lambda3)*(-lambda2 + lambda3));
-            ret(2, 0)=eL2*(-(bolusAmt_)*E3*(k24) + (bolusAmt_)*(k24)*lambda2)/((lambda1 - lambda2)*(lambda2 - lambda3)) + eL1*((bolusAmt_)*E3*(k24) - (bolusAmt_)*(k24)*lambda1)/((lambda1 - lambda3)*(lambda1 - lambda2)) + eL3*(-(bolusAmt_)*E3*(k24) + (bolusAmt_)*(k24)*lambda3)/((lambda1 - lambda3)*(-lambda2 + lambda3));
-            return;
-          } else {
-            ret(0, 0)=NA_REAL;
-            ret(1, 0)=NA_REAL;
-            ret(2, 0)=NA_REAL;
-            return;
-          }
-        }
-
-#undef k13
-#undef k24
-#undef k31
-#undef k42
-#undef k21
-#undef k32
-#undef k12
-#undef k23
-#undef v
-      }
-
-      //////////////////////////////////////////////////////////////////
-      // Solved Three compartment wnl solutions
-      //////////////////////////////////////////////////////////////////
-
-      //' Calculate the 3 compartment model
-      //'
-      //' @param g micro-constants matrix
-      //'
-      //' @param yp the amount in the last compartment
-      //'
-      //' @param ret the output matrix
-      //'
-      //' @return nothing, called for side effects
-      template <typename T>
-      void
-      linCmtStan3(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                  const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp,
-                  T ka,
-                  Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-#define k12   g(1, 0)
-#define k21   g(1, 1)
-#define k13   g(2, 0)
-#define k31   g(2, 1)
-#define k10   g(0, 1)
-        // if (abs(k13 - k31) < DBL_EPSILON) {
-        //   linCmtStan2(g, yp, ka, ret);
-        //   ret(oral0_ + 2, 0) = yp(oral0_ + 2, 0);
-        //   return;
-        // }
-        // if (abs(k12 - k21) < DBL_EPSILON) {
-        //   //here we swap
-        //   T kk31 = k31;
-        //   T kk13 = k13;
-        //   // T kk21 = k21;
-        //   // T kk12 = k12;
-        //   T yp3 = yp(oral0_ + 2, 0);
-        //   T yp2 = yp(oral0_ + 1, 0);
-        //   yp(oral0_ + 1, 0) = yp3;
-        //   yp(oral0_ + 2, 0) = yp2;
-
-        //   g(1, 1) = k31; // was  k21
-        //   g(1, 0) = k13; // was k12
-        //   linCmtStan2(g, yp, ka, ret);
-        //   // now swap back
-        //   // periph cmt 3 was actually 2 cmt perip compartment
-        //   ret(oral0_ + 2, 0) = ret(oral0_ + 1, 0);
-        //   // periph cmt 2 remains the same
-        //   ret(oral0_ + 1, 0) = yp2;
-        //   return;
-        // }
-
-        stan::math::solComp3struct<T> sol3 =
-          stan::math::computeSolComp3(k10, k12, k21, k13, k31);
-        {
-          double L[3] = {linCmtVal(sol3.L(0, 0)), linCmtVal(sol3.L(1, 0)),
-                         linCmtVal(sol3.L(2, 0))};
-          if (!sol3.success) L[0] = NAN;
-          if (linCmtStepBand(L, 3, linCmtVal(ka))) {
-            linCmtStanExpm<T>(g, yp.data(), ka, ret.data());
-            return;
-          }
-        }
-        linCmtStan3Tail<T>(sol3, yp.data(), ka, ret.data());
-#undef k12
-#undef k21
-#undef k13
-#undef k31
-#undef k10
-      }
-
-      // The dt_/rate_/prior-state part of the three-compartment solution
-      // given its eigen-decomposition (constant per theta).
-      template <typename T>
-      void
-      linCmtStan3Tail(const stan::math::solComp3struct<T>& sol3,
-                      const T* yp, T ka, T* ret,
-                      const T* preE = NULL) const {
-        T rDepot = 0.0;
-        T R      = rate_[oral0_];
-
-        Eigen::Matrix<T, 3, 1> Xo;
-        Eigen::Matrix<T, 3, 1> Rm;
-        // preE = [exp(-L_0*dt_) .. exp(-L_2*dt_), exp(-ka*dt_)] (exact memo)
-        Eigen::Matrix<T, 3, 1> E;
-        if (preE) { E(0, 0) = preE[0]; E(1, 0) = preE[1]; E(2, 0) = preE[2]; }
-        // Elementwise; see linCmtStan2Tail for why.
-        else for (int i_ = 0; i_ < 3; ++i_) E(i_, 0) = exp(-sol3.L(i_, 0) * dt_);
-        Eigen::Matrix<T, 3, 1> Ea = E;
-
-        Xo = (yp[oral0_]*sol3.C1) * E  +
-          (yp[oral0_ + 1]*sol3.C2) * E +
-          (yp[oral0_ + 2]*sol3.C3) * E ;
-
-        // No sign test on yp[0]: a negative depot amount (negative dose,
-        // carried sensitivity state) is valid for a linear system, and skipping
-        // the branch left ret[0] unassigned (#1275).
-        if (oral0_ == 1) {
-          // Xo = Xo + Ka*pX[1]*(Co[, , 1] %*% ((E - Ea)/(Ka - L)))
-          rDepot = rate_[0];
-          R += rDepot;
-          Eigen::Matrix<T, 3, 1> expa = Eigen::Matrix<T, 3, 1>::Constant(3, 1, preE ? preE[3] : exp(-ka*dt_));
-          Eigen::Matrix<T, 3, 1> ka3 = Eigen::Matrix<T, 3, 1>::Constant(3, 1, ka);
-
-          Ea =  (E - expa).array()/(ka3 - sol3.L).array();
-          T cf = ka*yp[0] - rDepot;
-          Xo += (cf*sol3.C1)*Ea;
-          ret[0] = rDepot*(1.0-expa(0, 0))/ka + yp[0]*expa(0, 0);
-        }
-        if (R > 0.0) {
-          // Xo = Xo + ((cR*Co[, , 1]) %*% ((1 - E)/L)) # Infusion
-          Eigen::Matrix<T, 3, 1> o3 = Eigen::Matrix<T, 3, 1>::Constant(3, 1, 1.0);
-          Rm = (o3 - E).array()/sol3.L.array();
-          Xo += (R*sol3.C1)*Rm;
-        }
-        ret[oral0_]     = Xo(0, 0);
-        ret[oral0_ + 1] = Xo(1, 0);
-        ret[oral0_ + 2] = Xo(2, 0);
+        lck::Disp<T> dp;
+        linCmtDisp<T>(g, ka, dp);
+        linCmtKernel<T>(dp, yp, ret);
       }
 
       //' This sets the pointer for the linear compartment model
@@ -2677,6 +1138,11 @@ namespace stan {
         }
       }
 
+      // The amounts after the step, for the next row's carry
+      void saveAmounts(const Eigen::Matrix<double, Eigen::Dynamic, 1>& fx) {
+        for (int i = 0; i < ncmt_ + oral0_; i++) Asave_[i] = fx(i, 0);
+      }
+
       void setRate(double *R) {
         rate_ = R;
       }
@@ -2712,33 +1178,6 @@ namespace stan {
         for (int i = oral0_ + ncmt_; i--;) yp_(i, 0) = A_[i];
         g_.resize(ncmt_, 2);
         stan::math::macros2microsInplace(theta, ncmt_, trans_, g_);
-        valOk_ = false;
-      }
-
-      // linAcalcAlast() for the value path: g_ and the eigen-decomposition
-      // are recomputed only when theta changes bit for bit (or the model is
-      // reshaped); a hit is exactly what recomputing would give.
-      void linAcalcAlastVal(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta) {
-        yp_.resize(ncmt_ + oral0_);
-        for (int i = oral0_ + ncmt_; i--;) yp_(i, 0) = A_[i];
-        int n = (int)theta.size();
-        if (valOk_ && valN_ == n &&
-            memcmp(valTheta_, theta.data(), n*sizeof(double)) == 0) {
-          return;
-        }
-        g_.resize(ncmt_, 2);
-        stan::math::macros2microsInplace(theta, ncmt_, trans_, g_);
-        if (ncmt_ == 2) {
-          valSol2_ = stan::math::computeSolComp2(g_(0, 1), g_(1, 0), g_(1, 1));
-        } else if (ncmt_ == 3) {
-          valSol3_ = stan::math::computeSolComp3(g_(0, 1), g_(1, 0), g_(1, 1),
-                                                 g_(2, 0), g_(2, 1));
-        }
-        valOk_ = n <= 7;
-        if (valOk_) {
-          valN_ = n;
-          memcpy(valTheta_, theta.data(), n*sizeof(double));
-        }
       }
 
       // For stan Jacobian to work the class needs to take 1 argument
@@ -2761,40 +1200,8 @@ namespace stan {
         }
         Eigen::Matrix<T, Eigen::Dynamic, 1> ret0(ncmt_ + oral0_, 1);
         Eigen::Matrix<T, Eigen::Dynamic, 1> yp(ncmt_ + oral0_, 1);
-        if (type_ == linCmtNormal) {
-          yp = getAlast(theta);
-          if (ncmt_ == 1) {
-            linCmtStan1<T>(g, yp, ka, ret0);
-          } else if (ncmt_ == 2) {
-            linCmtStan2<T>(g, yp, ka, ret0);
-          } else if (ncmt_ == 3) {
-            linCmtStan3<T>(g, yp, ka, ret0);
-          }
-        } else if (type_ == linCmtSsInf8)  {
-          if (ncmt_ == 1) {
-            linCmtStan1ssInf8(g, ka, ret0);
-          } else if (ncmt_ == 2) {
-            linCmtStan2ssInf8(g, ka, ret0);
-          } else if (ncmt_ == 3) {
-            linCmtStan3ssInf8(g, ka, ret0);
-          }
-        } else if (type_ == linCmtSsInf) {
-          if (ncmt_ == 1) {
-            linCmtStan1ssInf(g, ka, ret0);
-          } else if (ncmt_ == 2) {
-            linCmtStan2ssInf(g, ka, ret0);
-          } else if (ncmt_ == 3) {
-            linCmtStan3ssInf(g, ka, ret0);
-          }
-        } else if (type_ == linCmtSsBolus) {
-          if (ncmt_ == 1) {
-            linCmtStan1ssBolus(g, ka, ret0);
-          } else if (ncmt_ == 2) {
-            linCmtStan2ssBolus(g, ka, ret0);
-          } else if (ncmt_ == 3) {
-            linCmtStan3ssBolus(g, ka, ret0);
-          }
-        }
+        if (type_ == linCmtNormal) yp = getAlast(theta);
+        linCmtKernel<T>(g, yp, ka, ret0);
         saveAlast<T>(ret0);
         return ret0;
       }
@@ -2819,25 +1226,30 @@ namespace stan {
         stan::math::macros2microsInplace(fullTheta, ncmt_, trans_, g);
         T ka = 0.0;
         if (oral0_) ka = fullTheta[ncmt_*2];
-        if (type_ == linCmtNormal) {
-          getAlastADInplace(fullTheta, J, AlastA, yp);
-          if (ncmt_ == 1) linCmtStan1<T>(g, yp, ka, ret);
-          else if (ncmt_ == 2) linCmtStan2<T>(g, yp, ka, ret);
-          else if (ncmt_ == 3) linCmtStan3<T>(g, yp, ka, ret);
-        } else if (type_ == linCmtSsInf8) {
-          if (ncmt_ == 1) linCmtStan1ssInf8(g, ka, ret);
-          else if (ncmt_ == 2) linCmtStan2ssInf8(g, ka, ret);
-          else if (ncmt_ == 3) linCmtStan3ssInf8(g, ka, ret);
-        } else if (type_ == linCmtSsInf) {
-          if (ncmt_ == 1) linCmtStan1ssInf(g, ka, ret);
-          else if (ncmt_ == 2) linCmtStan2ssInf(g, ka, ret);
-          else if (ncmt_ == 3) linCmtStan3ssInf(g, ka, ret);
-        } else if (type_ == linCmtSsBolus) {
-          if (ncmt_ == 1) linCmtStan1ssBolus(g, ka, ret);
-          else if (ncmt_ == 2) linCmtStan2ssBolus(g, ka, ret);
-          else if (ncmt_ == 3) linCmtStan3ssBolus(g, ka, ret);
-        }
+        if (type_ == linCmtNormal) getAlastADInplace(fullTheta, J, AlastA, yp);
+        linCmtKernel<T>(g, yp, ka, ret);
         saveAlast<T>(ret);
+      }
+
+      // The carried amounts' theta-free part, AlastA = A - J theta (th: the full double theta), into fwdA_
+      // (with the restored Jacobian in fwdJ_): the double Alast data the
+      // seeded passes share.
+      void alastReconstruct(const Eigen::Matrix<double, Eigen::Dynamic, 1>& th) {
+        const int m = ncmt_ + oral0_;
+        restoreJacTo(&A_[0], fwdJ_);
+        const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J = fwdJ_;
+        fwdA_.resize(m);
+        Eigen::Matrix<double, Eigen::Dynamic, 1> &AlastA = fwdA_;
+        const double p1 = th(0), v1 = th(1);
+        const double p2 = ncmt_ >= 2 ? th(2) : 0.0, p3 = ncmt_ >= 2 ? th(3) : 0.0;
+        const double p4 = ncmt_ >= 3 ? th(4) : 0.0, p5 = ncmt_ >= 3 ? th(5) : 0.0;
+        const double ka = oral0_ ? th(ncmt_*2) : 0.0;
+        for (int i = 0; i < m; i++) {
+          AlastA(i, 0) = A_[i] - J(i,0)*p1 - J(i,1)*v1;
+          if (ncmt_ >= 2) AlastA(i, 0) -= J(i,2)*p2 + J(i,3)*p3;
+          if (ncmt_ >= 3) AlastA(i, 0) -= J(i,4)*p4 + J(i,5)*p5;
+          if (oral0_) AlastA(i, 0) -= J(i, 2*ncmt_)*ka;
+        }
       }
 
       // Forward-mode AD Jacobian: pre-allocates ALL work buffers once per call.
@@ -2852,28 +1264,9 @@ namespace stan {
         int nFull = ncmt_*2 + oral0_;
 
         // Pre-compute double Alast data ONCE (same for all seed directions)
-        restoreJacTo(&A_[0], fwdJ_);
+        alastReconstruct(trueTheta<double>(thetaIn));
         Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J = fwdJ_;
-        fwdA_.resize(m);
         Eigen::Matrix<double, Eigen::Dynamic, 1> &AlastA = fwdA_;
-        {
-          // Extract double parameter values from thetaIn (already unscaled)
-          Eigen::Matrix<double, Eigen::Dynamic, 1> fullThetaDbl =
-            trueTheta<double>(thetaIn);
-          double p1_ = fullThetaDbl(0), v1_ = fullThetaDbl(1);
-          double p2_ = 0, p3_ = 0, p4_ = 0, p5_ = 0, ka_ = 0;
-          if (ncmt_ >= 2) { p2_ = fullThetaDbl(2); p3_ = fullThetaDbl(3); }
-          if (ncmt_ >= 3) { p4_ = fullThetaDbl(4); p5_ = fullThetaDbl(5); }
-          if (oral0_) ka_ = fullThetaDbl(ncmt_*2);
-          for (int i = 0; i < m; i++) {
-            AlastA(i, 0) = A_[i] - J(i,0)*p1_ - J(i,1)*v1_;
-            if (ncmt_ >= 2) {
-              AlastA(i, 0) -= J(i,2)*p2_ + J(i,3)*p3_;
-              if (ncmt_ >= 3) AlastA(i, 0) -= J(i,4)*p4_ + J(i,5)*p5_;
-            }
-            if (oral0_) AlastA(i, 0) -= J(i, 2*ncmt_)*ka_;
-          }
-        }
 
         // Persistent fvar work buffers (resize is a no-op at the same size)
         fwdThetaF_.resize(p); fwdFullTheta_.resize(nFull);
@@ -2899,8 +1292,8 @@ namespace stan {
 
       // ---- Second-order (Hessian) sensitivities, rxode2lincmt#17 ----------
       //
-      // One step evaluated on nested forward-mode AD, fvar<fvar<double>>,
-      // over the FULL theta (p1, v1, ..., ka).  On an ordinary step the
+      // One step evaluated on a second-order jet (value, gradient, Hessian in
+      // one pass, linCmtJet.h) over the FULL theta (p1, v1, ..., ka).  On an ordinary step the
       // carried state is rebuilt as a function of theta from the saved
       // amounts A, their Jacobian J (A_, restoreJacTo layout) and their
       // Hessians Hlast:
@@ -2908,7 +1301,7 @@ namespace stan {
       //   Alast_i(theta) = A_i + J_i d + 1/2 d' H_i d,   d = theta - theta0
       //
       // The first-order path (getAlastAD) carries only A + J d: exact for the
-      // gradient, zero curvature, so a nested evaluation of it is wrong from
+      // gradient, zero curvature, so a second-order evaluation of it is wrong from
       // the second dose on.  quadCarry = false reproduces it (tests only).
       // Steady-state steps are closed form in theta and use no carry.
 
@@ -2925,110 +1318,85 @@ namespace stan {
         }
       }
 
-      // The steady-state closed form of type_ (ret sized m); false for a
-      // normal step.
+      // true when the context built for another key must be rebuilt
       template <typename T>
-      bool evalSsT(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, const T& ka,
-                   Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        if (type_ == linCmtSsInf8) {
-          if (ncmt_ == 1) linCmtStan1ssInf8(g, ka, ret);
-          else if (ncmt_ == 2) linCmtStan2ssInf8(g, ka, ret);
-          else linCmtStan3ssInf8(g, ka, ret);
-          return true;
-        } else if (type_ == linCmtSsInf) {
-          if (ncmt_ == 1) linCmtStan1ssInf(g, ka, ret);
-          else if (ncmt_ == 2) linCmtStan2ssInf(g, ka, ret);
-          else linCmtStan3ssInf(g, ka, ret);
-          return true;
-        } else if (type_ == linCmtSsBolus) {
-          if (ncmt_ == 1) linCmtStan1ssBolus(g, ka, ret);
-          else if (ncmt_ == 2) linCmtStan2ssBolus(g, ka, ret);
-          else linCmtStan3ssBolus(g, ka, ret);
-          return true;
-        }
-        return false;
+      bool ctxStale(ThetaCtx<T>& cx) const {
+        if (cx.ok && cx.key == ctxKey_) return false;
+        cx.key = ctxKey_;
+        cx.ok = true;
+        return true;
       }
 
-      // The step proper: the kernel on the carried amounts yp (a function of theta).
-      template <typename T>
-      void evalHessStepYp(const Eigen::Matrix<T, Eigen::Dynamic, 1>& th,
-                          const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp,
-                          Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        Eigen::Matrix<T, Eigen::Dynamic, 2> g =
-          stan::math::macros2micros(th, ncmt_, trans_);
-        T ka = 0.0;
-        if (oral0_) ka = th[ncmt_*2];
-        ret.resize(ncmt_ + oral0_);
-        if (evalSsT<T>(g, ka, ret)) return;
-        if (ncmt_ == 1) linCmtStan1<T>(g, yp, ka, ret);
-        else if (ncmt_ == 2) linCmtStan2<T>(g, yp, ka, ret);
-        else linCmtStan3<T>(g, yp, ka, ret);
+      void ctxKeyBegin() {
+        ctxKey_.clear();
+        ctxKey_.push_back(ncmt_*1000 + oral0_*100 + trans_);
+        ctxKey_.push_back(numDiff_);
       }
 
-      // Carried amounts of one nested pass of linCmtFwdHess: theta carries the
-      // inner tangent along l and the outer along k (k, l < 0: none), so
-      // d = theta - theta0 has d_i = eps1 [i == l] + eps2 [i == k] and the
-      // quadratic carry A + J d + 1/2 d' H d collapses to
-      //   A_i + eps1 J_il + eps2 J_ik + eps1 eps2 (H_i[k,l] + H_i[l,k]) / 2
-      // -- the dense n + n^2 nested products of the general expansion cost
-      // more than the kernel itself.
+      // The Hessian pass's context: theta as a jet over the q seeded
+      // directions idx, its micro constants and disposition.
+      template <int NM>
+      void hessCtxBuild(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta0,
+                        const int *idx, int q) {
+        typedef stan::math::jet2<NM> jet2t;
+        const int n = ncmt_*2 + oral0_;
+        ThetaCtx<jet2t>& cx = hessCtx<NM>();
+        cx.pc.clear();
+        cx.th.resize(n);
+        for (int i = 0; i < n; i++) cx.th(i) = jet2t(theta0(i));
+        for (int a = 0; a < q; a++) cx.th(idx[a]).g_[a] = 1.0;
+        Eigen::Matrix<jet2t, Eigen::Dynamic, 2> g = stan::math::macros2micros(cx.th, ncmt_, trans_);
+        jet2t ka = 0.0;
+        if (oral0_) ka = cx.th(ncmt_*2);
+        linCmtDisp<jet2t>(g, ka, cx.dp);
+        cx.vc = getVcT<jet2t>(cx.th);
+      }
+
+      // The multi-direction pass's context: the full theta seeded on the p
+      // requested directions and the kernel's disposition.
+      template <int N>
+      void dualCtxBuild(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn, int p) {
+        typedef stan::math::dualN<N> dv;
+        ThetaCtx<dv>& cx = dualCtx<N>();
+        cx.pc.clear();
+        Eigen::Matrix<dv, Eigen::Dynamic, 1> thetaF(p);
+        for (int j = 0; j < p; j++) thetaF(j, 0) = dv::seed(thetaIn(j, 0), j);
+        cx.th.resize(ncmt_*2 + oral0_);
+        trueThetaInplace<dv>(thetaF, cx.th);
+        Eigen::Matrix<dv, Eigen::Dynamic, 2> g(ncmt_, 2);
+        stan::math::macros2microsInplace(cx.th, ncmt_, trans_, g);
+        dv ka = 0.0;
+        if (oral0_) ka = cx.th[ncmt_*2];
+        linCmtDisp<dv>(g, ka, cx.dp);
+      }
+
+      // Carried amounts of the one second-order pass of linCmtFwdHess: the jet
+      // over the q differentiated directions idx carries A + J d + 1/2 d' H d
+      // as value A, gradient J(i, idx) and Hessian (H_kl + H_lk) / 2.
+      template <int NM>
       void hessCarryYp(const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& J,
-                       const double *Hlast, bool quadCarry, int k, int l,
-                       Eigen::Matrix<stan::math::fvar<stan::math::fvar<double> >, Eigen::Dynamic, 1>& yp) const {
-        typedef stan::math::fvar<double> fv;
-        typedef stan::math::fvar<fv> fvv;
+                       const double *Hlast, bool quadCarry, const int *idx, int q,
+                       Eigen::Matrix<stan::math::jet2<NM>, Eigen::Dynamic, 1>& yp) const {
+        typedef stan::math::jet2<NM> jet2t;
         int m = ncmt_ + oral0_;
         int n = ncmt_*2 + oral0_;
         yp.resize(m);
         for (int i = 0; i < m; i++) {
-          double jl = l >= 0 ? J(i, l) : 0.0;
-          double jk = k >= 0 ? J(i, k) : 0.0;
-          double c = 0.0;
-          if (quadCarry && Hlast != NULL && k >= 0 && l >= 0) {
+          jet2t y(A_[i]);
+          for (int a = 0; a < q; a++) {
+            y.g_[a] = J(i, idx[a]);
+            if (!quadCarry || Hlast == NULL) continue;
             const double *Hi = Hlast + (size_t)i*n*n;
-            c = 0.5*(Hi[k + l*n] + Hi[l + k*n]);
+            for (int b = a; b < q; b++)
+              y.h_[jet2t::at(a, b)] = 0.5*(Hi[idx[a] + idx[b]*n] + Hi[idx[b] + idx[a]*n]);
           }
-          yp(i) = fvv(fv(A_[i], jl), fv(jk, c));
+          yp(i) = y;
         }
-      }
-
-      // Generic evaluation of the step at any theta (tests): the carried amounts
-      // are rebuilt from A, J and Hlast with ordinary nested arithmetic.
-      template <typename T>
-      void evalHessStep(const Eigen::Matrix<T, Eigen::Dynamic, 1>& th,
-                        const Eigen::Matrix<double, Eigen::Dynamic, 1>& th0,
-                        const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& J,
-                        const double *Hlast, bool quadCarry,
-                        Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        int m = ncmt_ + oral0_;
-        int n = ncmt_*2 + oral0_;
-        Eigen::Matrix<T, Eigen::Dynamic, 1> d(n);
-        for (int k = 0; k < n; k++) d(k) = th(k) - th0(k);
-        Eigen::Matrix<T, Eigen::Dynamic, 1> yp(m);
-        for (int i = 0; i < m; i++) {
-          T a = A_[i];
-          for (int k = 0; k < n; k++) {
-            if (J(i, k) != 0.0) a += J(i, k)*d(k);
-          }
-          if (quadCarry && Hlast != NULL) {
-            const double *Hi = Hlast + (size_t)i*n*n;
-            T q = 0.0;
-            for (int k = 0; k < n; k++) {
-              for (int l = 0; l < n; l++) {
-                double h = Hi[k + l*n];
-                if (h != 0.0) q += h*d(k)*d(l);
-              }
-            }
-            a += 0.5*q;
-          }
-          yp(i) = a;
-        }
-        evalHessStepYp<T>(th, yp, ret);
       }
 
       // ---- eta-space second-order step (time-varying parameters) ----------
       //
-      // One step on nested forward AD over random-effect directions, where
+      // One step on a second-order jet over random-effect directions, where
       // each slot's parameter is this row's own quadratic in eta,
       //
       //   p_k(eta) = p_k + G_k . d + 1/2 d' GG_k d,
@@ -3043,25 +1411,85 @@ namespace stan {
       // stride; G is 7 x eMax (slot-major), GG 7 x eMax x eMax, S1 m x eMax,
       // S2 m x eMax x eMax.  Outputs the new S1/S2 and the concentration's
       // gradient C1 (eMax) and Hessian C2 (eMax x eMax).
+      // A jet pass covers at most RX_LINCMT_DUAL_MAX directions: more than that
+      // are split into chunks, and each pass takes the directions of two
+      // chunks (all of them when nE fits).
       void linCmtEtaStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                          const double *A, int nE, int eMax,
                          const double *G, const double *GG,
                          const double *S1, const double *S2,
                          double *S1out, double *S2out,
                          double *C1, double *C2, double *val) const {
-        typedef stan::math::fvar<stan::math::fvar<double> > fvv;
+        etaPasses(nE, [&](const int *dirs, int w) {
+          if (w <= 3) linCmtEtaPass<3>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
+          else if (w <= 5) linCmtEtaPass<5>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
+          else linCmtEtaPass<7>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
+        });
+      }
+
+      // The direction chunks of the eta-space steps: pass(dirs, w) for each
+      // jet pass of at most RX_LINCMT_DUAL_MAX directions (see linCmtEtaStep).
+      template <typename Pass>
+      static void etaPasses(int nE, Pass pass) {
+        const int cs = nE <= RX_LINCMT_DUAL_MAX ? nE : RX_LINCMT_DUAL_MAX / 2;
+        int dirs[RX_LINCMT_DUAL_MAX];
+        for (int c0 = 0; c0 < nE; c0 += cs) {
+          for (int c1 = c0; c1 < nE; c1 += cs) {
+            int w = 0;
+            for (int d = c0; d < std::min(nE, c0 + cs); d++) dirs[w++] = d;
+            if (c1 != c0) for (int d = c1; d < std::min(nE, c1 + cs); d++) dirs[w++] = d;
+            pass(dirs, w);
+          }
+        }
+      }
+
+      // x = x0 + G.d + 1/2 d'GG d over the directions dirs as a jet: gradient
+      // G, Hessian (GG_ab + GG_ba) / 2 (stride eMax, row base).
+      template <int NM>
+      void etaJet(double x0, const double *Gr, const double *GGr, const int *dirs,
+                  int w, int eMax, stan::math::jet2<NM>& x) const {
+        typedef stan::math::jet2<NM> jet2t;
+        x = jet2t(x0);
+        for (int a = 0; a < w; a++) {
+          x.g_[a] = Gr[dirs[a]];
+          for (int b = a; b < w; b++)
+            x.h_[jet2t::at(a, b)] = 0.5*(GGr[dirs[a]*eMax + dirs[b]] + GGr[dirs[b]*eMax + dirs[a]]);
+        }
+      }
+
+      template <int NM>
+      void linCmtEtaPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                         const double *A, const int *dirs, int w, int eMax,
+                         const double *G, const double *GG,
+                         const double *S1, const double *S2,
+                         double *S1out, double *S2out,
+                         double *C1, double *C2, double *val) const {
+        typedef stan::math::jet2<NM> jet2t;
         int m = ncmt_ + oral0_;
-        linCmtEtaNested(p0, nE, eMax, G, GG, S1out, S2out, C1, C2, val,
-                        [&](const Eigen::Matrix<fvv, Eigen::Dynamic, 2>& g, const fvv& ka,
-                            int a, int b,
-                            Eigen::Matrix<fvv, Eigen::Dynamic, 1>& ret) {
-                          Eigen::Matrix<fvv, Eigen::Dynamic, 1> yp(m);
-                          for (int i = 0; i < m; i++) {
-                            yp(i) = etaQuadAB(A[i], S1 + (size_t)i*eMax,
-                                              S2 + (size_t)i*eMax*eMax, eMax, a, b);
-                          }
-                          linCmtStanN<fvv>(g, yp, ka, ret);
-                        });
+        int n = ncmt_*2 + oral0_;
+        Eigen::Matrix<jet2t, Eigen::Dynamic, 1> th(n), yp(m), ret(m);
+        for (int k = 0; k < n; k++)
+          etaJet(p0(k), G + (size_t)k*eMax, GG + (size_t)k*eMax*eMax, dirs, w, eMax, th(k));
+        for (int i = 0; i < m; i++)
+          etaJet(A[i], S1 + (size_t)i*eMax, S2 + (size_t)i*eMax*eMax, dirs, w, eMax, yp(i));
+        Eigen::Matrix<jet2t, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt_, trans_);
+        jet2t ka = 0.0;
+        if (oral0_) ka = th(ncmt_*2);
+        lck::Disp<jet2t> dp;
+        linCmtDisp<jet2t>(g, ka, dp);
+        linCmtStep<jet2t>(dp, yp, ret);
+        jet2t cp = ret(oral0_) / getVcT<jet2t>(th);
+        for (int a = 0; a < w; a++) {
+          for (int i = 0; i < m; i++) S1out[i*eMax + dirs[a]] = ret(i).g_[a];
+          C1[dirs[a]] = cp.g_[a];
+          for (int b = a; b < w; b++) {
+            const int at = jet2t::at(a, b), da = dirs[a], db = dirs[b];
+            for (int i = 0; i < m; i++)
+              S2out[(i*eMax + da)*eMax + db] = S2out[(i*eMax + db)*eMax + da] = ret(i).h_[at];
+            C2[da*eMax + db] = C2[db*eMax + da] = cp.h_[at];
+          }
+        }
+        *val = cp.v_;
       }
 
       // One stage of a steady-state record as linCmtB() solved it: the
@@ -3076,112 +1504,80 @@ namespace stan {
       };
 
       // The eta-space step of a steady-state record: replays its stages on
-      // nested forward AD with this row's p(eta) (linCmtEtaStep's G, GG).
-      // A steady state discards the prior amounts, so no carry enters.  A
-      // bolus closed form is linear in its amount: R1/R2 (NULL for none) are
-      // the eta gradient and Hessian of the amount relative to the solved
-      // one (a modeled bioavailability).  Leaves type_, dt_ and rate_ set.
+      // jets with this row's p(eta) (linCmtEtaStep's G, GG).  A steady state
+      // discards the prior amounts, so no carry enters.  A bolus closed form
+      // is linear in its amount: R1/R2 (NULL for none) are the eta gradient
+      // and Hessian of the amount relative to the solved one (a modeled
+      // bioavailability).  Leaves type_ linCmtNormal.
       void linCmtEtaSsStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                            int nE, int eMax, const double *G, const double *GG,
                            const etaSsStage *st, int nst,
                            const double *R1, const double *R2,
                            double *S1out, double *S2out,
                            double *C1, double *C2, double *val) {
-        typedef stan::math::fvar<stan::math::fvar<double> > fvv;
-        int m = ncmt_ + oral0_;
-        std::vector<double> rate((size_t)nst*2, 0.0);
-        linCmtEtaNested(p0, nE, eMax, G, GG, S1out, S2out, C1, C2, val,
-                        [&](const Eigen::Matrix<fvv, Eigen::Dynamic, 2>& g, const fvv& ka,
-                            int a, int b,
-                            Eigen::Matrix<fvv, Eigen::Dynamic, 1>& ret) {
-                          Eigen::Matrix<fvv, Eigen::Dynamic, 1> yp(m);
-                          for (int s = 0; s < nst; s++) {
-                            rate[(size_t)s*2] = st[s].rate[0];
-                            rate[(size_t)s*2 + 1] = st[s].rate[1];
-                            rate_ = &rate[(size_t)s*2];
-                            dt_ = st[s].dt;
-                            type_ = st[s].type;
-                            tinf_ = st[s].var;
-                            bolusAmt_ = st[s].var;
-                            tau_ = st[s].tau;
-                            bolusCmt_ = st[s].cmt;
-                            if (evalSsT<fvv>(g, ka, ret)) {
-                              if (R1 != NULL && type_ == linCmtSsBolus) {
-                                fvv r = etaQuadAB(1.0, R1, R2, eMax, a, b);
-                                for (int i = 0; i < m; i++) ret(i) *= r;
-                              }
-                            } else {
-                              linCmtStanN<fvv>(g, yp, ka, ret);
-                            }
-                            yp = ret;
-                          }
-                        });
+        etaPasses(nE, [&](const int *dirs, int w) {
+          if (w <= 3) linCmtEtaSsPass<3>(p0, dirs, w, eMax, G, GG, st, nst, R1, R2, S1out, S2out, C1, C2, val);
+          else if (w <= 5) linCmtEtaSsPass<5>(p0, dirs, w, eMax, G, GG, st, nst, R1, R2, S1out, S2out, C1, C2, val);
+          else linCmtEtaSsPass<7>(p0, dirs, w, eMax, G, GG, st, nst, R1, R2, S1out, S2out, C1, C2, val);
+        });
         type_ = linCmtNormal;
       }
 
-      template <typename T>
-      void linCmtStanN(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
-                       Eigen::Matrix<T, Eigen::Dynamic, 1>& yp, const T& ka,
-                       Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
-        ret.resize(ncmt_ + oral0_);
-        if (ncmt_ == 1) linCmtStan1<T>(g, yp, ka, ret);
-        else if (ncmt_ == 2) linCmtStan2<T>(g, yp, ka, ret);
-        else linCmtStan3<T>(g, yp, ka, ret);
-      }
-
-      // The quadratic x0 + v1.d + 1/2 d'v2 d along d_c = eps1 [c == a] +
-      // eps2 [c == b] (one nested pass of linCmtEtaNested).
-      static stan::math::fvar<stan::math::fvar<double> >
-      etaQuadAB(double x0, const double *v1, const double *v2, int eMax, int a, int b) {
-        typedef stan::math::fvar<double> fv;
-        typedef stan::math::fvar<fv> fvv;
-        return fvv(fv(x0, v1[a]), fv(v1[b], 0.5*(v2[a*eMax + b] + v2[b*eMax + a])));
-      }
-
-      // The nested forward-AD driver of the eta-space steps: one pass per
-      // direction pair (a <= b) with this row's p(eta), the step's amounts
-      // from body(g, ka, a, b, ret), and their eta derivatives written out.
-      template <typename Body>
-      void linCmtEtaNested(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
-                           int nE, int eMax, const double *G, const double *GG,
+      template <int NM>
+      void linCmtEtaSsPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                           const int *dirs, int w, int eMax,
+                           const double *G, const double *GG,
+                           const etaSsStage *st, int nst,
+                           const double *R1, const double *R2,
                            double *S1out, double *S2out,
-                           double *C1, double *C2, double *val, Body body) const {
-        typedef stan::math::fvar<double> fv;
-        typedef stan::math::fvar<fv> fvv;
+                           double *C1, double *C2, double *val) {
+        typedef stan::math::jet2<NM> jet2t;
         int m = ncmt_ + oral0_;
         int n = ncmt_*2 + oral0_;
-        Eigen::Matrix<fvv, Eigen::Dynamic, 1> th(n), ret(m);
-        for (int a = 0; a < nE; a++) {
-          for (int b = a; b < nE; b++) {
-            // d_c = eps1 [c == a] + eps2 [c == b]: each local quadratic is
-            // closed form, no dense products
-            for (int k = 0; k < n; k++) {
-              th(k) = etaQuadAB(p0(k), G + (size_t)k*eMax, GG + (size_t)k*eMax*eMax,
-                                eMax, a, b);
-            }
-            Eigen::Matrix<fvv, Eigen::Dynamic, 2> g =
-              stan::math::macros2micros(th, ncmt_, trans_);
-            fvv ka = 0.0;
-            if (oral0_) ka = th(ncmt_*2);
-            ret.resize(m);
-            body(g, ka, a, b, ret);
-            fvv cp = ret(oral0_) / getVcT<fvv>(th);
-            for (int i = 0; i < m; i++) {
-              if (a == b) S1out[i*eMax + a] = ret(i).val_.d_;
-              S2out[(i*eMax + a)*eMax + b] = ret(i).d_.d_;
-              S2out[(i*eMax + b)*eMax + a] = ret(i).d_.d_;
-            }
-            if (a == b) C1[a] = cp.val_.d_;
-            C2[a*eMax + b] = cp.d_.d_;
-            C2[b*eMax + a] = cp.d_.d_;
-            if (a == 0 && b == 0) *val = cp.val_.val_;
+        Eigen::Matrix<jet2t, Eigen::Dynamic, 1> th(n), yp(m), ret(m);
+        for (int k = 0; k < n; k++)
+          etaJet(p0(k), G + (size_t)k*eMax, GG + (size_t)k*eMax*eMax, dirs, w, eMax, th(k));
+        Eigen::Matrix<jet2t, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt_, trans_);
+        jet2t ka = 0.0;
+        if (oral0_) ka = th(ncmt_*2);
+        lck::Disp<jet2t> dp;
+        linCmtDisp<jet2t>(g, ka, dp);
+        std::vector<double> rate((size_t)std::max(nst, 1)*2, 0.0);
+        for (int s = 0; s < nst; s++) {
+          rate[(size_t)s*2] = st[s].rate[0];
+          rate[(size_t)s*2 + 1] = st[s].rate[1];
+          rate_ = &rate[(size_t)s*2];
+          dt_ = st[s].dt;
+          type_ = st[s].type;
+          tinf_ = st[s].var;
+          bolusAmt_ = st[s].var;
+          tau_ = st[s].tau;
+          bolusCmt_ = st[s].cmt;
+          linCmtKernel<jet2t>(dp, yp, ret);
+          if (R1 != NULL && type_ == linCmtSsBolus) {
+            jet2t r;
+            etaJet(1.0, R1, R2, dirs, w, eMax, r);
+            for (int i = 0; i < m; i++) ret(i) *= r;
+          }
+          yp = ret;
+        }
+        jet2t cp = ret(oral0_) / getVcT<jet2t>(th);
+        for (int a = 0; a < w; a++) {
+          for (int i = 0; i < m; i++) S1out[i*eMax + dirs[a]] = ret(i).g_[a];
+          C1[dirs[a]] = cp.g_[a];
+          for (int b = a; b < w; b++) {
+            const int at = jet2t::at(a, b), da = dirs[a], db = dirs[b];
+            for (int i = 0; i < m; i++)
+              S2out[(i*eMax + da)*eMax + db] = S2out[(i*eMax + db)*eMax + da] = ret(i).h_[at];
+            C2[da*eMax + db] = C2[db*eMax + da] = cp.h_[at];
           }
         }
+        *val = cp.v_;
       }
 
       // Full-theta indices differentiated under the ndiff mask (0 = all).
       int hessIndices(int *idxOut) const {
-        int nd = numDiff_ == 0 ? 127 : numDiff_;
+        int nd = effDiff();
         static const int bits[6] = {diffP1, diffV1, diffP2, diffP3, diffP4, diffP5};
         int c = 0;
         for (int j = 0; j < 2*ncmt_; j++) {
@@ -3195,7 +1591,7 @@ namespace stan {
       // Hessian of the central concentration.  theta0 is the full theta;
       // Hlast/Hout hold m column-major n x n blocks (block i = amount i);
       // HcOut is n x n.  Only the ndiff-masked entries are differentiated
-      // (q(q+1)/2 nested passes for q of them); the rest are 0, matching the
+      // (one jet pass over the q of them); the rest are 0, matching the
       // zero Jacobian columns updateJfromJs() leaves.  Writes nothing into
       // Asave_.
       void linCmtFwdHess(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta0,
@@ -3203,50 +1599,53 @@ namespace stan {
                          Eigen::Matrix<double, Eigen::Dynamic, 1>& fx,
                          Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Jout,
                          double *Hout, double *HcOut) {
-        typedef stan::math::fvar<double> fv;
-        typedef stan::math::fvar<fv> fvv;
+        int idx[7];
+        const int q = hessIndices(idx);
+        if (q <= 3) hessPass<3>(theta0, Hlast, quadCarry, idx, q, fx, Jout, Hout, HcOut);
+        else if (q <= 5) hessPass<5>(theta0, Hlast, quadCarry, idx, q, fx, Jout, Hout, HcOut);
+        else hessPass<7>(theta0, Hlast, quadCarry, idx, q, fx, Jout, Hout, HcOut);
+      }
+
+      template <int NM>
+      void hessPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta0,
+                    const double *Hlast, bool quadCarry, const int *idx, int q,
+                    Eigen::Matrix<double, Eigen::Dynamic, 1>& fx,
+                    Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Jout,
+                    double *Hout, double *HcOut) {
+        typedef stan::math::jet2<NM> jet2t;
         int m = ncmt_ + oral0_;
         int n = ncmt_*2 + oral0_;
-        int idx[7];
-        int q = hessIndices(idx);
         Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J;
         restoreJacTo(&A_[0], J);
-        Eigen::Matrix<fvv, Eigen::Dynamic, 1> th(n), ret(m), ypf(m);
+        ThetaCtx<jet2t>& cx = hessCtx<NM>();
+        Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret = cx.ret;
+        Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ypf = cx.yp;
+        ret.resize(m);
+        ypf.resize(m);
         fx.resize(m);
         Jout = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>::Zero(m, n);
         std::fill(Hout, Hout + (size_t)m*n*n, 0.0);
         if (HcOut != NULL) std::fill(HcOut, HcOut + (size_t)n*n, 0.0);
-        if (q == 0) {
-          for (int i = 0; i < n; i++) th(i) = fvv(fv(theta0(i), 0.0), fv(0.0, 0.0));
-          hessCarryYp(J, Hlast, quadCarry, -1, -1, ypf);
-          evalHessStepYp<fvv>(th, ypf, ret);
-          for (int c = 0; c < m; c++) fx(c) = ret(c).val_.val_;
-          return;
-        }
+        ctxKeyBegin();
+        ctxKey_.push_back(q);
+        for (int a = 0; a < q; a++) ctxKey_.push_back(idx[a]);
+        for (int i = 0; i < n; i++) ctxKey_.push_back(theta0(i));
+        if (ctxStale(cx)) hessCtxBuild<NM>(theta0, idx, q);
+        hessCarryYp<NM>(J, Hlast, quadCarry, idx, q, ypf);
+        linCmtKernel<jet2t>(cx.dp, ypf, ret, &cx.pc);
+        for (int c = 0; c < m; c++) fx(c) = ret(c).v_;
+        jet2t cp;
+        if (HcOut != NULL) cp = ret(oral0_) / cx.vc;
         for (int a = 0; a < q; a++) {
-          int k = idx[a];
           for (int b = a; b < q; b++) {
-            int l = idx[b];
-            // inner tangent along l, outer tangent along k
-            for (int i = 0; i < n; i++) {
-              th(i) = fvv(fv(theta0(i), i == l ? 1.0 : 0.0),
-                          fv(i == k ? 1.0 : 0.0, 0.0));
-            }
-            hessCarryYp(J, Hlast, quadCarry, k, l, ypf);
-            evalHessStepYp<fvv>(th, ypf, ret);
+            const int k = idx[a], l = idx[b], at = jet2t::at(a, b);
             for (int c = 0; c < m; c++) {
-              double h = ret(c).d_.d_;
-              Hout[(size_t)c*n*n + k + l*n] = h;
-              Hout[(size_t)c*n*n + l + k*n] = h;
-              if (a == 0) Jout(c, l) = ret(c).val_.d_;
-              if (a == 0 && b == 0) fx(c) = ret(c).val_.val_;
+              Hout[(size_t)c*n*n + k + l*n] = ret(c).h_[at];
+              Hout[(size_t)c*n*n + l + k*n] = ret(c).h_[at];
             }
-            if (HcOut != NULL) {
-              fvv cp = ret(oral0_) / getVcT<fvv>(th);
-              HcOut[k + l*n] = cp.d_.d_;
-              HcOut[l + k*n] = cp.d_.d_;
-            }
+            if (HcOut != NULL) HcOut[k + l*n] = HcOut[l + k*n] = cp.h_[at];
           }
+          for (int c = 0; c < m; c++) Jout(c, idx[a]) = ret(c).g_[a];
         }
       }
 
@@ -3275,49 +1674,63 @@ namespace stan {
       void linCmtDualJac(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn,
                          Eigen::Matrix<double, Eigen::Dynamic, 1>& fx,
                          Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Js) {
-        typedef stan::math::dualN<RX_LINCMT_DUAL_MAX> dv;
-        int p = (int)thetaIn.size();
-        if (p < 1 || p > RX_LINCMT_DUAL_MAX) {
-          linCmtFwdJac(thetaIn, fx, Js);
-          return;
-        }
-        int m = ncmt_ + oral0_;
-        int nFull = ncmt_*2 + oral0_;
+        const int p = (int)thetaIn.size();
+        if (p < 1 || p > RX_LINCMT_DUAL_MAX) linCmtFwdJac(thetaIn, fx, Js);
+        else if (p <= 3) dualPass<3>(thetaIn, p, fx, Js);
+        else if (p <= 5) dualPass<5>(thetaIn, p, fx, Js);
+        else dualPass<7>(thetaIn, p, fx, Js);
+      }
 
-        // Double Alast reconstruction, identical to linCmtFwdJac's.
-        restoreJacTo(&A_[0], fwdJ_);
-        Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J = fwdJ_;
-        fwdA_.resize(m);
-        Eigen::Matrix<double, Eigen::Dynamic, 1> &AlastA = fwdA_;
-        {
-          Eigen::Matrix<double, Eigen::Dynamic, 1> fullThetaDbl =
-            trueTheta<double>(thetaIn);
-          double p1_ = fullThetaDbl(0), v1_ = fullThetaDbl(1);
-          double p2_ = 0, p3_ = 0, p4_ = 0, p5_ = 0, ka_ = 0;
-          if (ncmt_ >= 2) { p2_ = fullThetaDbl(2); p3_ = fullThetaDbl(3); }
-          if (ncmt_ >= 3) { p4_ = fullThetaDbl(4); p5_ = fullThetaDbl(5); }
-          if (oral0_) ka_ = fullThetaDbl(ncmt_*2);
-          for (int i = 0; i < m; i++) {
-            AlastA(i, 0) = A_[i] - J(i,0)*p1_ - J(i,1)*v1_;
-            if (ncmt_ >= 2) {
-              AlastA(i, 0) -= J(i,2)*p2_ + J(i,3)*p3_;
-              if (ncmt_ >= 3) AlastA(i, 0) -= J(i,4)*p4_ + J(i,5)*p5_;
-            }
-            if (oral0_) AlastA(i, 0) -= J(i, 2*ncmt_)*ka_;
+      // The carried amounts as a jet over the seeded directions: value A, gradient
+      // sum_k J(i, k) dtheta_k (theta's own gradient) -- the amounts' first-order
+      // expansion in theta, with no theta-free part to rebuild.
+      template <int N>
+      void dualCarryYp(ThetaCtx<stan::math::dualN<N> >& cx) {
+        const int m = ncmt_ + oral0_;
+        int kk[7], nk = 0;
+        kk[nk++] = 0;
+        kk[nk++] = 1;
+        if (ncmt_ >= 2) { kk[nk++] = 2; kk[nk++] = 3; }
+        if (ncmt_ == 3) { kk[nk++] = 4; kk[nk++] = 5; }
+        if (oral0_) kk[nk++] = 2*ncmt_;
+        // Jacobian rows as saveJac() lays them out after the amounts (the depot
+        // row only depends on ka)
+        const int w = 2*ncmt_ + oral0_;
+        const double *Jr = &A_[m];
+        typedef stan::math::dualN<N> dv;
+        for (int i = 0; i < m; i++) {
+          dv y(A_[i]);
+          for (int c = 0; c < nk; c++) {
+            const int k = kk[c];
+            const double jv = i >= oral0_ ? Jr[w*(i - oral0_) + k] : (k == 2*ncmt_ ? Jr[w*ncmt_] : 0.0);
+            const stan::math::jv2 s = stan::math::jsplat(jv);
+            for (int l = 0; l < dv::NP / 2; l++) stan::math::jvp(y.g_)[l] += s * stan::math::jvp(cx.th(k).g_)[l];
           }
+          cx.yp(i) = y;
         }
+      }
 
-        dualFullTheta_.resize(nFull); dualYp_.resize(m); dualRet_.resize(m);
-        dualG_.resize(ncmt_, 2); dualThetaF_.resize(p);
-        for (int j = 0; j < p; j++) dualThetaF_(j, 0) = dv::seed(thetaIn(j, 0), j);
+      template <int N>
+      void dualPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn, int p,
+                    Eigen::Matrix<double, Eigen::Dynamic, 1>& fx,
+                    Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Js) {
+        typedef stan::math::dualN<N> dv;
+        const int m = ncmt_ + oral0_;
+        ThetaCtx<dv>& cx = dualCtx<N>();
+        cx.yp.resize(m);
+        cx.ret.resize(m);
         fx.resize(m);
-
-        evalADInplace<dv>(dualThetaF_, dualFullTheta_, dualG_, dualYp_,
-                          dualRet_, J, AlastA);
-
+        ctxKeyBegin();
+        ctxKey_.push_back(p);
+        ctxKey_.append(thetaIn.data(), p);
+        ctxKey_.append(trueTheta_.data(), (int)trueTheta_.size());
+        if (ctxStale(cx)) dualCtxBuild<N>(thetaIn, p);
+        if (type_ == linCmtNormal) dualCarryYp<N>(cx);
+        linCmtKernel<dv>(cx.dp, cx.yp, cx.ret, &cx.pc);
+        saveAlast<dv>(cx.ret);
         for (int k = 0; k < m; k++) {
-          fx(k, 0) = dualRet_(k, 0).v_;
-          for (int j = 0; j < p; j++) Js(k, j) = dualRet_(k, 0).d_[j];
+          fx(k, 0) = cx.ret(k, 0).v_;
+          for (int j = 0; j < p; j++) Js(k, j) = cx.ret(k, 0).g_[j];
         }
         for (int i = 0; i < m; i++) Asave_[i] = fx(i, 0);
       }
@@ -3326,7 +1739,6 @@ namespace stan {
       fdouble(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta,
               const Eigen::Matrix<double, Eigen::Dynamic, 2>& g,
               const Eigen::Matrix<double, Eigen::Dynamic, 1>& yp) {
-
         Eigen::Matrix<double, Eigen::Dynamic, 1> ret0(ncmt_ + oral0_, 1);
         fdoubleTo(theta, g, yp, ret0);
         return ret0;
@@ -3342,60 +1754,7 @@ namespace stan {
           ka = theta[ncmt_*2];
         }
         ret0.resize(ncmt_ + oral0_);
-        if (type_ == linCmtNormal) {
-          if (ncmt_ == 1) {
-            linCmtStan1<double>(g, yp, ka, ret0);
-          } else if (ncmt_ == 2) {
-            linCmtStan2<double>(g, yp, ka, ret0);
-          } else if (ncmt_ == 3) {
-            linCmtStan3<double>(g, yp, ka, ret0);
-          }
-        } else if (type_ == linCmtSsInf8)  {
-          if (ncmt_ == 1) {
-            linCmtStan1ssInf8(g, ka, ret0);
-          } else if (ncmt_ == 2) {
-            linCmtStan2ssInf8(g, ka, ret0);
-          } else if (ncmt_ == 3) {
-            linCmtStan3ssInf8(g, ka, ret0);
-          }
-        } else if (type_ == linCmtSsInf) {
-          if (ncmt_ == 1) {
-            linCmtStan1ssInf(g, ka, ret0);
-          } else if (ncmt_ == 2) {
-            linCmtStan2ssInf(g, ka, ret0);
-          } else if (ncmt_ == 3) {
-            linCmtStan3ssInf(g, ka, ret0);
-          }
-        } else if (type_ == linCmtSsBolus) {
-          if (ncmt_ == 1) {
-            linCmtStan1ssBolus(g, ka, ret0);
-          } else if (ncmt_ == 2) {
-            linCmtStan2ssBolus(g, ka, ret0);
-          } else if (ncmt_ == 3) {
-            linCmtStan3ssBolus(g, ka, ret0);
-          }
-        }
-      }
-
-      // evalTo() after linAcalcAlastVal(): the ordinary (non steady-state)
-      // 2/3-cmt row takes the cached eigen-decomposition straight to the
-      // tail, which is what linCmtStan2()/linCmtStan3() compute.
-      void evalValTo(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta,
-                     Eigen::Matrix<double, Eigen::Dynamic, 1>& fx) {
-        if (type_ != linCmtNormal || ncmt_ == 1) {
-          evalTo(theta, fx);
-          return;
-        }
-        double ka = oral0_ ? theta[ncmt_*2] : 0.0;
-        fx.resize(ncmt_ + oral0_);
-        if (ncmt_ == 2) {
-          linCmtStan2Tail<double>(valSol2_, yp_.data(), ka, fx.data());
-        } else {
-          linCmtStan3Tail<double>(valSol3_, yp_.data(), ka, fx.data());
-        }
-        for (int i = 0; i < ncmt_ + oral0_; i++) {
-          Asave_[i] = fx(i, 0);
-        }
+        linCmtKernel<double>(g, yp, ka, ret0);
       }
 
       // operator()(theta) into a caller-owned vector: the value-path row
@@ -3663,108 +2022,55 @@ namespace stan {
         Jf = J;
 
         double v = getVc(theta);
-        int sw = ncmt_*100 + trans_;
+        const int sw = ncmt_*100 + trans_;
+        double s = 0.0;  // the factor multiplying central(x) in the derivative
+        int nv = 0;      // number of volume/clearance-type parameters
+        bool recip = false;  // true when the first term is 1/theta(1)
         switch (sw) {
-        case 311:
-          // v = 1.0/(1.0/theta(1, 0) + theta(3, 0) + theta(5, 0));
-          for (int i = 0; i < getNpars(); i++) {
-            if (i == 1) {
-              //> D(S("central(a)*(1/a+b+c)"), "a")
-              //(Add)   -central(a)/a^2 + (b + c + a^(-1))*Derivative(central(a), a)
-              Jf(i, 0) = -ret0(oral0_, 0)/(theta(1, 0)*theta(1, 0))  +
-                J(i, 0)*(1.0/theta(1, 0) + theta(3, 0) + theta(5, 0));
-            } else if (i == 3 || i == 5)  {
-              Jf(i, 0) = ret0(oral0_, 0)  +
-                J(i, 0)*(1.0/theta(1, 0) + theta(3, 0) + theta(5, 0));
-            } else {
-              // > D(S("central(x)*(1/a+b+c)"), "x")
-              Jf(i, 0) = J(i, 0)  * (1.0/theta(1, 0) + theta(3, 0) + theta(5, 0));
-            }
-          }
+        case 311: // v = 1.0/(1.0/theta(1, 0) + theta(3, 0) + theta(5, 0));
+          s = 1.0/theta(1, 0) + theta(3, 0) + theta(5, 0);
+          nv = 3; recip = true;
           break;
-        case 211:
-          // v =  1.0/(1.0/theta(1, 0) + theta(3, 0));
-          for (int i = 0; i < getNpars(); i++) {
-            if (i == 1) {
-              //> D(S("central(a)*(1/a+b+c)"), "a")
-              //(Add)   -central(a)/a^2 + (b + c + a^(-1))*Derivative(central(a), a)
-              Jf(i, 0) = -ret0(oral0_, 0)/(theta(1, 0)*theta(1, 0))  +
-                J(i, 0)*(1.0/theta(1, 0) + theta(3, 0));
-            } else if (i == 3)  {
-              Jf(i, 0) = ret0(oral0_, 0)  +
-                J(i, 0)*(1.0/theta(1, 0) + theta(3, 0));
-            } else {
-              // > D(S("central(x)*(1/a+b+c)"), "x")
-              Jf(i, 0) = J(i, 0)  * (1.0/theta(1, 0) + theta(3, 0));
-            }
-          }
+        case 211: // v = 1.0/(1.0/theta(1, 0) + theta(3, 0));
+          s = 1.0/theta(1, 0) + theta(3, 0);
+          nv = 2; recip = true;
           break;
-          // Note 111 is the as simply using volume (included below)
-        case 310:
-          // v = 1.0/(theta(1, 0) + theta(3, 0) + theta(5, 0));
-          for (int i = 0; i < getNpars(); i++) {
-            if (i == 1 || i == 3 || i == 5) {
-              //> D(S("central(a)*(a+b+c)"), "a")
-              Jf(i, 0) = ret0(oral0_, 0)  +
-                J(i, 0)*(theta(1, 0) + theta(3, 0) + theta(5, 0));
-            } else {
-              // > D(S("central(x)*(a+b)"), "x")
-              Jf(i, 0) = J(i, 0)  * (theta(1, 0) + theta(3, 0) + theta(5, 0));
-            }
-          }
+        case 310: // v = 1.0/(theta(1, 0) + theta(3, 0) + theta(5, 0));
+          s = theta(1, 0) + theta(3, 0) + theta(5, 0);
+          nv = 3;
           break;
-        case 210:
-          // v = 1.0/(theta(1, 0) + theta(3, 0));
-          for (int i = 0; i < getNpars(); i++) {
-            if (i == 1 || i == 3) {
-              //  (Add) (a+b)*Derivative(central(a), a) + central(a)
-              Jf(i, 0) = ret0(oral0_, 0)  +
-                J(i, 0)*(theta(1, 0) + theta(3, 0));
-            } else {
-              // > D(S("central(x)*(a+b)"), "x")
-              Jf(i, 0) = J(i, 0)  * (theta(1, 0) + theta(3, 0));
-            }
-          }
+        case 210: // v = 1.0/(theta(1, 0) + theta(3, 0));
+          s = theta(1, 0) + theta(3, 0);
+          nv = 2;
           break;
-        case 110:
-          // v = 1.0/(theta(1, 0));
-          for (int i = 0; i < getNpars(); i++) {
-            if (i == 1) {
-              //> D(S("central(a)*a"), "a")
-              //  (Add) a*Derivative(central(a), a) + central(a)
-              Jf(i, 0) = ret0(oral0_, 0)  +
-                J(i, 0)*theta(1, 0);
-            } else {
-              // > D(S("central(x)*a"), "x")
-              Jf(i, 0) = J(i, 0)  * theta(1, 0);
-            }
-          }
+        case 110: // v = 1.0/(theta(1, 0));
+          s = theta(1, 0);
+          nv = 1;
           break;
-        case 101:
-        case 102:
-        case 111:
-        case 201:
-        case 202:
-        case 203:
-        case 204:
-        case 205:
-        case 301:
-        case 302:
         default:
-          for (int i = 0; i < getNpars(); i++) {
+          break;
+        }
+        const int np = getNpars();
+        if (nv == 0) {
+          // D(central(x)/v, x): the volume is theta(1, 0)
+          for (int i = 0; i < np; i++) {
             if (i == 1) {
-              //> D(S("central(v)/v"), "v")
-              //  (Add) -central(v)/v^2 + Derivative(central(v), v)/v
-              Jf(i, 0) = -ret0(oral0_, 0)/(v*v) +
-                J(i, 0) / v;
+              Jf(i, 0) = -ret0(oral0_, 0)/(v*v) + J(i, 0) / v;
             } else {
-              // > D(S("central(x)/v"), "x")
-              //   (Mul)Derivative(central(x), x)/v
               Jf(i, 0) = J(i, 0)  / v;
             }
           }
-          // v = theta(1, 0);
-          break;
+          return;
+        }
+        // D(central(x)*s, x): the odd parameters 1, 3, 5 enter s
+        for (int i = 0; i < np; i++) {
+          if (i == 1 && recip) {
+            Jf(i, 0) = -ret0(oral0_, 0)/(theta(1, 0)*theta(1, 0)) + J(i, 0)*s;
+          } else if ((i & 1) == 1 && i < 2*nv) {
+            Jf(i, 0) = ret0(oral0_, 0) + J(i, 0)*s;
+          } else {
+            Jf(i, 0) = J(i, 0) * s;
+          }
         }
       }
 
@@ -3836,13 +2142,7 @@ namespace stan {
         rate_ = const_cast<double*>(rate);
         out.resize(ncmt_ + oral0_);
         out.setZero();
-        if (ncmt_ == 1) {
-          linCmtStan1<double>(g, in, ka, out);
-        } else if (ncmt_ == 2) {
-          linCmtStan2<double>(g, in, ka, out);
-        } else {
-          linCmtStan3<double>(g, in, ka, out);
-        }
+        linCmtStep<double>(g, in, ka, out);
         rate_ = saveRate;
       }
 

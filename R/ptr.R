@@ -61,3 +61,19 @@
 .rxode2lincmtHostFieldNames <- function() {
   .Call(`_rxode2lincmt_hostFieldNames`)
 }
+
+#' Removed: the memo of exponentials that 'rxode2' could switch
+#'
+#' An 'rxode2' made for the earlier kernels still exports
+#' `linCmtDeltaMemo()`, which calls this.  The kernel has no such memo.
+#'
+#' @param on ignored
+#' @return none, called for its error
+#' @keywords internal
+#' @export
+.linCmtDeltaMemo <- function(on = -1L) {
+  stop(
+    "linCmtDeltaMemo() has no effect with this 'rxode2lincmt': the memo is gone; update 'rxode2'",
+    call. = FALSE
+  )
+}

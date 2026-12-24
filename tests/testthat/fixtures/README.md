@@ -14,3 +14,34 @@ with a 100-unit dose, parameters `(CL, V[, Q, V2[, Q3, V3]][, KA])`.
 Copied unchanged from FeRx (`ferx-core/tests/data/closed_form_mpmath.txt`,
 commit 22d3184a00de59e2aa51f28327f06be00e4a45ef), MIT License,
 Copyright (c) 2026 the FeRx core developer team.
+
+## band_taylor_ref.txt
+
+Reference values for rows of a step after a dose, in the confluence bands
+(a short step, ka close to the elimination rate): the central concentration
+and its derivatives in the parameters (CL, V, Q, V2, Q3, V3, KA, those the
+model has) at 80 digits, from the Taylor series of the matrix exponential of
+the compartment generator carried through a forward-mode dual number.  Made by
+`band_taylor_ref.py` (standard library only).  One case per line:
+
+`ncmt,oral,infusion;CL,V,Q,V2,Q3,V3,KA;t1;t2;value(t1);grad(t1);value(t2);grad(t2)`
+
+with a bolus of 100 into the depot (or central) or an infusion of rate 50 into
+the central compartment from time 0.
+
+## coinciding_rates_ref.txt
+
+Reference values where the rates of the compartment system coincide, nearly
+coincide (relative distance 1e-1 to 1e-16), are 0, belong to negative micro
+constants (real or complex) or lie far apart, and for one model in four time
+units: the central concentration with its gradient and
+Hessian at 90 digits, from the Taylor series of the matrix exponential on
+numbers that carry both derivatives.  Made by `coinciding_rates_ref.py`
+(standard library only); the last 150 are random models with constants of both
+signs (fixed seed).  One case per line:
+
+`ncmt,oral,trans,kind;parameters;t;value;grad;hess upper triangle (row-major)`
+
+kind 0: from the amounts 100, 50, 25, ...; 1: infusion of rate 50 into the
+central compartment; 2: steady state of a dose of 100 every 12, then t; 3:
+steady state of an infusion of rate 50 for 2 every 12, then t.
