@@ -103,12 +103,14 @@ test_that("alag() at a fixed infusion whose stop reads another covariate than it
   cmd <- "alag(central)=exp(-0.7+bl*WT)"
   m <- rxode2::rxode2(.dirsLin(1, "exp(-0.7+bl*WT)*WT", cmd))
   p <- c(cl = 0.4, v = 3, bl = 0.25)
-  # 75 at 50 per hour: the stop's record is at 1.5
-  for (wt in list(c(0.8, 0.8, 0.1, -0.7), c(0.8, 0.5, 0.1, -0.7))) {
+  # 75 at 50 per hour: the stop's record is at 1.5, it acts at about 2.1
+  for (wt in list(c(0.8, 0.8, 0.8, 0.3), c(0.8, 0.5, 0.1, -0.7), c(0.8, 0.5, 0.8, 0.8))) {
     e <- data.frame(time = c(0, 1, 1.7, 3), evid = c(1, 0, 0, 0), amt = c(75, 0, 0, 0), rate = c(50, 0, 0, 0), WT = wt)
     e$cmt <- "central"
-    z <- .drRun(m, p, e)$s1
-    expect_true(all(is.finite(z[1:2])))
-    expect_equal(is.na(z[3L]), wt[2L] != 0.8)
+    if (wt[2L] == 0.8) {
+      expect_lt(.dirsCompare(m, rxode2::rxode2(.dirsOde(cmd)), "bl", p, e), 1e-5)
+    } else {
+      expect_equal(is.na(.drRun(m, p, e)$s1), c(FALSE, FALSE, TRUE))
+    }
   }
 })
