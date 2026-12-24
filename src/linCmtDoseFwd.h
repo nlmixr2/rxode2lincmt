@@ -524,7 +524,7 @@ static inline void linCmtFwdEnd(LinCmtDoseFwd &d) {
 static inline double linCmtFwdSpan(rx_solving_options_ind *ind, int idx) {
   if (idx <= 0) return 0.0;
   const double t = getTime(IND(ind, ix)[idx], ind), from = getTime(IND(ind, ix)[idx - 1], ind);
-  return isSameTime(t, from) ? 0.0 : t - from;
+  return t - from > 1e-10 * (1.0 + std::fabs(t)) ? t - from : 0.0;  // as for what is due (linCmtFwdDue())
 }
 
 // the state before the interval that ends at record idx; the records in between are at the time of the one before them

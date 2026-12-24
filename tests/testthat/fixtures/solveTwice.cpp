@@ -1,4 +1,4 @@
-// [[Rcpp::depends(rxode2, rxode2parse)]]
+// No Rcpp::depends(rxode2): its plugin loads RcppParallel and with it TBB (test-no-tbb.R); .twSkip() gives the path
 #include <Rcpp.h>
 #include <R_ext/Rdynload.h>
 #include <rxode2parse.h>

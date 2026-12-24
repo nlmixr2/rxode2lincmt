@@ -94,9 +94,8 @@ test_that("the eta carry follows a steady state while central is off", {
         .erRec(5, 2, cmt = "central"),
         .erRec(c(6, 9, 20))
       )
-      for (nc in 1:2) {
-        .erExpect(e, nc, 1L)
-      }
+      # one compartment: the iteration has converged before rxode2 comes to the closed form
+      .erExpect(e, 2L, 1L)
     }
   }
 })

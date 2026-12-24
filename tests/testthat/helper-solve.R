@@ -9,6 +9,9 @@
   if (is.null(.twEnv$solve)) {
     .ok <- tryCatch(
       {
+        .old <- Sys.getenv("PKG_CXXFLAGS")
+        on.exit(Sys.setenv(PKG_CXXFLAGS = .old))
+        Sys.setenv(PKG_CXXFLAGS = paste0(.old, " -I'", system.file("include", package = "rxode2"), "'"))
         Rcpp::sourceCpp(test_path("fixtures", "solveTwice.cpp"), env = .twEnv)
         .twEnv$lcTwiceIni(rxode2::.rxode2ptrs())
         TRUE
