@@ -215,3 +215,58 @@ test_that("steady state with central switched off: only the depot fills, as the 
     }
   }
 })
+
+# a dosing record at the time of an observation (the last one and a middle one), f() fixed, estimated or absent
+test_that("a dose, a steady state (also ss = 2 over a running infusion), an infusion or a reset at an observation", {
+  .drSkip()
+  pk <- c("0,0,0,0", "q,vp,0,0", "q,vp,q2,vp2")
+  odes <- list(
+    "d/dt(central)=-cl/v*central",
+    c("d/dt(central)=-(cl+q)/v*central+q/vp*per", "d/dt(per)=q/v*central-q/vp*per"),
+    c(
+      "d/dt(central)=-(cl+q+q2)/v*central+q/vp*per+q2/vp2*per2",
+      "d/dt(per)=q/v*central-q/vp*per",
+      "d/dt(per2)=q2/v*central-q2/vp2*per2"
+    )
+  )
+  regimens <- function(at) {
+    list(
+      dose = list(.drDose(at, 80)),
+      ss = list(.drDose(at, 100, ss = 1, ii = 12), .drDose(at, 80)),
+      start = list(.drDose(at, 60, 20)),
+      stop = list(.drDose(at - 3, 60, 20)),
+      ss2run = list(.drDose(at - 2, 60, 20), .drDose(at, 80, 20, ss = 2, ii = 12)),
+      reset = list(.drRec(at, 3))
+    )
+  }
+  p <- c(cl = 1.2, v = 10, q = 1.7, vp = 25, q2 = 0.4, vp2 = 9, tF = -0.3)
+  obs <- .drObs(2, 9, 12, 14, 20, 30)
+  h <- 1e-5
+  for (nc in 1:3) {
+    for (f in c("", "f(central)=0.5", "f(central)=exp(tF)")) {
+      reads <- c(paste0("cp=", .drLin(-1, -1, pk[nc], nc)), paste0("dcl=", .drLin(-2, 0, pk[nc], nc)))
+      if (f == "f(central)=exp(tF)") {
+        reads <- c(reads, paste0("s=", .drLin(-16, 7, pk[nc], nc)))
+      }
+      lm <- rxode2::rxode2(paste(c(reads[1], if (f != "") f, reads[-1]), collapse = "\n"))
+      om <- rxode2::rxode2(paste(c(odes[[nc]], "cp=central/v", if (f != "") f), collapse = "\n"))
+      fd <- function(par, e) {
+        q <- p
+        q[par] <- p[par] + h
+        up <- .drRun(om, q, e)$cp
+        q[par] <- p[par] - h
+        (up - .drRun(om, q, e)$cp) / (2 * h)
+      }
+      for (at in c(12, 30)) {
+        for (r in names(regimens(at))) {
+          e <- do.call(.drEv, c(list(.drDose(0)), regimens(at)[[r]], list(obs)))
+          z <- .drRun(lm, p, e)
+          info <- paste(nc, "cmt", f, r, "at", at)
+          expect_equal(z$cp, .drRun(om, p, e)$cp, tolerance = 1e-6, info = info)
+          expect_equal(z$dcl, fd("cl", e), tolerance = 1e-5, info = info)
+          if (!is.null(z$s)) expect_equal(z$s, fd("tF", e), tolerance = 1e-5, info = info)
+        }
+      }
+    }
+  }
+})

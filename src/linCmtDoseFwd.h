@@ -431,6 +431,11 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const LinCmtSsDose &p, bool adds, cons
   if (adds) {
     d.x += x;
     for (int l = 0; l < d.n; ++l) d.T[l] += T[l];
+    // the solve ends the infusions that run at an ss = 2 record, and their stops with them; doses still to start stay
+    s.b.endRunning();
+    d.due.erase(std::remove_if(d.due.begin(), d.due.end(),
+                               [](const LinCmtDoseFwd::Due &e) { return e.r.type == lck::DoseRec::STOP; }),
+                d.due.end());
   } else {
     d.x = x; d.T = T;
     d.due.clear();
@@ -621,7 +626,13 @@ static bool linCmtFwdTie(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solvi
                          const LinCmtAmtOps &o) {
   if (idx <= d.at) return false;
   const int *ix = IND(ind, ix);
-  if (getTime(ix[idx], ind) != getTime(ix[std::max(d.at, 0)], ind)) return false;
+  const double t = getTime(ix[idx], ind);
+  if (t != getTime(ix[std::max(d.at, 0)], ind)) {
+    // the solve steps no interval up to a reset: its rows are read from the reset, which leaves nothing of before
+    int j = idx;
+    while (j > d.at && getTime(ix[j], ind) == t && getEvid(ind, ix[j]) != 3) --j;
+    if (j <= d.at || getTime(ix[j], ind) != t) return false;
+  }
   linCmtFwdEnd(d);
   linCmtFwdTo(d, ind, op, idx, o);
   if (d.bad) return false;
