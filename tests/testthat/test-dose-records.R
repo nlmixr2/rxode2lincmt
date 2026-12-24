@@ -476,3 +476,21 @@ test_that("an interval of the solve is one here, however short", {
     .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP)
   }
 })
+
+test_that("the rates at a dose rxode2 pushed itself read no row", {
+  .drSkip()
+  # the stop of a steady-state infusion has no record; a second-derivative read made such a call write outside the rows
+  ex <- "d/dt(eff)=cp-eff"
+  lm <- rxode2::rxode2(paste(c(paste0("cp=", .drLin(-1, -1)), paste0("h=", .drLin(-21, 8)), ex), collapse = "\n"))
+  om <- rxode2::rxode2(paste(c("d/dt(central)=-cl/v*central", "cp=central/v", ex), collapse = "\n"))
+  for (ss in 1:2) {
+    e <- rbind(.drDose(0, 100, 25, ss = ss, ii = 12), .drObs(1, 6, 9))
+    o <- .drRun(om, .drP, e)
+    for (i in 1:5) {
+      z <- .drRun(lm, .drP, e)
+      gc()
+      expect_equal(z$cp, o$cp, tolerance = 1e-5)
+      expect_equal(z$eff, o$eff, tolerance = 1e-5)
+    }
+  }
+})
