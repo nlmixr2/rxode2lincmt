@@ -569,8 +569,8 @@ struct LinCmtFwdIv {
   const LinCmtDoseFwd::Vec &fx;
 };
 
-// Is there a reset after the last solved interval, before record idx?  The solve's clock can go back there, so times are
-// compared on it only without one
+// Is there a reset after the last solved interval, before record idx?  The solve's clock can go back there, so it is
+// compared only without one
 static inline bool linCmtFwdReset(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, int idx) {
   for (int j = std::max(d.solved, 0); j < idx; ++j) if (getEvid(ind, IND(ind, ix)[j]) == 3) return true;
   return false;
