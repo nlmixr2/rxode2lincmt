@@ -42,7 +42,7 @@ static void linCmtFwdWeight(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int i
 }
 
 // With directions: is the stop r of an infusion of a fixed rate or duration moved by the same alag() derivative as its
-// start?  rxode2 reads alag() at the stop's own record, whose covariates can be others; the list moves both as the start.
+// start?  rxode2 reads alag() at the stop's own record, whose covariates can be others; the list moves both alike.
 static bool linCmtFwdStopLag(const LinCmtDoseFwd &d, const LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
   if (d.dirs == 0 || r.on < 0 || r.on >= (int)s.list.rec.size()) return true;
   const lck::DoseRec &on = s.list.rec[r.on];
