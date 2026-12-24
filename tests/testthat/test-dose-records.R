@@ -521,9 +521,10 @@ test_that("the second derivatives of a linCmt() beside ODEs continue from the en
   }
 })
 
-test_that("the second derivatives of a linCmt() beside ODEs at a steady state that rxode2 accelerates", {
+test_that("the second derivatives of a linCmt() beside ODEs at a steady state, accelerated or not", {
   .drSkip()
-  # ssMethod = "anderson" moves the amounts between cycles; a fixed number of doses is iterated as it is
+  # ssMethod = "anderson" (rxode2's default) moves the amounts between cycles; a fixed number of doses is iterated as
+  # it is
   l <- function(w1, w2) .drLin(w1, w2, "q,vp,0,0", 2)
   ex <- "d/dt(eff)=cp-eff"
   lm <- rxode2::rxode2(paste(c(paste0("cp=", l(-1, -1)), paste0("h=", l(-21, 0)), ex), collapse = "\n"))
@@ -541,10 +542,49 @@ test_that("the second derivatives of a linCmt() beside ODEs at a steady state th
   for (rate in c(0, 25, 7)) {
     for (ss in 1:2) {
       e <- rbind(.drDose(0, 80), .drDose(5, 100, rate, ss = ss, ii = 12), .drObs(6, 9, 17))
-      check(e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)
+      for (method in c("anderson", "iterate")) {
+        check(e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000, ssMethod = method)
+      }
       check(e, minSS = 4, maxSS = 4)
     }
   }
+})
+
+test_that("second derivatives beside ODEs: an added steady state at the start of an infusion into empty compartments", {
+  .drSkip()
+  # the start changes the rates only: a look at the right-hand side after it is no step
+  l <- function(w1, w2) .drLin(w1, w2)
+  lm <- rxode2::rxode2(paste(
+    c(paste0("cp=", l(-1, -1)), paste0("h=", l(-21, 0)), "d/dt(eff)=cp-eff"),
+    collapse = "\n"
+  ))
+  om <- rxode2::rxode2("d/dt(central)=-cl/v*central\ncp=central/v\nd/dt(eff)=cp-eff")
+  p <- c(cl = 0.37, v = 2.7)
+  h <- 1e-3
+  for (t0 in c(0, 1, 2.5)) {
+    for (rate in c(0, 10)) {
+      e <- rbind(.drDose(t0, 50, 25), .drDose(t0, 100, rate, ss = 2, ii = 12), .drObs(3, 6, 27.5))
+      f <- vapply(-2:2 * h, function(d) .drRun(om, p + c(d, 0), e, ssAtol = 1e-13, ssRtol = 1e-13)$cp, numeric(3))
+      fd <- (16 * (f[, 4] + f[, 2]) - 30 * f[, 3] - f[, 5] - f[, 1]) / (12 * h^2)
+      expect_equal(.drRun(lm, p, e, ssAtol = 1e-13, ssRtol = 1e-13)$h, fd, tolerance = 1e-5)
+    }
+  }
+})
+
+test_that("the eta-space carry is no input of an ODE", {
+  .drSkip()
+  l <- function(w1, w2, p = "0,0,0,0") .drLin(w1, w2, p)
+  carry <- c(paste0("g=", l(-30, 0, "cl,0,0,0")), paste0("a=", l(-32, 0)), paste0("c1=", l(-33, 0)))
+  e <- rbind(.drDose(0), .drObs(1, 3, 6))
+  p <- c(cl = 0.3, v = 2)
+  k <- 0.3 / 2
+  # an output beside an ODE: exact
+  m <- rxode2::rxode2(paste(c(paste0("cp=", l(-1, -1)), carry, "d/dt(eff)=cp-eff"), collapse = "\n"))
+  expect_equal(.drRun(m, p, e)$c1, -k * c(1, 3, 6) * 50 * exp(-k * c(1, 3, 6)), tolerance = 1e-8)
+  # feeding one: refused, before a wrong solve without a message
+  m <- rxode2::rxode2(paste(c(paste0("cp=", l(-1, -1)), carry, "d/dt(eff)=c1-eff"), collapse = "\n"))
+  z <- tryCatch(.drRun(m, p, e)$eff, error = function(x) NA_real_)
+  expect_true(all(is.na(z)))
 })
 
 test_that("a lagged dose that a reset or a steady-state dose cancels before it arrives does nothing", {
