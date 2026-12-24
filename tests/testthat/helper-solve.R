@@ -1,24 +1,17 @@
 # Solves one subject several times in one set-up, as a fit does (rxSolve() starts from new structures each time):
 # `m` an rxode2 model, `ps` a list of parameter vectors, `e` its events; the observation rows of every solve.
 # Compiles fixtures/solveTwice.cpp once per session.
-.twEnv <- new.env(parent = emptyenv())
+.twEnv <- new.env()
 
 .twSkip <- function() {
   skip_on_cran()
   skip_if_not_installed("rxode2")
   if (is.null(.twEnv$solve)) {
-    .ok <- tryCatch(
-      {
-        .old <- Sys.getenv("PKG_CXXFLAGS")
-        on.exit(Sys.setenv(PKG_CXXFLAGS = .old))
-        Sys.setenv(PKG_CXXFLAGS = paste0(.old, " -I'", system.file("include", package = "rxode2"), "'"))
-        Rcpp::sourceCpp(test_path("fixtures", "solveTwice.cpp"), env = .twEnv)
-        .twEnv$lcTwiceIni(rxode2::.rxode2ptrs())
-        TRUE
-      },
-      error = function(e) FALSE
-    )
-    skip_if_not(.ok, "the solver loop could not be compiled")
+    .old <- Sys.getenv("PKG_CXXFLAGS")
+    on.exit(Sys.setenv(PKG_CXXFLAGS = .old))
+    Sys.setenv(PKG_CXXFLAGS = paste0(.old, " -I'", system.file("include", package = "rxode2"), "'"))
+    Rcpp::sourceCpp(test_path("fixtures", "solveTwice.cpp"), env = .twEnv, cacheDir = tempdir())
+    .twEnv$lcTwiceIni(rxode2::.rxode2ptrs())
     .twEnv$solve <- .twEnv$lcTwiceSolve
   }
 }

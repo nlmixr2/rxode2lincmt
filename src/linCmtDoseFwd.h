@@ -527,14 +527,19 @@ static inline double linCmtFwdSpan(rx_solving_options_ind *ind, int idx) {
   return t - from > 1e-10 * (1.0 + std::fabs(t)) ? t - from : 0.0;  // as for what is due (linCmtFwdDue())
 }
 
+// left: the time in between at most (the event table's times can move after the solve has used them)
 // the state before the interval that ends at record idx; the records in between are at the time of the one before them
 static inline void linCmtFwdTo(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
-                               const LinCmtAmtOps &o) {
+                               const LinCmtAmtOps &o, double left = R_PosInf) {
   while (d.at < idx) {
     linCmtFwdAfter(d, ind, op, o);
     ++d.at;
     // a record the solve reached in its search for a steady state: its interval was not handed over
-    if (d.at < idx) linCmtFwdGap(d, linCmtFwdSpan(ind, d.at), o);
+    if (d.at < idx && left > 0.0) {
+      const double dt = std::min(left, linCmtFwdSpan(ind, d.at));
+      linCmtFwdGap(d, dt, o);
+      left -= dt;
+    }
     linCmtFwdEvents(d, ind, op, d.at, true, o);
   }
 }
@@ -564,12 +569,25 @@ struct LinCmtFwdIv {
   const LinCmtDoseFwd::Vec &fx;
 };
 
+// Is there a reset after the last solved interval, before record idx?  The solve's clock can go back there, so times are
+// compared on it only without one
+static inline bool linCmtFwdReset(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, int idx) {
+  for (int j = std::max(d.solved, 0); j < idx; ++j) if (getEvid(ind, IND(ind, ix)[j]) == 3) return true;
+  return false;
+}
+
+// the time between the last solved interval and a new one
+static inline double linCmtFwdLeft(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, const LinCmtFwdIv &v) {
+  if (d.solved < 0 || linCmtFwdReset(d, ind, v.idx)) return R_PosInf;
+  return v.from - d.end > 1e-10 * (1.0 + std::fabs(v.from)) ? v.from - d.end : 0.0;
+}
+
 // the state brought to the start of a new interval; false: the amounts or the rates are not those of the solve
 static bool linCmtFwdBegin(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, const LinCmtFwdIv &v,
                            const LinCmtAmtOps &o) {
   linCmtFwdEnd(d);
   if (v.idx == d.at) linCmtFwdDue(d, o);
-  linCmtFwdTo(d, ind, op, v.idx, o);
+  linCmtFwdTo(d, ind, op, v.idx, o, linCmtFwdLeft(d, ind, v));
   if (d.bad || !linCmtFwdSame(d.x, v.a)) return false;
   // the interval's rates are those of the record before it (LOCF) or of the one that ends it
   if (linCmtFwdRereads(d, v.idx - 1) || linCmtFwdRereads(d, v.idx)) return false;
@@ -598,10 +616,12 @@ static bool linCmtFwdNoRow(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int id
 
 // Has the interval been taken, or leaves it nothing?  A record at the time of the one before it has no interval of its
 // own: a call repeated for it (a second read of the value) gives the interval before it again.  An interval up to a
-// reset leaves nothing.  By the records, not by the solve's clock, which can go back at a reset
-static inline bool linCmtFwdTaken(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, int idx) {
-  if (idx <= d.done || getEvid(ind, IND(ind, ix)[idx]) == 3) return true;
-  return idx != d.solved && !(linCmtFwdSpan(ind, idx) > 0.0);
+// reset leaves nothing
+static inline bool linCmtFwdTaken(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, const LinCmtFwdIv &v) {
+  if (v.idx <= d.done || getEvid(ind, IND(ind, ix)[v.idx]) == 3) return true;
+  if (v.idx == d.solved) return false;
+  if (linCmtFwdReset(d, ind, v.idx)) return !(linCmtFwdSpan(ind, v.idx) > 0.0);
+  return v.from == d.from && v.from + v.dt == d.end;
 }
 
 // rxode2 takes several intervals for one record when a dose it pushed falls inside; one with the same start is the last
@@ -616,12 +636,13 @@ static void linCmtFwdRow(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solvin
   if (d.bad) { d.solved = std::max(d.solved, v.idx); return; }
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
   const LinCmtAmtOps o{lc, g, oral ? th(2 * ncmt) : 0.0, oral};
-  if (linCmtFwdTaken(d, ind, v.idx)) return;
+  if (linCmtFwdTaken(d, ind, v)) return;
   if (v.idx != d.solved || v.from != d.from) {
     if (!linCmtFwdBegin(d, ind, op, v, o)) { d.bad = true; d.solved = v.idx; return; }
   } else {
     d.s->b.restep(v.dt);
   }
+  d.end = v.from + v.dt;
   const double *b = d.s->b.rateNow();
   for (int l = 0; l < d.n; ++l) {
     const double *bl = lck::DoseSeq::r1(b, l);
