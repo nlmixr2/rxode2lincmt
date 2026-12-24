@@ -9,6 +9,7 @@
 #include <R.h>
 #include <Rinternals.h>
 #include "lcHost.h"
+#include "../inst/include/rxode2lincmtPtrs.h"
 
 double linCmtA(rx_solve *rx, int id, double _t, int linCmt, int ncmt,
                int oral0, int which, int trans, double p1, double v1,
@@ -45,7 +46,9 @@ SEXP _rxode2lincmt_ptr(void) {
   LC_PTR_(linCmtZeroJac)
   LC_PTR_(linCmtFreeInd)
   Rf_setAttrib(ret, R_NamesSymbol, nm);
-  UNPROTECT(2);
+  SEXP ver = PROTECT(Rf_ScalarInteger(RXLC_LAYOUT_VERSION));
+  Rf_setAttrib(ret, Rf_install("layoutVersion"), ver);
+  UNPROTECT(3);
   return ret;
 }
 
