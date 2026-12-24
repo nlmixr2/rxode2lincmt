@@ -604,6 +604,9 @@ static void linCmtFwdRow(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solvin
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
   const LinCmtAmtOps o{lc, g, oral ? th(2 * ncmt) : 0.0, oral};
   if (v.idx <= d.done) return;
+  // A record at the time of the one before it has no interval of its own: a call repeated for it (a second read of
+  // the value) gives the interval before it again, which has been taken
+  if (v.idx != d.solved && v.from < d.time - 1e-8 * std::max(1.0, std::fabs(d.time))) return;
   if (v.idx != d.solved || v.from != d.from) {
     if (!linCmtFwdBegin(d, ind, op, v, o)) { d.bad = true; return; }
   } else {

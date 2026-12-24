@@ -67,6 +67,23 @@ test_that("an interval evaluated again (linCmt() beside ODEs) moves the infusion
   .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP, extra = "d/dt(eff)=cp-eff")
 })
 
+test_that("a second read of the value keeps the dose reads at a lagged steady-state infusion", {
+  .drSkip()
+  # the landing of the lagged steady-state dose is a record at the time of the one before it
+  e <- .drEv(.drDose(0, 100, 25, ss = 1, ii = 12), .drDose(12, 80, 25), .drObs(0.83, 2.17, 5.31, 13.13, 16.4))
+  p <- c(.drP[1:2], tL = 0.4847)
+  .m <- function(extra) {
+    rxode2::rxode2(paste(
+      c(paste0("cp=", .drLin(-1, -1)), "alag(central)=tL", paste0("s=", .drLin(-16, 1 * 8 + 7)), extra),
+      collapse = "\n"
+    ))
+  }
+  once <- .drRun(.m(NULL), p, e, addDosing = TRUE)
+  twice <- .drRun(.m(paste0("zz=", .drLin(-1, -1))), p, e, addDosing = TRUE)
+  expect_false(anyNA(once$s))
+  expect_equal(twice$s, once$s, tolerance = 1e-12)
+})
+
 test_that("the dose row is read with its own dose", {
   .drSkip()
   e <- .drEv(.drDose(0), .drObs(1), .drDose(2), .drObs(3))
