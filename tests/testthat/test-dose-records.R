@@ -589,6 +589,24 @@ test_that("second derivatives beside ODEs: central turned off at the time of an 
   expect_equal(z$h, c(0, 0, 0))
 })
 
+test_that("second derivatives beside ODEs: a steady state whose trough is washed out", {
+  .drSkip("compOff")
+  # central off, the depot empty long before the next dose: only rounding is left to accelerate
+  l <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 2, 1, %d, %d, 1, cl, v, q,vp,0,0, ka)", w1, w2)
+  m <- rxode2::rxode2(paste(
+    c(paste0("cp=", l(-1, -1)), paste0("h=", l(-21, 0)), "d/dt(eff)=cp-eff"),
+    collapse = "\n"
+  ))
+  e <- .drEv(
+    .drDose(0, 50, ss = 2, ii = 24),
+    .drRec(0.3, 2, cmt = "-central"),
+    .drRec(6, 1, 50, rate = 25, ss = 1, ii = 24, cmt = "depot"),
+    .drObs(13)
+  )
+  z <- .drRun(m, c(cl = 0.37, v = 2.7, q = 0.4, vp = 3, ka = 1.2), e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)
+  expect_equal(z$h, 0)
+})
+
 test_that("the eta-space carry is no input of an ODE", {
   .drSkip()
   l <- function(w1, w2, p = "0,0,0,0") .drLin(w1, w2, p)
