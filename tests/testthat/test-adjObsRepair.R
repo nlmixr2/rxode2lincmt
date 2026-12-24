@@ -1,4 +1,5 @@
-# Cases of the costate sweep (linCmtAdjObs.h) that gave wrong numbers or NaN: each against the second-order forward lanes
+# Cases of the costate sweep (linCmtAdjObs.h) that gave wrong numbers or NaN: each against the second-order
+# forward lanes
 # of the kernel on the same records, a closed form, or differences
 
 # the records: dt rd rc ss tau tinf amt cmt

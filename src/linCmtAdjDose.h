@@ -203,6 +203,7 @@ namespace lck {
       addRate(f, -1.0);
       lanes(e, f.t1, f.t2, none, none);
     }
+
   public:
     // lane, value: the subject's lanes and the values of the dose parameters among them
     DoseBuild(DoseSeq& s, int oral_, const int *lane, const double *value, int m, bool relative_ = false)
@@ -274,6 +275,7 @@ namespace lck {
       q.seg.push_back(s);
       clock += dt;
     }
+
   private:
     std::vector<int> kind;                              // per record: its type
   };
