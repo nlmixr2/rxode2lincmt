@@ -244,6 +244,16 @@ static void linCmtFwdPeriodic(LinCmtDoseFwd &d, const LinCmtSsDose &p, const lck
   for (Vec &t : T) t = lu.solve(t).eval();
 }
 
+// The same as the record finds it: with central off a dose into the depot fills only that
+static void linCmtFwdFound(LinCmtDoseFwd &d, const LinCmtSsDose &p, const lck::Disp<double> &dp,
+                           const LinCmtAmtOps &o, double tol, LinCmtDoseFwd::Vec &x,
+                           std::vector<LinCmtDoseFwd::Vec> &T) {
+  linCmtFwdPeriodic(d, p, dp, o, tol, x, T);
+  if (p.r.cmt >= d.oral || (d.s->b.heldNow() & 2) == 0) return;
+  x.tail(d.m - d.oral).setZero();
+  for (LinCmtDoseFwd::Vec &t : T) t.tail(d.m - d.oral).setZero();
+}
+
 // what the evid flag whI starts
 static int linCmtFwdStarts(int whI) {
   switch (whI) {
@@ -409,11 +419,7 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const LinCmtSsDose &p, bool adds, cons
   linCmtFwdDisp(o, 0, dp);
   LinCmtDoseFwd::Vec x;
   std::vector<LinCmtDoseFwd::Vec> T;
-  linCmtFwdPeriodic(d, p, dp, o, tol, x, T);
-  // with central off only the depot fills
-  const int from = p.r.cmt < d.oral && (s.b.heldNow() & 2) ? d.oral : d.m;
-  x.tail(d.m - from).setZero();
-  for (LinCmtDoseFwd::Vec &t : T) t.tail(d.m - from).setZero();
+  linCmtFwdFound(d, p, dp, o, tol, x, T);
   // a constant infusion's steady state arrives at the lagged time of its record, so it moves with the lag as a dose
   // does: T+ = D f(x-) - f(x+), D = 1 when it adds and 0 when it replaces
   std::vector<double> lag(d.n, 0.0);
@@ -588,17 +594,17 @@ static bool linCmtFwdNoRow(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int id
 // The solve's time goes back at a reset (a second period), that of the event table does not: the first interval after
 // one, from the time of the record before it, gives the difference
 static void linCmtFwdClock(LinCmtDoseFwd &d, rx_solving_options_ind *ind, LinCmtFwdIv &v) {
-  for (int j = d.clock + 1; j < v.idx; ++j) {
+  for (int j = d.clock + 1; v.dt >= 0.0 && j < v.idx; ++j) {
     if (getEvid(ind, IND(ind, ix)[j]) == 3) d.shift = v.from - getTime(IND(ind, ix)[v.idx - 1], ind);
   }
-  d.clock = std::max(d.clock, v.idx - 1);
+  if (v.dt >= 0.0) d.clock = std::max(d.clock, v.idx - 1);
   v.from -= d.shift;
 }
 
 // Has the interval been taken?  A record at the time of the one before it has no interval of its own: a call repeated
 // for it (a second read of the value) gives the interval before it again
 static inline bool linCmtFwdTaken(const LinCmtDoseFwd &d, const LinCmtFwdIv &v) {
-  return v.idx <= d.done || (v.idx != d.solved && v.from < d.time - 1e-8 * std::max(1.0, std::fabs(d.time)));
+  return v.dt < 0.0 || v.idx <= d.done || (v.idx != d.solved && v.from < d.time - 1e-8 * std::max(1.0, std::fabs(d.time)));
 }
 
 // rxode2 takes several intervals for one record when a dose it pushed falls inside; one with the same start is the last
@@ -613,7 +619,6 @@ static void linCmtFwdRow(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solvin
   if (d.bad) { d.solved = std::max(d.solved, v.idx); return; }
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
   const LinCmtAmtOps o{lc, g, oral ? th(2 * ncmt) : 0.0, oral};
-  if (v.dt < 0.0) return;
   linCmtFwdClock(d, ind, v);
   if (linCmtFwdTaken(d, v)) return;
   if (v.idx != d.solved || v.from != d.from) {

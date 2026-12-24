@@ -15,19 +15,6 @@
 .drDose <- function(time, amt = 100, rate = 0, ss = 0, ii = 0) .drRec(time, 1, amt, rate, ss, ii)
 .drObs <- function(...) .drRec(c(...))
 
-.drRun <- function(m, p, e, ...) {
-  suppressWarnings(rxode2::rxSolve(
-    m,
-    p[intersect(names(p), m$params)],
-    e,
-    returnType = "data.frame",
-    cores = 1L,
-    atol = 1e-12,
-    rtol = 1e-12,
-    ...
-  ))
-}
-
 # the read of the parameter kind (0 f(), 1 alag(), 2 rate(), 3 dur()) of central, driven by p[drv], against the ODE
 # model; pre: lines before linCmtB()
 .drExpect <- function(e, mods, kind, drv, p, extra = NULL, pre = NULL, tol = 1e-5, ...) {
@@ -282,6 +269,150 @@ test_that("a dose, a steady state (also ss = 2 over a running infusion), an infu
           expect_equal(z$cp, .drRun(om, p, e)$cp, tolerance = 1e-6, info = info)
           expect_equal(z$dcl, fd("cl", e), tolerance = 1e-5, info = info)
           if (!is.null(z$s)) expect_equal(z$s, fd("tF", e), tolerance = 1e-5, info = info)
+        }
+      }
+    }
+  }
+})
+
+# the oral model (nc 1 or 2): linCmtB(which1, which2) and the ODEs, with the lines `mods` before
+.drOral <- function(nc, mods, reads = NULL) {
+  l <- function(w1, w2) {
+    sprintf("linCmtB(rx__PTR__, t, 0, %d, 1, %d, %d, 1, cl, v, %s, ka)", nc, w1, w2, c("0,0,0,0", "q,vp,0,0")[nc])
+  }
+  r <- vapply(reads, function(w) l(w[1L], w[2L]), "")
+  per <- if (nc == 2) c("-q/v*central+q/vp*per", "\nd/dt(per)=q/v*central-q/vp*per") else c("", "")
+  list(
+    lin = rxode2::rxode2(paste(c(mods, paste0("cp=", l(-1, -1)), sprintf("%s=%s", names(reads), r)), collapse = "\n")),
+    ode = rxode2::rxode2(paste(
+      c(mods, "d/dt(depot)=-ka*depot", paste0("d/dt(central)=ka*depot-cl/v*central", per[1L], per[2L]), "cp=central/v"),
+      collapse = "\n"
+    ))
+  )
+}
+.drOralP <- c(cl = 0.37, v = 2.7, ka = 1.2, q = 0.4, vp = 3, tF = 0.7)
+.drFd <- function(m, p, drv, e, h = 1e-5, ...) {
+  f <- function(d) {
+    p[drv] <- p[drv] + d
+    .drRun(m, p, e, ...)$cp
+  }
+  (f(h) - f(-h)) / (2 * h)
+}
+
+test_that("a reset that sets the time back: a second period", {
+  .drSkip()
+  e <- rbind(
+    .drDose(0, 100, 20),
+    .drObs(4, 10),
+    .drRec(0, 3),
+    .drDose(1, 60, 10, ss = 1, ii = 12),
+    .drObs(4, 8, 12),
+    .drRec(0, 3),
+    .drDose(0, 60),
+    .drObs(3)
+  )
+  .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP)
+  .drExpect(e, "alag(central)=tF", 1, "tF", c(.drP[1:2], tF = 0.7))
+})
+
+test_that("a steady state while a compartment is off", {
+  .drSkip()
+  for (nc in 1:2) {
+    for (ss in 1:2) {
+      e <- .drEv(
+        .drRec(0, 1, 50, cmt = "depot"),
+        .drRec(1, 2, cmt = "-central"),
+        .drRec(3, 1, 100, ss = ss, ii = 12, cmt = "depot"),
+        .drRec(15, 2, cmt = "central"),
+        .drObs(0.9, 3.5, 5, 14, 16, 30)
+      )
+      m <- .drOral(nc, "alag(depot)=tF", list(s = c(-16, 1 * 8 + 7)))
+      z <- .drRun(m$lin, .drOralP, e)
+      expect_lt(max(abs(z$cp - .drRun(m$ode, .drOralP, e)$cp)), 1e-6)
+      expect_lt(max(abs(z$s - .drFd(m$ode, .drOralP, "tF", e))), 1e-5)
+    }
+  }
+  # the depot off, a steady state into central
+  e <- .drEv(
+    .drRec(0, 1, 50, cmt = "depot"),
+    .drRec(1, 2, cmt = "-depot"),
+    .drDose(3, 100, ss = 1, ii = 12),
+    .drRec(15, 2, cmt = "depot"),
+    .drRec(16, 1, 50, cmt = "depot"),
+    .drObs(0.5, 3.5, 14, 17, 30)
+  )
+  m <- .drOral(1, "f(central)=exp(tF)", list(s = c(-16, 4 * 8 + 7)))
+  expect_equal(.drRun(m$lin, .drOralP, e)$s, .drFd(m$ode, .drOralP, "tF", e), tolerance = 1e-5)
+})
+
+test_that("two steady states at one time keep their own rates and parameters", {
+  .drSkip()
+  e <- rbind(
+    .drRec(0, 1, 0, rate = -1, ss = 1),
+    .drRec(0, 1, 100, ss = 2, ii = 12, cmt = "depot"),
+    .drObs(4, 8, 20)
+  )
+  m <- .drOral(1, "rate(central)=20*exp(tF)", list(s = c(-16, 6 * 8 + 7)))
+  expect_equal(.drRun(m$lin, .drOralP, e)$s, .drFd(m$ode, .drOralP, "tF", e), tolerance = 1e-5)
+})
+
+test_that("the regimen of a steady state goes on after the last observation", {
+  .drSkip()
+  e <- .drEv(.drDose(0, 200, 10, ss = 1, ii = 12), .drObs(6), .drDose(12, 50))
+  .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP, addDosing = TRUE)
+})
+
+test_that("second derivatives after ss = 2 as the first record", {
+  .drSkip()
+  e <- .drEv(.drRec(0, 1, 100, ss = 2, ii = 12, cmt = "depot"), .drObs(1, 2, 4, 20))
+  m <- .drOral(1, NULL, list(h = c(-21, 0)))
+  h <- 1e-3
+  f <- function(d) .drRun(m$ode, replace(.drOralP, "cl", 0.37 + d), e)$cp
+  expect_equal(.drRun(m$lin, .drOralP, e)$h, (f(h) - 2 * f(0) + f(-h)) / h^2, tolerance = 1e-4)
+})
+
+# a fit solves a subject again and again: nothing of the solve before may be left
+test_that("the second solve of a subject gives what a first one gives", {
+  .drSkip()
+  .twSkip()
+  lin <- function(nc, w1, w2, p = c("0,0,0,0", "q,vp,0,0")[nc]) {
+    sprintf("linCmtB(rx__PTR__, t, 0, %d, 0, %d, %d, 1, cl, v, %s, 0.0)", nc, w1, w2, p)
+  }
+  p <- c(.drOralP[c("cl", "v", "q", "vp")], tF = 0.4)
+  es <- list(
+    single = .drEv(.drDose(0), .drObs(1, 5)),
+    pair = .drEv(.drDose(0), .drObs(5)),
+    oneTime = .drEv(.drDose(0), .drObs(0)),
+    ssOneTime = .drEv(.drDose(0, ss = 1, ii = 12), .drObs(0)),
+    ss2first = .drEv(.drDose(0, ss = 2, ii = 12), .drObs(1, 5, 20)),
+    ss2infusion = .drEv(.drDose(0, 100, 25, ss = 2, ii = 12), .drObs(1, 4, 20)),
+    reset = .drEv(.drDose(0), .drObs(2), .drRec(3, 3), .drDose(4), .drObs(6)),
+    ties = .drEv(.drDose(0), .drDose(0, 60, 30, ss = 1, ii = 8), .drObs(4, 9))
+  )
+  for (nc in 1:2) {
+    kinds <- rxode2::rxode2(paste(
+      c("f(central)=exp(tF)", paste0("cp=", lin(nc, -1, -1)), paste0("s=", lin(nc, -16, 7))),
+      collapse = "\n"
+    ))
+    # the parameter's derivative per record, before the linCmt() call
+    dirs <- rxode2::rxode2(paste(
+      c(
+        "f(central)=exp(tF)",
+        paste0("w=", lin(nc, -37, -1, "exp(tF),0,0,0")),
+        paste0("cp=", lin(nc, -1, -1)),
+        paste0("s=", lin(nc, -16, 16 * 8 + 7))
+      ),
+      collapse = "\n"
+    ))
+    for (n in names(es)) {
+      for (m in list(kinds, dirs)) {
+        first <- .drRun(m, p, es[[n]])
+        z <- .twRun(m, list(replace(p, "tF", 0), p, p), es[[n]])
+        expect_true(all(is.finite(first$s)), label = paste(nc, n))
+        # f() = exp(tF): the amounts are proportional to it where every dose is into central
+        expect_equal(first$s, first$cp, tolerance = 1e-8, info = paste(nc, n))
+        for (i in 2:3) {
+          expect_equal(z[[i]]$s, first$s, tolerance = 1e-10, info = paste(nc, n, i))
         }
       }
     }

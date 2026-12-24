@@ -1,0 +1,112 @@
+# The eta-space carry (linCmtB() which1 = -30 .. -38) beside dosing records that the stand-in solver of
+# test-etaCarry.R does not have, against differences of the same model written as ODEs: one eta on every parameter.
+
+.erModels <- function(nc, oral, eF) {
+  l <- function(w1, w2, p = c("0,0,0,0", "q,vp,0,0")[nc]) {
+    sprintf(
+      "linCmtB(rx__PTR__, t, 0, %d, %d, %d, %d, 1, cl, v, %s, %s)",
+      nc,
+      oral,
+      w1,
+      w2,
+      p,
+      if (oral) "ka" else "0.0"
+    )
+  }
+  # d/d(eta) and d2/d(eta)2 of x = tv * exp(b * eta): b x and b^2 x
+  slot <- c(cl = 0, v = 1, ka = 2 * nc)[c("cl", "v", if (oral) "ka")]
+  b <- c(cl = "1", v = "0.3", ka = "-0.5")
+  put <- c(
+    vapply(names(slot), function(n) paste0("g", n, "=", l(-30, slot[n] * 16, sprintf("%s*%s,0,0,0", b[n], n))), ""),
+    vapply(names(slot), function(n) paste0("h", n, "=", l(-31, slot[n] * 256, sprintf("(%s)^2*%s,0,0,0", b[n], n))), "")
+  )
+  pre <- c("cl=0.37*exp(e)", "v=2.7*exp(0.3*e)", if (oral) "ka=1.2*exp(-0.5*e)")
+  f <- if (eF) sprintf("f(%s)=exp(0.5*e)", if (oral) "depot" else "central")
+  if (eF) {
+    put <- c(put, paste0("gf=", l(-37, 0, "0.5*exp(0.5*e),0,0,0")), paste0("hf=", l(-38, 0, "0.25*exp(0.5*e),0,0,0")))
+  }
+  per <- if (nc == 2) c("-q/v*central+q/vp*per", "\nd/dt(per)=q/v*central-q/vp*per") else c("", "")
+  ode <- c(
+    if (oral) "d/dt(depot)=-ka*depot",
+    paste0("d/dt(central)=", if (oral) "ka*depot", "-cl/v*central", per[1L], per[2L]),
+    "cp=central/v"
+  )
+  read <- c(paste0("c1=", l(-33, 0)), paste0("c2=", l(-34, 0)))
+  list(
+    lin = rxode2::rxode2(paste(
+      c(pre, paste0("cp=", l(-1, -1)), f, put, paste0("a=", l(-32, 0)), read),
+      collapse = "\n"
+    )),
+    ode = rxode2::rxode2(paste(c(pre, ode, f), collapse = "\n"))
+  )
+}
+
+.erExpect <- function(e, nc, oral, eF = FALSE) {
+  m <- .erModels(nc, oral, eF)
+  p <- c(q = 0.4, vp = 3, e = 0.1)
+  z <- .erRun(m$lin, p, e)
+  h <- 1e-3
+  f <- lapply(-2:2 * h, function(d) .erRun(m$ode, replace(p, "e", p[["e"]] + d), e)$cp)
+  sc <- max(abs(f[[3L]]))
+  expect_lt(max(abs(z$cp - f[[3L]])) / sc, 1e-6)
+  expect_lt(max(abs(z$c1 - (8 * (f[[4L]] - f[[2L]]) - (f[[5L]] - f[[1L]])) / (12 * h))) / sc, 1e-6)
+  expect_lt(max(abs(z$c2 - (16 * (f[[4L]] + f[[2L]]) - 30 * f[[3L]] - f[[5L]] - f[[1L]]) / (12 * h^2))) / sc, 1e-4)
+}
+
+# needs an rxode2 that keeps a compartment off (as the dose reads do)
+.erSkip <- function() {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  skip_if_not("doseSens" %in% .linCmtCapabilities(), "needs an rxode2 with doseSens")
+}
+
+# tight steady-state tolerances: rxode2 iterates first, and a carry through an iterated steady state is refused
+.erRun <- function(m, p, e) .drRun(m, p, e, ssAtol = 1e-13, ssRtol = 1e-13)
+.erRec <- function(time, evid = 0, amt = 0, rate = 0, ss = 0, ii = 0, cmt = "central") {
+  data.frame(time = time, evid = evid, amt = amt, rate = rate, ss = ss, ii = ii, cmt = cmt)
+}
+
+test_that("the eta carry of a turned-off compartment starts again from nothing", {
+  .erSkip()
+  e <- rbind(
+    .erRec(0, 1, 100),
+    .erRec(1),
+    .erRec(2, 2, cmt = "-central"),
+    .erRec(c(3, 4)),
+    .erRec(5, 1, 40),
+    .erRec(c(6, 8))
+  )
+  for (nc in 1:2) {
+    .erExpect(e, nc, 0L)
+  }
+})
+
+test_that("the eta carry follows a steady state while central is off", {
+  .erSkip()
+  for (ss in 1:2) {
+    for (rate in c(0, 40)) {
+      e <- rbind(
+        .erRec(0, 1, 50, cmt = "depot"),
+        .erRec(0.5),
+        .erRec(1, 2, cmt = "-central"),
+        .erRec(3, 1, 100, rate, ss, 4, "depot"),
+        .erRec(c(3.5, 5)),
+        .erRec(5, 2, cmt = "central"),
+        .erRec(c(6, 9, 20))
+      )
+      for (nc in 1:2) {
+        .erExpect(e, nc, 1L)
+      }
+    }
+  }
+})
+
+test_that("the eta carry follows ss = 2 as the first record, with a modeled f()", {
+  .erSkip()
+  for (oral in 0:1) {
+    e <- rbind(.erRec(0, 1, 100, ss = 2, ii = 12, cmt = if (oral) "depot" else "central"), .erRec(c(0, 1, 4, 20)))
+    for (nc in 1:2) {
+      .erExpect(e, nc, oral, TRUE)
+    }
+  }
+})
