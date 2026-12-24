@@ -95,3 +95,20 @@ test_that("modeled dur(): NA once a data record of the running infusion has anot
   z <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 1, c(0.3, 0.8)))
   expect_true(all(is.na(z)))
 })
+
+test_that("alag() at a fixed infusion whose stop reads another covariate than its start: NA from the stop on", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
+  cmd <- "alag(central)=exp(-0.7+bl*WT)"
+  m <- rxode2::rxode2(.dirsLin(1, "exp(-0.7+bl*WT)*WT", cmd))
+  p <- c(cl = 0.4, v = 3, bl = 0.25)
+  # 75 at 50 per hour: the stop's record is at 1.5
+  for (wt in list(c(0.8, 0.8, 0.1, -0.7), c(0.8, 0.5, 0.1, -0.7))) {
+    e <- data.frame(time = c(0, 1, 1.7, 3), evid = c(1, 0, 0, 0), amt = c(75, 0, 0, 0), rate = c(50, 0, 0, 0), WT = wt)
+    e$cmt <- "central"
+    z <- .drRun(m, p, e)$s1
+    expect_true(all(is.finite(z[1:2])))
+    expect_equal(is.na(z[3L]), wt[2L] != 0.8)
+  }
+})

@@ -41,10 +41,24 @@ static void linCmtFwdWeight(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int i
   d.wN = std::max(d.wN, slot % lck::DOSE_DIRS + 1);
 }
 
+// With directions: is the stop r of an infusion of a fixed rate or duration moved by the same alag() derivative as its
+// start?  rxode2 reads alag() at the stop's own record, whose covariates can be others; the list moves both as the start.
+static bool linCmtFwdStopLag(const LinCmtDoseFwd &d, const LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
+  if (d.dirs == 0 || r.on < 0 || r.on >= (int)s.list.rec.size()) return true;
+  const lck::DoseRec &on = s.list.rec[r.on];
+  if (on.type != lck::DoseRec::FIXED_RATE && on.type != lck::DoseRec::FIXED_DUR) return true;
+  const int stop = IND(d.ind, ix)[r.at], start = IND(d.ind, ix)[on.at], n = (int)d.wHave.size();
+  if (stop < 0 || start < 0 || stop >= n || start >= n || !d.wHave[stop] || !d.wHave[start]) return true;
+  const double *w = d.w.data() + (r.cmt * 4 + lck::DOSE_LAG) * lck::DOSE_DIRS;
+  const size_t stride = 16 * lck::DOSE_DIRS;
+  return std::equal(w + stop * stride, w + stop * stride + d.dirs, w + start * stride);
+}
+
 // The f() of a dosing record and, with directions, its weights.  false: the model gave none, or the row they were taken
 // on does not read the record's own covariates (a lag, doses at one time), so they would be wrong: the reads are NA
 static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
-  if (r.type == lck::DoseRec::STOP || r.type == lck::DoseRec::OFF || r.type == lck::DoseRec::RESET ||
+  if (r.type == lck::DoseRec::STOP) return linCmtFwdStopLag(d, s, r);
+  if (r.type == lck::DoseRec::OFF || r.type == lck::DoseRec::RESET ||
       r.type == lck::DoseRec::ON) return true;
   s.b.applied(r, linCmtFwdF(d.ind, r.at));
   if (d.dirs == 0) return true;
