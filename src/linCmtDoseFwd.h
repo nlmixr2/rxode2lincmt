@@ -98,7 +98,7 @@ static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   }
   d.s.reset(new LinCmtDoseFwd::Seq(ind, oral, d.lane, val, d.n));
   d.at = d.solved = d.done = -1;
-  d.bad = d.ss = false;
+  d.bad = d.ss = d.ssNew = false;
   d.from = d.end = NAN;
   d.due.clear(); d.skip.clear();
   d.x.resize(m);
@@ -441,7 +441,7 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const LinCmtSsDose &p, bool adds, cons
     d.due.clear();
   }
   s.b.steady(p.r.cmt);
-  d.ss = true;
+  d.ss = d.ssNew = true;
   for (int l = 0; l < d.n; ++l) if (lag[l] != 0.0) d.T[l] -= lag[l] * flow();
   if (p.constant) return;
   linCmtFwdSchedule(d, p, tol);
@@ -524,7 +524,7 @@ static inline void linCmtFwdEnd(LinCmtDoseFwd &d) {
 static inline double linCmtFwdSpan(rx_solving_options_ind *ind, int idx) {
   if (idx <= 0) return 0.0;
   const double t = getTime(IND(ind, ix)[idx], ind), from = getTime(IND(ind, ix)[idx - 1], ind);
-  return t - from > 1e-10 * (1.0 + std::fabs(t)) ? t - from : 0.0;  // as for what is due (linCmtFwdDue())
+  return isSameTime(t, from) ? 0.0 : t - from;  // as the solve
 }
 
 // left: the time in between at most (the event table's times can move after the solve has used them)
@@ -544,14 +544,15 @@ static inline void linCmtFwdTo(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx
   }
 }
 
-// ss: after a steady state, which rxode2 may have iterated: exact to its ssAtol and ssRtol only
+// each amount to its own size (and the rounding of the largest); ss: a steady state since the last interval, which rxode2
+// may have iterated: to its ssAtol and ssRtol only
 static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, bool ss) {
-  double big = 0.0, off = 0.0;
+  double big = 0.0;
+  for (int c = 0; c < x.size(); ++c) big = std::max(big, std::fabs(a[c]));
   for (int c = 0; c < x.size(); ++c) {
-    big = std::max(big, std::fabs(a[c]));
-    off = std::max(off, std::fabs(x(c) - a[c]));
+    if (!(std::fabs(x(c) - a[c]) <= (ss ? 1e-6 : 1e-8) * std::fabs(a[c]) + 1e-12 * big + 1e-300)) return false;
   }
-  return off <= (ss ? 1e-6 : 1e-8) * big + 1e-300;
+  return true;
 }
 
 // do the infusions followed here give the solve's rates r (depot, central; central alone without a depot)?
@@ -589,7 +590,8 @@ static bool linCmtFwdBegin(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   linCmtFwdEnd(d);
   if (v.idx == d.at) linCmtFwdDue(d, o);
   linCmtFwdTo(d, ind, op, v.idx, o, linCmtFwdLeft(d, ind, v));
-  if (d.bad || !linCmtFwdSame(d.x, v.a, d.ss)) return false;
+  if (d.bad || !linCmtFwdSame(d.x, v.a, d.ssNew)) return false;
+  d.ssNew = false;                        // from here on the amounts are the solve's
   // the interval's rates are those of the record before it (LOCF) or of the one that ends it
   if (linCmtFwdRereads(d, v.idx - 1) || linCmtFwdRereads(d, v.idx)) return false;
   d.solved = v.idx;
