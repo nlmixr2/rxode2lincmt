@@ -591,6 +591,12 @@ static bool linCmtFwdNoRow(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int id
   return d.search == idx && idx >= d.solved && linCmtFwdIsSs(getEvid(ind, IND(ind, ix)[idx]));
 }
 
+// Has the interval been taken?  A record at the time of the one before it has no interval of its own: a call repeated
+// for it (a second read of the value) gives the interval before it again
+static inline bool linCmtFwdTaken(const LinCmtDoseFwd &d, const LinCmtFwdIv &v) {
+  return v.idx <= d.done || (v.idx != d.solved && v.from < d.time - 1e-8 * std::max(1.0, std::fabs(d.time)));
+}
+
 // rxode2 takes several intervals for one record when a dose it pushed falls inside; one with the same start is the last
 // one done again (a model that mixes linCmt() with ODEs)
 static void linCmtFwdRow(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solving_options_ind *ind,
@@ -603,10 +609,7 @@ static void linCmtFwdRow(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solvin
   if (d.bad) return;
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
   const LinCmtAmtOps o{lc, g, oral ? th(2 * ncmt) : 0.0, oral};
-  if (v.idx <= d.done) return;
-  // A record at the time of the one before it has no interval of its own: a call repeated for it (a second read of
-  // the value) gives the interval before it again, which has been taken
-  if (v.idx != d.solved && v.from < d.time - 1e-8 * std::max(1.0, std::fabs(d.time))) return;
+  if (linCmtFwdTaken(d, v)) return;
   if (v.idx != d.solved || v.from != d.from) {
     if (!linCmtFwdBegin(d, ind, op, v, o)) { d.bad = true; return; }
   } else {
