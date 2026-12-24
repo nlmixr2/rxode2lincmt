@@ -356,11 +356,17 @@ static void linCmtFwdDue(LinCmtDoseFwd &d, const LinCmtAmtOps &o) {
   }
 }
 
+// The dispositions with the compartments `off` turned off: those at the time of the state, not of the call
+static inline void linCmtFwdDisp(const LinCmtAmtOps &o, int off, lck::Disp<double> &dp) {
+  lck::makeDisp(dp, o.lc.linCmtMicro<double>(o.g, o.ka, off));
+}
+
 // the state carried on to time t by itself, through what is due in between
 static void linCmtFwdGap(LinCmtDoseFwd &d, double t, const LinCmtAmtOps &o) {
   if (!(t > d.time)) return;
   lck::Disp<double> dp;
-  lck::makeDisp(dp, o.lc.linCmtMicro<double>(o.g, o.ka));
+  int off = d.s->b.heldNow();
+  linCmtFwdDisp(o, off, dp);
   const double end = d.s->b.now() + (t - d.time);
   for (;;) {
     double next = end;
@@ -368,6 +374,7 @@ static void linCmtFwdGap(LinCmtDoseFwd &d, double t, const LinCmtAmtOps &o) {
     linCmtFwdStep(d, *d.s, dp, next - d.s->b.now(), d.x, d.T);
     if (next >= end) break;
     linCmtFwdDue(d, o);
+    if (off != d.s->b.heldNow()) linCmtFwdDisp(o, off = d.s->b.heldNow(), dp);  // a dose turned one on
   }
   d.time = t;
 }
@@ -399,31 +406,39 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const LinCmtSsDose &p, bool adds, cons
   LinCmtDoseFwd::Seq &s = *d.s;
   const double tol = 1e-10 * (1.0 + p.ii);
   lck::Disp<double> dp;
-  lck::makeDisp(dp, o.lc.linCmtMicro<double>(o.g, o.ka));
+  linCmtFwdDisp(o, 0, dp);
   LinCmtDoseFwd::Vec x;
   std::vector<LinCmtDoseFwd::Vec> T;
   linCmtFwdPeriodic(d, p, dp, o, tol, x, T);
+  // with central off only the depot fills
+  const int from = p.r.cmt < d.oral && (s.b.heldNow() & 2) ? d.oral : d.m;
+  x.tail(d.m - from).setZero();
+  for (LinCmtDoseFwd::Vec &t : T) t.tail(d.m - from).setZero();
   // a constant infusion's steady state arrives at the lagged time of its record, so it moves with the lag as a dose
   // does: T+ = D f(x-) - f(x+), D = 1 when it adds and 0 when it replaces
   std::vector<double> lag(d.n, 0.0);
   for (int l = 0; p.constant && l < d.n; ++l)
     lag[l] = d.dirs ? s.b.weight(p.r.cmt, lck::DOSE_LAG, l) : d.lane[l] == lck::laneDose(p.r.cmt, lck::DOSE_LAG);
-  for (int l = 0; adds && l < d.n; ++l) if (lag[l] != 0.0) d.T[l] += lag[l] * o.flow(d.x, s.b.rateNow());
+  const auto flow = [&]() {
+    LinCmtDoseFwd::Vec f = o.flow(d.x, s.b.rateNow());
+    o.hold(s.b.heldNow(), f);
+    return f;
+  };
+  for (int l = 0; adds && l < d.n; ++l) if (lag[l] != 0.0) d.T[l] += lag[l] * flow();
   if (adds) {
     d.x += x;
     for (int l = 0; l < d.n; ++l) d.T[l] += T[l];
     // the solve ends the infusions that run at an ss = 2 record, and their stops with them; doses still to start stay
-    s.b.endRunning();
     d.due.erase(std::remove_if(d.due.begin(), d.due.end(),
                                [](const LinCmtDoseFwd::Due &e) { return e.r.type == lck::DoseRec::STOP; }),
                 d.due.end());
   } else {
     d.x = x; d.T = T;
     d.due.clear();
-    s.b.stopAll();
   }
+  s.b.steady(p.r.cmt);
   d.ss = true;
-  for (int l = 0; l < d.n; ++l) if (lag[l] != 0.0) d.T[l] -= lag[l] * o.flow(d.x, s.b.rateNow());
+  for (int l = 0; l < d.n; ++l) if (lag[l] != 0.0) d.T[l] -= lag[l] * flow();
   if (p.constant) return;
   linCmtFwdSchedule(d, p, tol);
   linCmtFwdDue(d, o);
