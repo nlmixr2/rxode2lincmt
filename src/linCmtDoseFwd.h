@@ -149,6 +149,7 @@ static inline bool linCmtFwdIsSs(int ev) {
 struct LinCmtSsDose {
   lck::DoseRec r;
   double f, ii, lag, len;                 // len: of an infusion; 0: a bolus
+  double left;                            // from the record to the subject's last record that is read
   bool lagged, constant;                  // lagged: the record's own dose is a later record of the table
 };
 
@@ -165,10 +166,23 @@ static void linCmtFwdCycle(LinCmtDoseFwd &d, const LinCmtSsDose &p, const lck::D
   int n = 0;
   lck::DoseRec stop = p.r;
   stop.type = lck::DoseRec::STOP;
-  for (double age = p.ii - first; p.len > 0.0 && age <= p.len + tol; age += p.ii) {
-    s.b.running(p.r, age);
-    stop.on = n++;
-    if (p.len - age < p.ii - tol) ev.push_back(LinCmtDoseFwd::Due{std::max(p.len - age, 0.0), 0.0, stop});
+  // of the doses still running at 0 (ages ii - first + j ii <= len) at most one stops within the interval, `end`
+  // after 0; the others run through it
+  if (p.len > 0.0) {
+    const double young = p.ii - first;
+    double end = std::fmod(p.len - young, p.ii);
+    if (end < -tol) end += p.ii;
+    if (end >= p.ii - tol) end -= p.ii;
+    if (p.len - end >= young - tol) {   // none at all otherwise
+      const double through = std::floor((p.len - end - young) / p.ii + 0.5);
+      if (through > 0.0) {
+        s.b.running(p.r, young, through);
+        ++n;
+      }
+      s.b.running(p.r, p.len - end);
+      stop.on = n++;
+      ev.push_back(LinCmtDoseFwd::Due{std::max(end, 0.0), 0.0, stop});
+    }
   }
   ev.push_back(LinCmtDoseFwd::Due{std::max(first, 0.0), 0.0, p.r});
   stop.on = -2;                           // the start above, whose place in the list follows from the order
@@ -283,7 +297,7 @@ static bool linCmtFwdSsInf(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int at
   if (model) p.r.rate = -getDose(ind, stop);
   d.skip.push_back(stop);
   if (p.lagged) d.skip.push_back(start);
-  return p.len > 0.0;
+  return p.len > 0.0 && R_FINITE(p.len);
 }
 
 // a constant infusion; at a modeled rate no record keeps the rate: the solve's at its steady state
@@ -295,6 +309,16 @@ static bool linCmtFwdSsConstant(const LinCmtDoseFwd &d, rx_solving_options_ind *
   return d.ssAt >= 0 && IND(ind, ix)[d.ssAt] == raw && p.r.rate > 0.0;
 }
 
+// from the raw record's time to the subject's last record that is not a dose
+static double linCmtFwdLeft(rx_solving_options_ind *ind, int raw) {
+  const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
+  for (int j = n - 1; j >= 0; --j) {
+    const int k = IND(ind, ix)[j];
+    if (getEvid(ind, k) < 100) return std::max(getTime(k, ind) - getTime(raw, ind), 0.0);
+  }
+  return 0.0;
+}
+
 // The regimen of the steady-state record raw, from the table: a lagged dose follows as an ordinary record, an infusion
 // has its stop.  Both are left to linCmtFwdDue() for an infusion (skip).
 static bool linCmtFwdSsRead(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int raw, int whI, int wh0, int cmt,
@@ -303,13 +327,14 @@ static bool linCmtFwdSsRead(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int r
   p.constant = wh0 == 40 || wh0 == 13;            // EVID0_SSINF, EVID0_SSINF3
   p.ii = _lcIndIi != NULL ? _lcIndIi(ind, raw) : 0.0;
   p.lag = p.len = 0.0;
+  p.left = linCmtFwdLeft(ind, raw);
   p.r.rate = 0.0; p.r.on = -1; p.r.amt = getDose(ind, raw);
   p.r.type = linCmtFwdStarts(whI);
   if (p.constant) return linCmtFwdSsConstant(d, ind, raw, p);
   const int start = p.lagged ? linCmtFwdFind(ind, raw, cmt, whI, p.r.amt) : raw;
   if (p.r.type < 0 || start < 0 || !(p.ii > 0.0)) return false;
   p.lag = p.lagged ? getTime(start, ind) - getTime(raw, ind) : 0.0;
-  if (p.lag < 0.0) return false;
+  if (!(p.lag >= 0.0) || !R_FINITE(p.lag)) return false;
   return p.r.type == lck::DoseRec::BOLUS || linCmtFwdSsInf(d, ind, p.r.at, start, whI, p);
 }
 
@@ -347,23 +372,44 @@ static void linCmtFwdGap(LinCmtDoseFwd &d, double t, const LinCmtAmtOps &o) {
   d.time = t;
 }
 
-// the doses of a steady state that are still to come, and the stops of those running at its record
+// The doses of a steady state that are still to come, and the stops of those running at its record.  Only what acts
+// before the last record that is read gets an entry, so the list is bounded by the data, whatever the lag and length
 static void linCmtFwdSchedule(LinCmtDoseFwd &d, const LinCmtSsDose &p, double tol) {
   LinCmtDoseFwd::Seq &s = *d.s;
   const double now = s.b.now();
   lck::DoseRec stop = p.r;
   stop.type = lck::DoseRec::STOP;
-  double t = p.lag;                       // of the dose k intervals back
-  for (int k = 0; t > -p.len - tol && (t >= -tol || p.len > 0.0); ++k, t -= p.ii) {
-    if (t >= -tol) {
-      // a lagged bolus of this record is its own record in the table
-      if (p.len > 0.0 || k > 0 || !p.lagged) d.due.push_back(LinCmtDoseFwd::Due{now + std::max(t, 0.0), p.len, p.r});
-    } else {
-      stop.on = (int)s.list.rec.size();
-      s.list.rec.push_back(p.r);
-      s.b.running(p.r, -t);
-      d.due.push_back(LinCmtDoseFwd::Due{now + p.len + t, 0.0, stop});
+  // the doses at lag - k ii that are not in the past (k = 0: a lagged bolus of this record is its own record)
+  const double phase = std::fmod(p.lag, p.ii);
+  double t = p.lag;
+  if (t > p.left + tol) t = phase + std::floor((p.left + tol - phase) / p.ii) * p.ii;
+  for (; t >= -tol; t -= p.ii) {
+    if (p.len > 0.0 || !p.lagged || t < p.lag - tol) {
+      d.due.push_back(LinCmtDoseFwd::Due{now + std::max(t, 0.0), p.len, p.r});
     }
+  }
+  if (!(p.len > 0.0)) return;
+  // those in the past that still run stop at end + k ii after the record, up to `last`
+  double first = p.lag - std::floor(p.lag / p.ii + tol) * p.ii;
+  if (first >= -tol) first -= p.ii;       // the youngest of them
+  const double last = p.len + first;
+  if (last < -tol) return;
+  double end = std::fmod(last, p.ii);
+  if (end < -tol) end += p.ii;
+  if (end >= p.ii - tol) end -= p.ii;
+  const double all = std::floor((last - end) / p.ii + 0.5) + 1.0;
+  const double top = std::min(last, p.left);
+  const double stops = top < end - tol ? 0.0 : std::min(all, std::floor((top - end + tol) / p.ii) + 1.0);
+  if (all > stops) {                      // never stop before the last read: one entry for all of them
+    s.list.rec.push_back(p.r);
+    s.b.running(p.r, -first, all - stops);
+  }
+  for (double k = stops - 1.0; k >= 0.0; k -= 1.0) {
+    const double at = end + k * p.ii;
+    stop.on = (int)s.list.rec.size();
+    s.list.rec.push_back(p.r);
+    s.b.running(p.r, p.len - at);
+    d.due.push_back(LinCmtDoseFwd::Due{now + at, 0.0, stop});
   }
 }
 

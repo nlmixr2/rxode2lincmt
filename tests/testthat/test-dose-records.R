@@ -154,3 +154,64 @@ test_that("the host simulator keeps rxode2's dose records away from its own subj
   .z <- .hsRun(.ev, .hsPar(1L, 0L), 1L, 0L, useB = TRUE, originMask = 256L)
   expect_equal(.z$val[2L], .hsRun(.ev, .hsPar(1L, 0L), 1L, 0L, useB = TRUE)$val[2L])
 })
+
+test_that("a steady state's lag or infusion far past its interval: listed only as far as the data, and exact", {
+  .drSkip()
+  # alag(): many intervals of doses still to come, of which only those before the last observation act
+  e <- .drEv(.drDose(0), .drDose(4, ss = 2, ii = 12), .drObs(5.3, 9.1, 29.7, 70.4))
+  for (lag in c(5, 40, 100, 1000)) {
+    .drExpect(e, "alag(central)=tF", 1, "tF", c(.drP[1:2], tF = lag))
+  }
+  # an infusion far longer than ii: the doses that never stop before the last observation are one entry
+  for (rate in c(20, 2, 0.3, 0.03)) {
+    e <- .drEv(.drDose(0), .drDose(4, rate = rate, ss = 1, ii = 12), .drObs(5.3, 9.1, 29.7, 70.4), .drDose(80, 0))
+    .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP)
+  }
+})
+
+test_that("a steady state with an enormous lag solves often without keeping memory", {
+  .drSkip()
+  m <- rxode2::rxode2(paste(
+    c(paste0("cp=", .drLin(-1, -1)), "alag(central)=exp(tL)", paste0("s=", .drLin(-16, 1 * 8 + 7))),
+    collapse = "\n"
+  ))
+  e <- .drEv(.drDose(0), .drDose(4, ss = 2, ii = 12), .drObs(5, 9, 30))
+  run <- function(lag) .drRun(m, c(.drP, tL = log(lag)), e)$s
+  # one entry per interval of the lag took minutes and, at an infinite lag, all of the memory
+  t0 <- proc.time()[[3L]]
+  expect_true(all(is.finite(run(1e6))))
+  expect_lt(proc.time()[[3L]] - t0, 60)
+  skip_if_not(file.exists("/proc/self/statm"))
+  rss <- function() {
+    gc()
+    scan("/proc/self/statm", quiet = TRUE)[2L]
+  }
+  for (i in 1:50) {
+    run(1e4)
+  }
+  before <- rss()
+  for (i in 1:2000) {
+    run(1e4)
+  }
+  expect_lt(rss() - before, 5000) # pages: 20 MB
+})
+
+test_that("steady state with central switched off: only the depot fills, as the ODE model", {
+  .drSkip()
+  lm <- rxode2::rxode2("cp=linCmtB(rx__PTR__, t, 0, 1, 1, -1, -1, 1, cl, v, 0, 0, 0, 0, ka)")
+  om <- rxode2::rxode2("d/dt(depot)=-ka*depot\nd/dt(central)=ka*depot-cl/v*central\ncp=central/v")
+  for (ss in 1:2) {
+    for (rate in c(0, 40)) {
+      e <- .drEv(
+        .drRec(0, 1, 50, cmt = "depot"),
+        .drRec(1, 2, cmt = "-central"),
+        .drRec(3, 1, 100, rate = rate, ss = ss, ii = 12, cmt = "depot"),
+        .drRec(15, 2, cmt = "central"),
+        .drObs(3.5, 5, 9, 14, 16, 30)
+      )
+      p <- c(cl = 0.37, v = 2.7, ka = 1.2)
+      # absolute: what is left in the depot by then is below the accuracy of the ODE solve
+      expect_lt(max(abs(.drRun(lm, p, e)$cp - .drRun(om, p, e)$cp)), 1e-6, label = paste("ss", ss, "rate", rate))
+    }
+  }
+})
