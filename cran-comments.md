@@ -36,14 +36,15 @@ and had to be rebuilt in lockstep.  This split is designed to avoid that:
   table of external pointers (`inst/include/rxode2lincmtPtrs.h`), the same
   mechanism 'rxode2' already uses with 'rxode2ll', 'lotri' and 'PreciseSums'.
 * 'rxode2' passes the offsets of the few solver fields the solutions read
-  (`inst/include/rxode2lincmtHost.h`), so no struct layout is shared.  Types
-  are checked when 'rxode2' compiles; nothing is checked at load, so either
-  package can be updated without breaking the other.
+  (`inst/include/rxode2lincmtHost.h`).  Types are checked when 'rxode2'
+  compiles; nothing is checked at load, so either package can be updated
+  without breaking the loading of the other.
+* Models that read second derivatives load one block of numbers directly.
+  Its layout has a version number, which 'rxode2' compares when such a model
+  is solved: with a mismatch the solve stops with an R error.
 
-The numerical results are unchanged: a 195-case comparison of the split
-'rxode2' plus this package against 'rxode2' 5.1.7 is bitwise identical, and
-'nlmixr2est' (a reverse dependency of 'rxode2', not rebuilt) gives identical
-estimates.
+The solutions are checked against high-precision references (60 to 90
+digits) of values, gradients and Hessians.
 
 'rxode2lincmt' uses the 'StanHeaders' and 'RcppParallel' headers only
 (LinkingTo).  It neither links nor loads the TBB library, whose bundled copy

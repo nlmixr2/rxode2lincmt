@@ -83,37 +83,16 @@
     .Call(`_rxode2lincmt_linCmtEtaCarrySim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes)
 }
 
-#' Force the delta-keyed exponential memo on or off (tests/benchmarks)
-#'
-#' @param on integer: 1 forces the memo on, 0 forces it off, -1 (the
-#'   default) follows the RX_LINCMT_DELTA_MEMO environment latch read at
-#'   window-fill time
-#' @return the previous setting, invisibly usable to restore it
-#' @keywords internal
-#' @export
-.linCmtDeltaMemo <- function(on = -1L) {
-    .Call(`_rxode2lincmt_linCmtDeltaMemo`, on)
-}
-
-#' Read (and optionally reset) the amortized linCmt() sequential counters
+#' Read (and optionally reset) the linCmt() row counters
 #'
 #' @param reset logical; when TRUE zero the counters after reading
-#' @return named integer vector: windows (window-constant recomputations),
-#'   seqTailRows (rows evaluated from the window's dt-dependent tail),
-#'   seqFullRows (rows that fell back to the full forward evaluator),
-#'   valueCompute (value executions that solved the row),
+#' @return named integer vector: seqFullRows (gradient rows through the
+#'   kernel), valueCompute (value executions that solved the row),
 #'   valueRestore (value executions that restored an already-solved row),
 #'   memoHit (value executions short-circuited by the last-row memo),
 #'   valueLite (already-solved value re-executions served by the thin
-#'   fx-plus-scaling path with the Jacobian restore skipped),
-#'   expBuild (delta-keyed exponential-memo builds: one per distinct row
-#'   gap per theta window), expHit (rows whose exponentials came from the
-#'   delta memo; disable with RX_LINCMT_DELTA_MEMO=off), expSolo (of
-#'   those builds, the ones that went to the within-row slot the guard
-#'   keeps serving after it stops speculating), dualRows (rows
-#'   whose tail took one multi-direction pass, linCmtSensType="ADm"),
-#'   phiAnalyticRows (rows propagated through the closed-form transition
-#'   matrix; RX_LINCMT_PHI=2)
+#'   fx-plus-scaling path with the Jacobian restore skipped), dualRows
+#'   (gradient rows that took one multi-direction pass)
 #' @keywords internal
 #' @export
 .linCmtSeqStats <- function(reset = FALSE) {
@@ -125,6 +104,13 @@
 #' Advances the amounts of a one, two or three compartment linear model by
 #' `dt` and returns the central concentration, optionally with its
 #' derivatives.  This is the per-row kernel behind rxode2's `linCmt()`.
+#'
+#' At a steady state with exactly `q = 0` the derivative with respect to `q` is
+#' that of an empty peripheral compartment and differs from the limit
+#' `q -> 0`: estimate `q` on the log scale or with a lower bound above 0.
+#' This holds for automatic differentiation (the default); at `q = 0` forward
+#' differences give the limit and central differences `NaN`, because their step
+#' below 0 has no steady state.
 #'
 #' @param dt time step
 #' @param p1,v1,p2,p3,p4,p5 parameters in the `trans` parameterization (see

@@ -28,6 +28,14 @@
 */
 #include <Rinternals.h>
 
+/* Layout version of what the generated model code reads directly (the first member of the
+   individual's linCmtBind, see linCmt.cpp).  The pointer list carries it as attribute
+   "layoutVersion" (rxode2lincmtLayoutVersion() reads it; 0 when missing: an older
+   rxode2lincmt).  A consumer compares it where it needs the direct read (when a model
+   that reads it is solved), NEVER at load: a load-time error takes down rxode2 and every
+   package importing it.  Bump it whenever that layout changes. */
+#define RXLC_LAYOUT_VERSION 1
+
 #if defined(__cplusplus)
 extern "C" {
 #endif
@@ -74,6 +82,12 @@ extern rxLcIndFree_t _p_linCmtFreeInd;           /* 8 */
     if (_i < _n) var = (type) R_ExternalPtrAddrFn(VECTOR_ELT(p, _i));   \
     _i++;                                                               \
   } while (0)
+
+/* layout version of the pointer list p (0: none, an older rxode2lincmt); see RXLC_LAYOUT_VERSION */
+static inline int rxode2lincmtLayoutVersion(SEXP p) {
+  SEXP _v = Rf_getAttrib(p, Rf_install("layoutVersion"));
+  return (TYPEOF(_v) == INTSXP && Rf_length(_v) == 1) ? INTEGER(_v)[0] : 0;
+}
 
 static inline void iniRxode2lincmtPtrs0(SEXP p) {
   int _n = (int)Rf_length(p);

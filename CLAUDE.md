@@ -114,13 +114,16 @@ rxode2's copied addresses pointing at the old DLL.  rxode2 registers a
 `packageEvent("rxode2lincmt", "onLoad")` hook that re-links it; if in doubt,
 restart R or run `rxode2:::.linkAll()` interactively (never in code).
 
-### Bitwise parity
+### Numeric references
 
-The kernels must give bitwise identical results to rxode2 5.1.7.  That
-depends on keeping the same compile flags: the `@O2@` compiler probe in
-`inst/tools/workaround.R` (`-O3 -fno-math-errno -mtune=native` for gcc/clang),
-`-DSTAN_THREADS`, `-DEIGEN_DONT_PARALLELIZE` and
-`-DBOOST_DISABLE_ASSERTS`.  Changing any of them is a numeric change.
+The kernel (`src/linCmtKernel.h`) is checked against high-precision references
+(`tests/testthat/fixtures`): values, gradients and Hessians, also where rates
+coincide, are 0 or lie far apart.  It is a sum of positive terms; keep it so
+(no difference of two amounts, and every gap between a rate and a micro
+constant from `disp2()` / `disp3()`), or the late phase loses its digits.  The
+compile flags of `inst/tools/workaround.R` (`-O3 -fno-math-errno
+-mtune=native` for gcc/clang, `-DSTAN_THREADS`, `-DEIGEN_DONT_PARALLELIZE`,
+`-DBOOST_DISABLE_ASSERTS`) are part of the numbers: no `-ffast-math`.
 
 ### Stan / TBB build
 
