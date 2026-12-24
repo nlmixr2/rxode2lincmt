@@ -60,7 +60,7 @@
   skip_if_not("doseSens" %in% .linCmtCapabilities(), "needs an rxode2 with doseSens")
 }
 
-# tight steady-state tolerances: rxode2 iterates first, and a carry through an iterated steady state is refused
+# tight steady-state tolerances: mostly the closed form
 .erRun <- function(m, p, e) .drRun(m, p, e, ssAtol = 1e-13, ssRtol = 1e-13)
 .erRec <- function(time, evid = 0, amt = 0, rate = 0, ss = 0, ii = 0, cmt = "central") {
   data.frame(time = time, evid = evid, amt = amt, rate = rate, ss = ss, ii = ii, cmt = cmt)
@@ -94,7 +94,9 @@ test_that("the eta carry follows a steady state while central is off", {
         .erRec(5, 2, cmt = "central"),
         .erRec(c(6, 9, 20))
       )
-      .erExpect(e, 2L, 1L)
+      for (nc in 1:2) {
+        .erExpect(e, nc, 1L)
+      }
     }
   }
 })
@@ -109,26 +111,37 @@ test_that("the eta carry follows ss = 2 as the first record, with a modeled f()"
   }
 })
 
-# rxode2 iterates a steady state before it takes the closed form; with one compartment and central off it has converged
-# by then, and the carry through an iterated steady state is refused
-test_that("one compartment, a steady state while central is off: right before it, never a wrong number after", {
+# rxode2 iterates first and takes the closed form only when that has not converged: a short half-life beside `ii`
+test_that("the eta carry follows a steady state that rxode2 iterated, and reads NA when it is none yet", {
   .erSkip()
-  e <- rbind(
-    .erRec(0, 1, 50, cmt = "depot"),
-    .erRec(0.5),
-    .erRec(1, 2, cmt = "-central"),
-    .erRec(3, 1, 100, 0, 1, 4, "depot"),
-    .erRec(c(3.5, 5)),
-    .erRec(5, 2, cmt = "central"),
-    .erRec(c(6, 9))
-  )
-  m <- .erModels(1L, 1L, FALSE)
-  p <- c(e = 0.1)
   h <- 1e-3
-  z <- .erRun(m$lin, p, e)
-  d <- (.erRun(m$ode, p + h, e)$cp - .erRun(m$ode, p - h, e)$cp) / (2 * h)
-  expect_equal(z$c1[1L], d[1L], tolerance = 1e-5)
-  expect_true(all(is.na(z$c1) | abs(z$c1 - d) < 1e-5 * max(abs(d))))
+  p <- c(q = 2, vp = 3, e = 0.1)
+  for (nc in 1:2) {
+    for (oral in 0:1) {
+      m <- .erModels(nc, oral, FALSE)
+      for (ss in 1:2) {
+        for (rate in c(0, 20)) {
+          cmt <- if (oral) "depot" else "central"
+          e <- rbind(
+            .erRec(0, 1, 50, cmt = cmt),
+            .erRec(1),
+            .erRec(5, 1, 100, rate, ss, 60, cmt),
+            .erRec(c(6, 9, 14, 30))
+          )
+          f <- lapply(-2:2 * h, function(d) .erRun(m$ode, replace(p, "e", p[["e"]] + d), e)$cp)
+          z <- .drRun(m$lin, p, e) # the default tolerances
+          tag <- paste("ncmt", nc, "oral", oral, "ss", ss, "rate", rate)
+          d1 <- (8 * (f[[4L]] - f[[2L]]) - (f[[5L]] - f[[1L]])) / (12 * h)
+          d2 <- (16 * (f[[4L]] + f[[2L]]) - 30 * f[[3L]] - f[[5L]] - f[[1L]]) / (12 * h^2)
+          expect_equal(z$c1, d1, tolerance = 1e-6, info = tag)
+          expect_equal(z$c2, d2, tolerance = 1e-4, info = tag)
+        }
+      }
+      # two doses, half-life long beside ii: no steady state
+      e <- rbind(.erRec(0, 1, 100, 0, 1, 4, cmt), .erRec(c(1, 3)))
+      expect_true(all(is.na(.drRun(m$lin, p, e, minSS = 2, maxSS = 2)$c1)))
+    }
+  }
 })
 
 # the reset's record is the second one, where ind->solvedIdx is still 0 as at the start of a solve
