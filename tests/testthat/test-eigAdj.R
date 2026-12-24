@@ -119,7 +119,7 @@ test_that("the FOCEi contractions hold for zero, equal and nearly equal rates", 
     o <- .lcAdjObs(ncmt, 1L, 2L, th, lane, rec, 1 + sin(seq_len(n)) / 2, 1 + cos(seq_len(n * length(lane))) / 2)
     for (i in 1:3) {
       expect_true(all(is.finite(o[[i]])))
-      worst <<- max(worst, max(abs(o[[i]] - o[[i + 3]])) / max(abs(o[[i + 3]])))
+      assign("worst", max(worst, max(abs(o[[i]] - o[[i + 3]])) / max(abs(o[[i + 3]]))), envir = parent.frame())
     }
   }
   # trans 2: k v k12 k21 k13 k31 ka
