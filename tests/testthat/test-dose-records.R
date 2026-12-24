@@ -607,6 +607,29 @@ test_that("second derivatives beside ODEs: a steady state whose trough is washed
   expect_equal(z$h, 0)
 })
 
+test_that("the eta-space carry and the dose sensitivities at a steady state whose trough is washed out", {
+  .drSkip("compOff")
+  l <- function(w1, w2, p = "q,vp,0,0") sprintf("linCmtB(rx__PTR__, t, 0, 2, 1, %d, %d, 1, cl, v, %s, ka)", w1, w2, p)
+  carry <- c(paste0("g=", l(-30, 0, "cl,0,0,0")), paste0("a=", l(-32, 0)), paste0("c1=", l(-33, 0)))
+  p <- c(cl = 1, v = 2.7, q = 0.4, vp = 3, ka = 1.2, tF = 0)
+  m <- rxode2::rxode2(paste(
+    c(paste0("cp=", l(-1, -1)), "f(depot)=exp(tF)", paste0("s=", l(-16, 7))),
+    collapse = "\n"
+  ))
+  me <- rxode2::rxode2(paste(c(paste0("cp=", l(-1, -1)), carry), collapse = "\n"))
+  e <- .drEv(
+    .drDose(0, 50),
+    .drRec(0.3, 2, cmt = "-central"),
+    .drRec(5, 1, 100, rate = 25, ss = 1, ii = 72, cmt = "depot"),
+    .drObs(5.5, 6, 14)
+  )
+  # central is off: nothing in it, and nothing moves it
+  for (minSS in c(5, 10)) {
+    expect_equal(.drRun(m, p, e, minSS = minSS)$s, c(0, 0, 0))
+    expect_equal(.drRun(me, p, e, minSS = minSS)$c1, c(0, 0, 0))
+  }
+})
+
 test_that("the eta-space carry is no input of an ODE", {
   .drSkip()
   l <- function(w1, w2, p = "0,0,0,0") .drLin(w1, w2, p)

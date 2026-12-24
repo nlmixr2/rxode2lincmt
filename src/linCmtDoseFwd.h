@@ -561,12 +561,14 @@ static inline void linCmtFwdTo(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx
 }
 
 // each amount to its own size (and the rounding of the largest); ss: a steady state since the last interval, which
-// rxode2 may have iterated: to 1e-6, its default ssRtol (one stopped by a looser one, 1e-2, reads NA)
-static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, bool ss) {
-  double big = 0.0;
+// rxode2 may have iterated: to 1e-6, its default ssRtol (one stopped by a looser one, 1e-2, reads NA); in: an amount
+// the doses bring in, beside which one that is washed out is rounding
+static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, bool ss, double in) {
+  double big = std::fabs(in);
   for (int c = 0; c < x.size(); ++c) big = std::max(big, std::fabs(a[c]));
+  const double own = ss ? 1e-6 : 1e-8, all = ss ? 1e-9 : 1e-12;
   for (int c = 0; c < x.size(); ++c) {
-    if (!(std::fabs(x(c) - a[c]) <= (ss ? 1e-6 : 1e-8) * std::fabs(a[c]) + 1e-12 * big + 1e-300)) return false;
+    if (!(std::fabs(x(c) - a[c]) <= own * std::fabs(a[c]) + all * big + 1e-300)) return false;
   }
   return true;
 }
@@ -606,7 +608,8 @@ static bool linCmtFwdBegin(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   linCmtFwdEnd(d);
   if (v.idx == d.at) linCmtFwdDue(d, o);
   linCmtFwdTo(d, ind, op, v.idx, o, linCmtFwdLeft(d, ind, v));
-  if (d.bad || !linCmtFwdSame(d.x, v.a, d.ssNew)) return false;
+  const double in = std::max(std::fabs(v.r[0]), std::fabs(v.r[o.oral])) * v.dt;
+  if (d.bad || !linCmtFwdSame(d.x, v.a, d.ssNew, in)) return false;
   d.ssNew = false;                        // from here on the amounts are the solve's
   // the interval's rates are those of the record before it (LOCF) or of the one that ends it
   if (linCmtFwdRereads(d, v.idx - 1) || linCmtFwdRereads(d, v.idx)) return false;
