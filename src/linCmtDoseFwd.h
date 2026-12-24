@@ -544,13 +544,14 @@ static inline void linCmtFwdTo(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx
   }
 }
 
-static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a) {
+// ss: after a steady state, which rxode2 may have iterated: exact to its ssAtol and ssRtol only
+static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, bool ss) {
   double big = 0.0, off = 0.0;
   for (int c = 0; c < x.size(); ++c) {
     big = std::max(big, std::fabs(a[c]));
     off = std::max(off, std::fabs(x(c) - a[c]));
   }
-  return off <= 1e-8 * big + 1e-300;
+  return off <= (ss ? 1e-6 : 1e-8) * big + 1e-300;
 }
 
 // do the infusions followed here give the solve's rates r (depot, central; central alone without a depot)?
@@ -588,7 +589,7 @@ static bool linCmtFwdBegin(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   linCmtFwdEnd(d);
   if (v.idx == d.at) linCmtFwdDue(d, o);
   linCmtFwdTo(d, ind, op, v.idx, o, linCmtFwdLeft(d, ind, v));
-  if (d.bad || !linCmtFwdSame(d.x, v.a)) return false;
+  if (d.bad || !linCmtFwdSame(d.x, v.a, d.ss)) return false;
   // the interval's rates are those of the record before it (LOCF) or of the one that ends it
   if (linCmtFwdRereads(d, v.idx - 1) || linCmtFwdRereads(d, v.idx)) return false;
   d.solved = v.idx;
@@ -621,7 +622,7 @@ static inline bool linCmtFwdTaken(const LinCmtDoseFwd &d, rx_solving_options_ind
   if (v.idx <= d.done || getEvid(ind, IND(ind, ix)[v.idx]) == 3) return true;
   if (v.idx == d.solved) return false;
   if (linCmtFwdReset(d, ind, v.idx)) return !(linCmtFwdSpan(ind, v.idx) > 0.0);
-  return v.from == d.from && v.from + v.dt == d.end;
+  return v.from < d.end - 1e-8 * std::max(1.0, std::fabs(d.end));
 }
 
 // rxode2 takes several intervals for one record when a dose it pushed falls inside; one with the same start is the last
