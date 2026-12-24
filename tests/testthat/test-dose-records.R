@@ -546,3 +546,19 @@ test_that("the second derivatives of a linCmt() beside ODEs at a steady state th
     }
   }
 })
+
+test_that("a lagged dose that a reset or a steady-state dose cancels before it arrives does nothing", {
+  .drSkip()
+  # the dose at 9 would arrive at 10.5, after the record at 10 (9.5 for the steady state)
+  p <- c(.drP, tL = 1.5)
+  cases <- list(
+    .drEv(.drDose(0), .drDose(9), .drRec(10, 3), .drObs(1.13, 4.11, 7.9, 10.2, 11.3, 13.17)),
+    .drEv(.drDose(0), .drDose(9, 100, 25), .drRec(10, 3), .drObs(1.13, 4.11, 7.9, 10.2, 11.3, 13.17)),
+    .drEv(.drDose(0), .drDose(9), .drRec(10, 4, 80), .drObs(1.13, 4.11, 7.9, 10.2, 11.3, 13.17)),
+    .drEv(.drDose(0), .drDose(8), .drDose(9, 80, ss = 1, ii = 12), .drObs(1.13, 4.11, 7.9, 10.2, 11.3, 13.17))
+  )
+  for (e in cases) {
+    .drExpect(e, c("f(central)=exp(tF)", "alag(central)=tL"), 0, "tF", p)
+    .drExpect(e, c("f(central)=exp(tF)", "alag(central)=tL"), 1, "tL", p)
+  }
+})
