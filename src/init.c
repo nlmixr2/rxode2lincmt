@@ -19,13 +19,15 @@ SEXP _rxode2lincmt_hostInfo(void);
 SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP);
 SEXP _rxode2lincmt_hasIndSolveThread(void);
 SEXP _rxode2lincmt_hasCarryAccessors(void);
-SEXP _rxode2lincmt_hasLinCmtIni(void);
 SEXP _rxode2lincmt_hasDoseRec(void);
+SEXP _rxode2lincmt_hasLinCmtIni(void);
 SEXP _rxode2lincmt_hostFieldNames(void);
 // src/solComp.cpp, src/macros2micros.cpp, src/rxDerived.cpp
 SEXP _rxode2lincmt_solComp2(SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_solComp3(SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_macros2micros(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+SEXP _rxode2lincmt_lcAdjObs(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+SEXP _rxode2lincmt_lcAdjObsDose(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_calcDerived(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 // src/RcppExports.cpp (linCmt.cpp)
 SEXP _rxode2lincmt_linCmtSeqStats(SEXP);
@@ -48,9 +50,9 @@ SEXP _rxode2lincmt_linCmtCarryLiveTest(SEXP, SEXP, SEXP, SEXP, SEXP,
 SEXP _rxode2lincmt_linCmtBSensTypesSeen(SEXP);
 SEXP _rxode2lincmt_linCmtBThreadsSeen(SEXP);
 SEXP _rxode2lincmt_linCmtValueCacheCheck(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
-SEXP _rxode2lincmt_linCmtHostSim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
+SEXP _rxode2lincmt_linCmtHostSim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
                                   SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
-                                  SEXP, SEXP, SEXP, SEXP);
+                                  SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_linCmtEtaCarrySim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 
 static const R_CallMethodDef callMethods[] = {
@@ -61,12 +63,14 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_iniRxode2Ptrs", (DL_FUNC) &_rxode2lincmt_iniRxode2Ptrs, 1},
   {"_rxode2lincmt_hasIndSolveThread", (DL_FUNC) &_rxode2lincmt_hasIndSolveThread, 0},
   {"_rxode2lincmt_hasCarryAccessors", (DL_FUNC) &_rxode2lincmt_hasCarryAccessors, 0},
-  {"_rxode2lincmt_hasLinCmtIni", (DL_FUNC) &_rxode2lincmt_hasLinCmtIni, 0},
   {"_rxode2lincmt_hasDoseRec", (DL_FUNC) &_rxode2lincmt_hasDoseRec, 0},
+  {"_rxode2lincmt_hasLinCmtIni", (DL_FUNC) &_rxode2lincmt_hasLinCmtIni, 0},
   {"_rxode2lincmt_hostFieldNames", (DL_FUNC) &_rxode2lincmt_hostFieldNames, 0},
   {"_rxode2lincmt_solComp2", (DL_FUNC) &_rxode2lincmt_solComp2, 3},
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},
   {"_rxode2lincmt_macros2micros", (DL_FUNC) &_rxode2lincmt_macros2micros, 8},
+  {"_rxode2lincmt_lcAdjObs", (DL_FUNC) &_rxode2lincmt_lcAdjObs, 8},
+  {"_rxode2lincmt_lcAdjObsDose", (DL_FUNC) &_rxode2lincmt_lcAdjObsDose, 10},
   {"_rxode2lincmt_calcDerived", (DL_FUNC) &_rxode2lincmt_calcDerived, 6},
   {"_rxode2lincmt_linCmtSeqStats", (DL_FUNC) &_rxode2lincmt_linCmtSeqStats, 1},
   {"_rxode2lincmt_linCmtModelDouble", (DL_FUNC) &_rxode2lincmt_linCmtModelDouble, 22},
@@ -81,15 +85,25 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_linCmtBSensTypesSeen", (DL_FUNC) &_rxode2lincmt_linCmtBSensTypesSeen, 1},
   {"_rxode2lincmt_linCmtBThreadsSeen", (DL_FUNC) &_rxode2lincmt_linCmtBThreadsSeen, 1},
   {"_rxode2lincmt_linCmtValueCacheCheck", (DL_FUNC) &_rxode2lincmt_linCmtValueCacheCheck, 7},
-  {"_rxode2lincmt_linCmtHostSim", (DL_FUNC) &_rxode2lincmt_linCmtHostSim, 28},
+  {"_rxode2lincmt_linCmtHostSim", (DL_FUNC) &_rxode2lincmt_linCmtHostSim, 30},
   {"_rxode2lincmt_linCmtEtaCarrySim", (DL_FUNC) &_rxode2lincmt_linCmtEtaCarrySim, 9},
   {NULL, NULL, 0}
 };
 
 extern void linCmtSetHessThread(int on);
+extern void linCmtAdjTape(void *ind, int on);
+extern const void *linCmtAdjTapeRows(void *ind, int *n);
+extern int linCmtAdjObs(void *ind, void *args);
+extern int linCmtAdjObsLayout(void);
+extern void linCmtAdjValueOnly(int on);
 
 void R_init_rxode2lincmt(DllInfo *info) {
   R_registerRoutines(info, NULL, callMethods, NULL, NULL);
   R_RegisterCCallable("rxode2lincmt", "linCmtSetHessThread", (DL_FUNC) &linCmtSetHessThread);
+  R_RegisterCCallable("rxode2lincmt", "linCmtAdjTape", (DL_FUNC) &linCmtAdjTape);
+  R_RegisterCCallable("rxode2lincmt", "linCmtAdjTapeRows", (DL_FUNC) &linCmtAdjTapeRows);
+  R_RegisterCCallable("rxode2lincmt", "linCmtAdjObs", (DL_FUNC) &linCmtAdjObs);
+  R_RegisterCCallable("rxode2lincmt", "linCmtAdjObsLayout", (DL_FUNC) &linCmtAdjObsLayout);
+  R_RegisterCCallable("rxode2lincmt", "linCmtAdjValueOnly", (DL_FUNC) &linCmtAdjValueOnly);
   R_useDynamicSymbols(info, FALSE);
 }

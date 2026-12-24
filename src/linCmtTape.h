@@ -11,7 +11,8 @@ namespace lck {
     // off, 1 - m a multiply by m; zero: the amounts carry over.  more: the doses into the other compartments than
     // cmt on this record (several doses at one time; not with ss)
     double drop[4] = {0.0, 0.0, 0.0, 0.0};
-    double more[4] = {0.0, 0.0, 0.0, 0.0}; };
+    double more[4] = {0.0, 0.0, 0.0, 0.0};
+    int off = 0; };  // turned-off compartments of the step (lck::Micro::off)
   inline bool hasDrop(const Rec& r) {
     return r.drop[0] != 0.0 || r.drop[1] != 0.0 || r.drop[2] != 0.0 || r.drop[3] != 0.0;
   }

@@ -117,37 +117,59 @@ test_that("the FOCEi contractions hold for zero, equal and nearly equal rates", 
     n <- nrow(rec)
     lane <- seq_along(th) - 1L
     o <- .lcAdjObs(ncmt, 1L, 2L, th, lane, rec, 1 + sin(seq_len(n)) / 2, 1 + cos(seq_len(n * length(lane))) / 2)
+    r <- 0
     for (i in 1:3) {
       expect_true(all(is.finite(o[[i]])))
-      worst <<- max(worst, max(abs(o[[i]] - o[[i + 3]])) / max(abs(o[[i + 3]])))
+      r <- max(r, max(abs(o[[i]] - o[[i + 3]])) / max(abs(o[[i + 3]])))
     }
+    r
   }
   # trans 2: k v k12 k21 k13 k31 ka
   for (g in c(0, 1e-14, 1e-10, 1e-7, 1e-5, 1e-3, 1e-2)) {
     for (sc in c("bolus", "inf", "ss1", "ss2")) {
-      cell(2L, c(0.3, 20, 0, 0.3 * (1 + g), 1.1), sc)
-      cell(2L, c(0.3, 20, 0.3 * g, 0.3, 1.1), sc)
-      cell(2L, c(0.3, 20, 0.3 * g, 0.3, 0.3), sc)
-      cell(3L, c(0.3, 20, 0.3 * g, 0.3, 0.05, 1.1, 1.5), sc)
-      cell(3L, c(0.3, 20, 0.3 * g, 0.3, 0.2 * g, 0.3, 1.5), sc)
+      worst <- max(worst, cell(2L, c(0.3, 20, 0, 0.3 * (1 + g), 1.1), sc))
+      worst <- max(worst, cell(2L, c(0.3, 20, 0.3 * g, 0.3, 1.1), sc))
+      worst <- max(worst, cell(2L, c(0.3, 20, 0.3 * g, 0.3, 0.3), sc))
+      worst <- max(worst, cell(3L, c(0.3, 20, 0.3 * g, 0.3, 0.05, 1.1, 1.5), sc))
+      worst <- max(worst, cell(3L, c(0.3, 20, 0.3 * g, 0.3, 0.2 * g, 0.3, 1.5), sc))
     }
   }
   expect_lt(worst, 1e-9)
 })
 
 test_that("no exchange with a peripheral compartment gives the model without it", {
-  rec <- .eaRec("bolus", 1L)
-  rec[, 8] <- 0
-  n <- nrow(rec)
-  wH <- sin(seq_len(n))
-  wA <- cos(seq_len(3 * n))
-  o1 <- .lcAdjObs(1L, 1L, 1L, c(2, 20, 1.1), 0:2, rec, wH, wA)
-  o2 <- .lcAdjObs(2L, 1L, 1L, c(2, 20, 0, 40, 1.1), c(0L, 1L, 4L), rec, wH, wA)
-  o3 <- .lcAdjObs(3L, 1L, 1L, c(2, 20, 0, 40, 0, 50, 1.1), c(0L, 1L, 6L), rec, wH, wA)
-  for (i in 1:3) {
-    expect_equal(o2[[i]], o1[[i]], tolerance = 1e-11)
-    expect_equal(o3[[i]], o1[[i]], tolerance = 1e-11)
+  for (sc in .eaScn) {
+    rec <- .eaRec(sc, 1L)
+    rec[, 8] <- 0
+    n <- nrow(rec)
+    wH <- sin(seq_len(n))
+    wA <- cos(seq_len(3 * n))
+    o1 <- .lcAdjObs(1L, 1L, 1L, c(2, 20, 1.1), 0:2, rec, wH, wA)
+    o2 <- .lcAdjObs(2L, 1L, 1L, c(2, 20, 0, 40, 1.1), c(0L, 1L, 4L), rec, wH, wA)
+    o3 <- .lcAdjObs(3L, 1L, 1L, c(2, 20, 0, 40, 0, 50, 1.1), c(0L, 1L, 6L), rec, wH, wA)
+    for (i in 1:3) {
+      expect_equal(o2[[i]], o1[[i]], tolerance = 1e-11)
+      expect_equal(o3[[i]], o1[[i]], tolerance = 1e-11)
+    }
   }
+})
+
+test_that("a negative micro constant: the forward lanes, or not finite where the rates are complex", {
+  rec <- .eaRec("bolus", 1L)
+  n <- nrow(rec)
+  run <- function(th) .lcAdjObs(3L, 1L, 2L, th, 0:6, rec, sin(seq_len(n)), cos(seq_len(n * 7)))
+  ths <- list(
+    c(0.3, 20, -0.02, 1.5, 0.4, 0.2, 1.1),
+    c(0.3, 20, 0.4, 1.5, 0.05, -0.01, 1.1), # a growing mode
+    c(-0.05, 20, 0.4, 1.5, 0.05, 0.2, 1.1)
+  )
+  for (th in ths) {
+    o <- run(th)
+    for (i in 1:3) {
+      expect_equal(o[[i]], o[[i + 3]], tolerance = 1e-9)
+    }
+  }
+  expect_false(all(is.finite(run(c(0.3, 20, -0.05, 0.3, 0.05, 1.1, 1.1))$H)))
 })
 
 # At exactly q = 0 (or q2 = 0) a steady-state dose finds the peripheral compartment empty, as the forward solve and the

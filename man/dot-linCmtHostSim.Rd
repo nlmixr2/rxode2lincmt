@@ -32,6 +32,8 @@
   inits,
   opInits,
   hostIni,
+  tape,
+  adj,
   steps
 )
 }
@@ -99,6 +101,8 @@ rxode2's \code{u_inis()} leaves in \code{ind->solve} and copies to
 \item{hostIni}{\code{FALSE} to leave rxode2's \code{ind->linCmtIni} accessor
 (\code{.rxode2ptrs()} slot 121) unbound, as with an rxode2 that does not
 send it}
+
+\item{adj}{list (th, lane, obsRow, wH, wA) for the costate sweep entry on the tape, or empty}
 
 \item{steps}{advances rxode2 takes at a record besides the one to it, in
 order: the pieces before the doses it pushed into the interval, and the

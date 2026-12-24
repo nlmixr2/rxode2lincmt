@@ -94,7 +94,10 @@ extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, i
       continue;
     }
     lck::Disp<double> dp;
-    lck::makeDisp(dp, lck::adjMicroD(ncmt, oral, trans, th + 7 * (size_t)tr[k].idx));
+    lck::Micro<double> mc = lck::adjMicroD(ncmt, oral, trans, th + 7 * (size_t)tr[k].idx);
+    mc.off = tr[k].rec.off;
+    if (mc.off & 2) { mc.h12 = mc.k12; mc.h13 = mc.k13; mc.k10 = mc.k12 = mc.k13 = 0.0; }
+    lck::makeDisp(dp, mc);
     double y[lck::MS], z[lck::MS];
     for (int j = 0; j < m; ++j) y[j] = tr[k].before[j];
     lck::Rec r = tr[k].rec;

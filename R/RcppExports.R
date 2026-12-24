@@ -55,13 +55,14 @@
 #'   `ind->doSS`, `ind->linSS`, `ssTau`, `ssVar`, start, end, then the event
 #'   that ends it: rate change, compartment (-1 none), bolus amount.  Record
 #'   and index are 0-based; a 0 x 11 matrix for none
+#' @param adj list (th, lane, obsRow, wH, wA) for the costate sweep entry on the tape, or empty
 #' @return list with `val` (solve pass value per record), `lhs` (output pass
 #'   value), `state` (solve buffer, one row per record) and `calls` (output
 #'   pass results of `calls`, one row per record)
 #' @keywords internal
 #' @export
-.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, steps) {
-    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, steps)
+.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, tape, adj, steps) {
+    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, tape, adj, steps)
 }
 
 #' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)
@@ -110,6 +111,13 @@
 #' Advances the amounts of a one, two or three compartment linear model by
 #' `dt` and returns the central concentration, optionally with its
 #' derivatives.  This is the per-row kernel behind rxode2's `linCmt()`.
+#'
+#' At a steady state with exactly `q = 0` the derivative with respect to `q` is
+#' that of an empty peripheral compartment and differs from the limit
+#' `q -> 0`: estimate `q` on the log scale or with a lower bound above 0.
+#' This holds for automatic differentiation (the default); at `q = 0` forward
+#' differences give the limit and central differences `NaN`, because their step
+#' below 0 has no steady state.
 #'
 #' @param dt time step
 #' @param p1,v1,p2,p3,p4,p5 parameters in the `trans` parameterization (see
