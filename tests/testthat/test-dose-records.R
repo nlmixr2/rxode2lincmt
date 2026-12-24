@@ -414,9 +414,65 @@ test_that("the second solve of a subject gives what a first one gives", {
           expect_equal(first$s, first$cp, tolerance = 1e-6, info = paste(nc, n))
         }
         for (i in 2:3) {
+          expect_equal(z[[i]]$cp, first$cp, tolerance = 1e-10, info = paste(nc, n, i))
           expect_equal(z[[i]]$s, first$s, tolerance = 1e-10, info = paste(nc, n, i))
         }
       }
     }
+  }
+})
+
+# the solved subject has one record, the second one only observations: rxode2 adds none then
+test_that("the second solve of a subject with one record", {
+  .drSkip()
+  .twSkip()
+  m <- rxode2::rxode2(paste(
+    c("f(central)=exp(tF)", paste0("cp=", .drLin(-1, -1)), paste0("s=", .drLin(-16, 7)), paste0("h=", .drLin(-21, 0))),
+    collapse = "\n"
+  ))
+  p <- c(cl = 0.1, v = 1, tF = 0.5)
+  for (d in list(.drDose(0), .drDose(0, ss = 1, ii = 12), .drDose(0, 100, 25, ss = 1, ii = 12))) {
+    e <- rbind(cbind(id = 1, d), cbind(id = 2, .drObs(1, 2)))
+    first <- .twRun(m, list(p), e, all = TRUE)[[1L]]
+    expect_equal(nrow(first), if (d$rate > 0) 2L else 1L) # an infusion's stop is a record
+    expect_true(all(is.finite(first$s)))
+    for (q in list(c(cl = 0.3, v = 2, tF = 0), replace(p, "tF", 0))) {
+      expect_equal(.twRun(m, list(q, p), e, all = TRUE)[[2L]], first, tolerance = 1e-12)
+    }
+  }
+})
+
+test_that("second derivatives after a lagged ss = 2: the step that puts the dose on its cycle counts", {
+  .drSkip()
+  p <- c(cl = 0.1, v = 1)
+  for (rate in c(0, 25)) {
+    e <- .drEv(.drDose(0, 60), .drDose(3, 100, rate, ss = 2, ii = 12), .drObs(1, 4, 6, 13, 20))
+    lm <- rxode2::rxode2(paste(
+      c("alag(central)=2", paste0("cp=", .drLin(-1, -1)), paste0("h=", .drLin(-21, 0))),
+      collapse = "\n"
+    ))
+    om <- rxode2::rxode2("alag(central)=2\nd/dt(central)=-cl/v*central\ncp=central/v")
+    h <- 1e-4
+    f <- function(d) .drRun(om, replace(p, "cl", 0.1 + d), e, ssAtol = 1e-13, ssRtol = 1e-13)$cp
+    expect_equal(.drRun(lm, p, e)$h, (f(h) - 2 * f(0) + f(-h)) / h^2, tolerance = 1e-4, info = paste("rate", rate))
+  }
+})
+
+test_that("a large amount does not hide another one that is not the solve's", {
+  .drSkip()
+  # stopped before it is a steady state: the amount in central is not that of the regimen without end
+  m <- .drOral(1, "f(central)=exp(tF)", list(s = c(-16, 4 * 8 + 1)))
+  p <- c(cl = 0.1, v = 1, ka = 0.1, tF = 0)
+  e <- rbind(.drDose(0, 1, ss = 1, ii = 1), .drRec(0, 1, 2e9, cmt = "depot"), .drObs(1))
+  expect_true(is.na(.drRun(m$lin, p, e, minSS = 2, maxSS = 2)$s))
+  z <- .drRun(m$lin, p, e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 1000)
+  expect_equal(z$s, exp(-0.1) / (1 - exp(-0.1)), tolerance = 1e-6)
+})
+
+test_that("an interval of the solve is one here, however short", {
+  .drSkip()
+  for (dt in c(5e-11, 1e-13)) {
+    e <- rbind(.drDose(0), .drObs(1), .drRec(2, 3), .drDose(2), .drObs(2 + dt))
+    .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP)
   }
 })

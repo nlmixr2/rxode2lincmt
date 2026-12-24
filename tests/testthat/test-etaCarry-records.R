@@ -94,7 +94,6 @@ test_that("the eta carry follows a steady state while central is off", {
         .erRec(5, 2, cmt = "central"),
         .erRec(c(6, 9, 20))
       )
-      # one compartment: the iteration has converged before rxode2 comes to the closed form
       .erExpect(e, 2L, 1L)
     }
   }
@@ -108,4 +107,43 @@ test_that("the eta carry follows ss = 2 as the first record, with a modeled f()"
       .erExpect(e, nc, oral, TRUE)
     }
   }
+})
+
+# rxode2 iterates a steady state before it takes the closed form; with one compartment and central off it has converged
+# by then, and the carry through an iterated steady state is refused
+test_that("one compartment, a steady state while central is off: right before it, never a wrong number after", {
+  .erSkip()
+  e <- rbind(
+    .erRec(0, 1, 50, cmt = "depot"),
+    .erRec(0.5),
+    .erRec(1, 2, cmt = "-central"),
+    .erRec(3, 1, 100, 0, 1, 4, "depot"),
+    .erRec(c(3.5, 5)),
+    .erRec(5, 2, cmt = "central"),
+    .erRec(c(6, 9))
+  )
+  m <- .erModels(1L, 1L, FALSE)
+  p <- c(e = 0.1)
+  h <- 1e-3
+  z <- .erRun(m$lin, p, e)
+  d <- (.erRun(m$ode, p + h, e)$cp - .erRun(m$ode, p - h, e)$cp) / (2 * h)
+  expect_equal(z$c1[1L], d[1L], tolerance = 1e-5)
+  expect_true(all(is.na(z$c1) | abs(z$c1 - d) < 1e-5 * max(abs(d))))
+})
+
+# the reset's record is the second one, where ind->solvedIdx is still 0 as at the start of a solve
+test_that("a reset as the second record keeps the derivatives of the steady state before it", {
+  .erSkip()
+  e <- rbind(.erRec(0, 1, 100, ss = 1, ii = 12), .erRec(1, 3), .erRec(2, 1, 50), .erRec(3))
+  m <- .erModels(1L, 0L, FALSE)
+  # the carry at the record of a dose is that before the dose
+  dose <- c(100, 0, 50, 0)
+  run <- function(m, d) {
+    .drRun(m, c(e = 0.1 + d), e, addDosing = TRUE, ssAtol = 1e-13, ssRtol = 1e-13)
+  }
+  z <- run(m$lin, 0)
+  h <- 1e-3
+  f <- lapply(-1:1 * h, function(d) run(m$ode, d)$cp - dose / (2.7 * exp(0.3 * (0.1 + d))))
+  expect_equal(z$c1, (f[[3L]] - f[[1L]]) / (2 * h), tolerance = 1e-5)
+  expect_equal(z$c2, (f[[3L]] - 2 * f[[2L]] + f[[1L]]) / h^2, tolerance = 1e-4)
 })
