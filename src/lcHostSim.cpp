@@ -160,11 +160,12 @@ struct lcSim {
     }
   }
 
-  // the flag of a steady-state record's evid: ss + 10 has its dose after a lag, ss + 20 is added to the amounts
+  // the flag of a steady-state record's evid: ss + 10 has its dose after a lag, ss + 20 is added to the amounts (ss =
+  // 2), ss + 30 both
   int ssFlag(int i) const {
     if (ss[i] == 0) return 0;
-    const int more = ss[i] / 10;
-    return (more == 1 ? EVID0_SS0 : more == 2 ? EVID0_SS2 : EVID0_SS) - EVID0_REGULAR;
+    const int flag[4] = {EVID0_SS, EVID0_SS0, EVID0_SS2, EVID0_SS20};
+    return flag[ss[i] / 10] - EVID0_REGULAR;
   }
 
   void fillRecords() {
@@ -331,8 +332,9 @@ struct lcSim {
     ind.linSSbolusCmt = (int)steps(k, 9);
   }
 
-  // the advance of step k at record i
+  // the advance of step k at record i, or only a call of the model at the record's time (compartment -2)
   void stepAdvance(int i, int k, double *yp) {
+    if (steps(k, 9) == -2) call(i, -1, useB ? -1 : 0);
     if (!(steps(k, 7) > steps(k, 6))) return;
     ind.linCmtAlast = yp;
     ind.tprior = steps(k, 6);
@@ -502,8 +504,7 @@ static bool lcSimShapeOk(int n, int m, int ncmt, int oral0, NumericMatrix theta,
 }
 
 static bool lcSimSsOk(int ss) {
-  const int more = ss / 10;
-  return ss == 0 || (ss > 0 && ss % 10 >= 1 && ss % 10 <= 3 && more <= 2);
+  return ss == 0 || (ss > 0 && ss < 40 && ss % 10 >= 1 && ss % 10 <= 3);
 }
 
 static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
@@ -592,9 +593,9 @@ struct lcSimTapeRun {
 //'   passes (`NA` for the record's own); a 0 x 0 matrix for none
 //' @param linH finite-difference steps (length 7) for the FD methods
 //' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
-//'   repeated infusion, 3 repeated bolus) evaluated at that record; 11 to 13
-//'   when its dose follows after a lag, 21 to 23 when it is added to the
-//'   amounts (its solves are given in `steps`)
+//'   repeated infusion, 3 repeated bolus) evaluated at that record; more by 10
+//'   when its dose follows after a lag, by 20 when it is added to the amounts,
+//'   by 30 for both (its solves are given in `steps`)
 //' @param ssTau,ssVar steady-state interval and infusion duration or bolus
 //'   amount per record
 //' @param ssCmt steady-state bolus compartment per record
@@ -616,8 +617,9 @@ struct lcSimTapeRun {
 //'   order: the pieces before the doses it pushed into the interval, and the
 //'   passes of a lagged steady state.  One row each: the record, `ind->idx`,
 //'   `ind->doSS`, `ind->linSS`, `ssTau`, `ssVar`, start, end, then the event
-//'   that ends it: rate change, compartment (-1 none), bolus amount.  Record
-//'   and index are 0-based; a 0 x 11 matrix for none
+//'   that ends it: rate change, compartment (-1 none; -2 for a call of the
+//'   model that is no advance), bolus amount.  Record and index are 0-based;
+//'   a 0 x 11 matrix for none
 //' @param adj list (th, lane, obsRow, wH, wA) for the costate sweep entry on the tape, or empty
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
 //'   value), `state` (solve buffer, one row per record) and `calls` (output

@@ -30,9 +30,9 @@
 #'   passes (`NA` for the record's own); a 0 x 0 matrix for none
 #' @param linH finite-difference steps (length 7) for the FD methods
 #' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
-#'   repeated infusion, 3 repeated bolus) evaluated at that record; 11 to 13
-#'   when its dose follows after a lag, 21 to 23 when it is added to the
-#'   amounts (its solves are given in `steps`)
+#'   repeated infusion, 3 repeated bolus) evaluated at that record; more by 10
+#'   when its dose follows after a lag, by 20 when it is added to the amounts,
+#'   by 30 for both (its solves are given in `steps`)
 #' @param ssTau,ssVar steady-state interval and infusion duration or bolus
 #'   amount per record
 #' @param ssCmt steady-state bolus compartment per record
@@ -54,8 +54,9 @@
 #'   order: the pieces before the doses it pushed into the interval, and the
 #'   passes of a lagged steady state.  One row each: the record, `ind->idx`,
 #'   `ind->doSS`, `ind->linSS`, `ssTau`, `ssVar`, start, end, then the event
-#'   that ends it: rate change, compartment (-1 none), bolus amount.  Record
-#'   and index are 0-based; a 0 x 11 matrix for none
+#'   that ends it: rate change, compartment (-1 none; -2 for a call of the
+#'   model that is no advance), bolus amount.  Record and index are 0-based;
+#'   a 0 x 11 matrix for none
 #' @param adj list (th, lane, obsRow, wH, wA) for the costate sweep entry on the tape, or empty
 #' @return list with `val` (solve pass value per record), `lhs` (output pass
 #'   value), `state` (solve buffer, one row per record) and `calls` (output
