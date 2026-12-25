@@ -71,7 +71,9 @@ test_that("the dose-time and Hessian reads of random regimens are right or NA", 
     expect_gt(mean(.ok), 0.8)
     expect_false(anyNA(.r$d9))
     expect_lt(max(abs(.r$d9 - .fd[, 1])[.ok] / (1e-2 + abs(.fd[.ok, 1]))), 1e-5)
-    .const <- .r$id %% 3 != 0
+    # an rxode2 that does not number its solves: NA after ss = 2
+    .ss2 <- if ("doseSens" %in% .linCmtCapabilities()) NULL else unique(.ev$id[.ev$ss == 2])
+    .const <- .r$id %% 3 != 0 & !.r$id %in% .ss2
     expect_false(anyNA(.r$h[.const]))
     expect_lt(max(abs(.r$h - .fd[, 3])[.const] / (1e-2 + abs(.fd[.const, 3]))), 1e-5)
   }

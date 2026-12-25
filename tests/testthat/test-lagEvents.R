@@ -184,7 +184,8 @@ test_that("successive steady-state doses keep their own state at a tied record",
         .x <- if (time > prev) .leStep(rec, prev, time)
         rbind(
           .x,
-          .leStep(rec, 0, 1, 0, 0, amt, doSS = 1, linSS = 3, tau = tau, var = amt),
+          .leStep(rec, 0, 1, doSS = 1, linSS = 3, tau = tau, var = amt),
+          .leStep(rec, 0, tau, 0, 0, amt, doSS = 1),
           if (lag > 0) .leStep(rec, 0, tau - lag, doSS = 1)
         )
       }
@@ -294,7 +295,8 @@ test_that("a steady-state dose after rxode2's start record (evid 9) keeps its ow
         ss = data.frame(type = c(0L, 3L, 0L, 0L), tau = 0, var = 0, cmt = 0L),
         steps = rbind(
           .leStep(1, 0, 4),
-          .leStep(1, 0, 1, 0, 0, 50, doSS = 1, linSS = 3, tau = 6, var = 50),
+          .leStep(1, 0, 1, doSS = 1, linSS = 3, tau = 6, var = 50),
+          .leStep(1, 0, 6, 0, 0, 50, doSS = 1),
           .leStep(1, 0, 6 - lag, doSS = 1),
           .leStep(3, 4, 4 + lag, 0, 0, 50)
         )

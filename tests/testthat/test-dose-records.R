@@ -136,8 +136,7 @@ test_that("a record that cannot be followed leaves the rows before it", {
 .drPk2 <- c(cl = 1, v = 10, q = 0, vp = 20, tF = 0)
 
 test_that("central off beside a peripheral compartment without exchange", {
-  skip_on_cran()
-  skip_if_not_installed("rxode2")
+  .drSkip("compOff")
   m <- rxode2::rxode2(paste0("cp=", .drLin(-1, -1, "q,vp,0,0", 2)))
   e <- .drEv(.drDose(0), .drRec(1, 2, cmt = "-central"), .drObs(0.5, 2))
   z <- .drRun(m, .drPk2, e)
@@ -145,8 +144,7 @@ test_that("central off beside a peripheral compartment without exchange", {
 })
 
 test_that("turning a compartment off drops its second derivatives", {
-  skip_on_cran()
-  skip_if_not_installed("rxode2")
+  .drSkip("compOff")
   m <- rxode2::rxode2(paste(c(paste0("cp=", .drLin(-1, -1)), paste0("h=", .drLin(-20, 0))), collapse = "\n"))
   z <- .drRun(m, c(cl = 0.1, v = 1), .drEv(.drDose(0), .drRec(2, 2, cmt = "-central"), .drObs(1, 3)))
   expect_equal(z$h[z$time == 3], 0)
@@ -275,21 +273,34 @@ test_that("a dose, a steady state (also ss = 2 over a running infusion), an infu
   }
 })
 
-# the oral model (nc 1 or 2): linCmtB(which1, which2) and the ODEs, with the lines `mods` before
-.drOral <- function(nc, mods, reads = NULL) {
+# the model with nc (1 or 2) compartments, oral or not: linCmtB(which1, which2) and the ODEs, with the lines `mods`
+# before and `extra` after
+.drPair <- function(nc, mods = NULL, reads = NULL, extra = NULL, oral = 0L) {
   l <- function(w1, w2) {
-    sprintf("linCmtB(rx__PTR__, t, 0, %d, 1, %d, %d, 1, cl, v, %s, ka)", nc, w1, w2, c("0,0,0,0", "q,vp,0,0")[nc])
+    .p <- c("0,0,0,0", "q,vp,0,0")[nc]
+    sprintf(
+      "linCmtB(rx__PTR__, t, 0, %d, %d, %d, %d, 1, cl, v, %s, %s)",
+      nc,
+      oral,
+      w1,
+      w2,
+      .p,
+      c("0.0", "ka")[oral + 1L]
+    )
   }
   r <- vapply(reads, function(w) l(w[1L], w[2L]), "")
   per <- if (nc == 2) c("-q/v*central+q/vp*per", "\nd/dt(per)=q/v*central-q/vp*per") else c("", "")
+  dep <- if (oral) c("d/dt(depot)=-ka*depot", "ka*depot") else c("", "")
+  ode <- c(dep[1L], paste0("d/dt(central)=", dep[2L], "-cl/v*central", per[1L], per[2L]), "cp=central/v")
   list(
-    lin = rxode2::rxode2(paste(c(mods, paste0("cp=", l(-1, -1)), sprintf("%s=%s", names(reads), r)), collapse = "\n")),
-    ode = rxode2::rxode2(paste(
-      c(mods, "d/dt(depot)=-ka*depot", paste0("d/dt(central)=ka*depot-cl/v*central", per[1L], per[2L]), "cp=central/v"),
+    lin = rxode2::rxode2(paste(
+      c(mods, paste0("cp=", l(-1, -1)), sprintf("%s=%s", names(reads), r), extra),
       collapse = "\n"
-    ))
+    )),
+    ode = rxode2::rxode2(paste(c(mods, ode, extra), collapse = "\n"))
   )
 }
+.drOral <- function(nc, mods, reads = NULL) .drPair(nc, mods, reads, oral = 1L)
 .drOralP <- c(cl = 0.37, v = 2.7, ka = 1.2, q = 0.4, vp = 3, tF = 0.7)
 .drFd <- function(m, p, drv, e, h = 1e-5, ...) {
   f <- function(d) {
@@ -360,15 +371,6 @@ test_that("the regimen of a steady state goes on after the last observation", {
   .drSkip()
   e <- .drEv(.drDose(0, 200, 10, ss = 1, ii = 12), .drObs(6), .drDose(12, 50))
   .drExpect(e, "f(central)=exp(tF)", 0, "tF", .drP, addDosing = TRUE)
-})
-
-test_that("second derivatives after ss = 2 as the first record", {
-  .drSkip()
-  e <- .drEv(.drRec(0, 1, 100, ss = 2, ii = 12, cmt = "depot"), .drObs(1, 2, 4, 20))
-  m <- .drOral(1, NULL, list(h = c(-21, 0)))
-  h <- 1e-3
-  f <- function(d) .drRun(m$ode, replace(.drOralP, "cl", 0.37 + d), e)$cp
-  expect_equal(.drRun(m$lin, .drOralP, e)$h, (f(h) - 2 * f(0) + f(-h)) / h^2, tolerance = 1e-4)
 })
 
 # a fit solves a subject again and again: nothing of the solve before may be left
@@ -442,20 +444,94 @@ test_that("the second solve of a subject with one record", {
   }
 })
 
-test_that("second derivatives after a lagged ss = 2: the step that puts the dose on its cycle counts", {
+# d2 cp / d cl2 or d v2 (which1 = -21) against differences of the ODEs; beside: with an ODE next to linCmt(), so that
+# rxode2 iterates a steady state
+.drHess <- function(e, par = "cl", nc = 1, oral = 0L, mods = NULL, beside = TRUE, ...) {
+  m <- .drPair(nc, mods, list(h = c(-21, c(cl = 0, v = 8)[[par]])), if (beside) "d/dt(eff)=cp-eff", oral)
+  h <- 1e-3
+  f <- vapply(
+    -2:2 * h,
+    function(d) .drRun(m$ode, replace(.drOralP, par, .drOralP[[par]] + d), e, ...)$cp,
+    numeric(sum(e$evid == 0))
+  )
+  fd <- (16 * (f[, 4] + f[, 2]) - 30 * f[, 3] - f[, 5] - f[, 1]) / (12 * h^2)
+  expect_equal(.drRun(m$lin, .drOralP, e, ...)$h, fd, tolerance = 1e-5, info = paste(par, nc, oral, mods, beside))
+}
+
+test_that("second derivatives at a steady state, alone and beside ODEs", {
   .drSkip()
-  p <- c(cl = 0.1, v = 1)
+  tight <- function(...) .drHess(..., ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)
+  # an added one as the first record
+  first <- .drEv(.drRec(0, 1, 100, ss = 2, ii = 12, cmt = "depot"), .drObs(1, 2, 4, 20))
+  tight(first, oral = 1L, beside = FALSE)
   for (rate in c(0, 25)) {
+    # lagged: the step that puts the dose on its cycle counts
     e <- .drEv(.drDose(0, 60), .drDose(3, 100, rate, ss = 2, ii = 12), .drObs(1, 4, 6, 13, 20))
-    lm <- rxode2::rxode2(paste(
-      c("alag(central)=2", paste0("cp=", .drLin(-1, -1)), paste0("h=", .drLin(-21, 0))),
-      collapse = "\n"
-    ))
-    om <- rxode2::rxode2("alag(central)=2\nd/dt(central)=-cl/v*central\ncp=central/v")
-    h <- 1e-4
-    f <- function(d) .drRun(om, replace(p, "cl", 0.1 + d), e, ssAtol = 1e-13, ssRtol = 1e-13)$cp
-    expect_equal(.drRun(lm, p, e)$h, (f(h) - 2 * f(0) + f(-h)) / h^2, tolerance = 1e-4, info = paste("rate", rate))
+    for (beside in c(FALSE, TRUE)) {
+      tight(e, mods = "alag(central)=2", beside = beside)
+    }
   }
+  for (e in list(
+    rbind(.drDose(0, 100, 25, ss = 1, ii = 12), .drObs(1, 6, 9)),
+    rbind(.drDose(0, 80), .drDose(5, 100, 25, ss = 2, ii = 12), .drObs(6, 9, 17)),
+    # an infusion longer than the interval, and a constant one
+    rbind(.drDose(0, 300, 20, ss = 1, ii = 12), .drObs(1, 6, 12, 20)),
+    rbind(.drDose(0, 80), .drDose(5, 0, 10, ss = 1), .drObs(6, 9)),
+    # the interval after the steady state has the times of its last cycle
+    rbind(.drDose(4, 100, 25, ss = 1, ii = 8), .drDose(4, 30, 10), .drDose(4, 20), .drObs(8, 12, 13))
+  )) {
+    tight(e, "v")
+  }
+  # an added one at the start of an infusion into empty compartments, which changes the rates only
+  for (t0 in c(0, 1, 2.5)) {
+    for (rate in c(0, 10)) {
+      tight(rbind(.drDose(t0, 50, 25), .drDose(t0, 100, rate, ss = 2, ii = 12), .drObs(3, 6, 27.5)))
+    }
+  }
+  # accelerated (rxode2's default) or not, and a fixed number of doses
+  for (rate in c(0, 25, 7)) {
+    for (ss in 1:2) {
+      e <- rbind(.drDose(0, 80), .drDose(5, 100, rate, ss = ss, ii = 12), .drObs(6, 9, 17))
+      tight(e, nc = 2)
+      tight(e, nc = 2, ssMethod = "iterate")
+      .drHess(e, nc = 2, minSS = 40, maxSS = 40)
+      # too few to be a steady state: refused
+      m <- .drPair(2, NULL, list(h = c(-21, 0)), "d/dt(eff)=cp-eff")
+      expect_true(all(is.na(.drRun(m$lin, .drOralP, e, minSS = 4, maxSS = 4)$h)))
+    }
+  }
+})
+
+test_that("second derivatives after a multiply record with a modeled f() or alag()", {
+  .drSkip()
+  e <- .drEv(.drDose(0), .drRec(3, 6, 0.5), .drObs(1, 4, 9))
+  for (mods in c("f(central)=0.8", "alag(central)=0.7")) {
+    .drHess(e, mods = mods, beside = FALSE)
+  }
+})
+
+test_that("second derivatives beside ODEs with central turned off", {
+  .drSkip("compOff")
+  # nothing is in central, and nothing moves it
+  hess <- function(nc, e, ...) {
+    m <- .drPair(nc, NULL, list(h = c(-21, 0)), "d/dt(eff)=cp-eff", 1L)
+    z <- .drRun(m$lin, .drOralP, e, ...)
+    expect_equal(c(z$cp, z$h), numeric(2 * nrow(z)))
+  }
+  # at the time of an added steady state of the depot
+  hess(
+    1,
+    .drEv(
+      .drDose(0),
+      .drRec(9, 1, 50, ss = 2, ii = 6, cmt = "depot"),
+      .drRec(9, 2, cmt = "-central"),
+      .drObs(9, 9.5, 16)
+    )
+  )
+  # the depot empty long before the next dose: only rounding is left to accelerate
+  washed <- .drRec(6, 1, 50, rate = 25, ss = 1, ii = 24, cmt = "depot")
+  e <- .drEv(.drDose(0, 50, ss = 2, ii = 24), .drRec(0.3, 2, cmt = "-central"), washed, .drObs(13))
+  hess(2, e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)
 })
 
 test_that("a large amount does not hide another one that is not the solve's", {
@@ -493,118 +569,6 @@ test_that("the rates at a dose rxode2 pushed itself read no row", {
       expect_equal(z$eff, o$eff, tolerance = 1e-5)
     }
   }
-})
-
-test_that("the second derivatives of a linCmt() beside ODEs continue from the end of an infusion's phase", {
-  .drSkip()
-  # rxode2 evaluates the rates at the start and stop of the infusion too, from amounts the last advance ended in
-  ex <- "d/dt(eff)=cp-eff"
-  lm <- rxode2::rxode2(paste(c(paste0("cp=", .drLin(-1, -1)), paste0("h=", .drLin(-21, 8)), ex), collapse = "\n"))
-  om <- rxode2::rxode2(paste(c("d/dt(central)=-cl/v*central", "cp=central/v", ex), collapse = "\n"))
-  p <- c(cl = 0.3, v = 2)
-  h <- 1e-3
-  for (e in list(
-    rbind(.drDose(0, 100, 25, ss = 1, ii = 12), .drObs(1, 6, 9)),
-    rbind(.drDose(0, 80), .drDose(5, 100, 25, ss = 2, ii = 12), .drObs(6, 9, 17)),
-    # the interval after the steady state has the times of its last cycle
-    rbind(.drDose(4, 100, 25, ss = 1, ii = 8), .drDose(4, 30, 10), .drDose(4, 20), .drObs(8, 12, 13))
-  )) {
-    f <- vapply(
-      -2:2 * h,
-      function(d) {
-        .drRun(om, p + c(0, d), e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)$cp
-      },
-      numeric(3)
-    )
-    fd <- (16 * (f[, 4] + f[, 2]) - 30 * f[, 3] - f[, 5] - f[, 1]) / (12 * h^2)
-    expect_equal(.drRun(lm, p, e)$h, fd, tolerance = 1e-5)
-  }
-})
-
-test_that("the second derivatives of a linCmt() beside ODEs at a steady state, accelerated or not", {
-  .drSkip()
-  # ssMethod = "anderson" (rxode2's default) moves the amounts between cycles; a fixed number of doses is iterated as
-  # it is
-  l <- function(w1, w2) .drLin(w1, w2, "q,vp,0,0", 2)
-  ex <- "d/dt(eff)=cp-eff"
-  lm <- rxode2::rxode2(paste(c(paste0("cp=", l(-1, -1)), paste0("h=", l(-21, 0)), ex), collapse = "\n"))
-  om <- rxode2::rxode2(paste(
-    c("d/dt(central)=-cl/v*central-q/v*central+q/vp*per", "d/dt(per)=q/v*central-q/vp*per", "cp=central/v", ex),
-    collapse = "\n"
-  ))
-  p <- c(cl = 0.3, v = 2, q = 0.4, vp = 3)
-  h <- 1e-3
-  check <- function(e, ...) {
-    f <- vapply(-2:2 * h, function(d) .drRun(om, p + c(d, 0, 0, 0), e, ...)$cp, numeric(3))
-    fd <- (16 * (f[, 4] + f[, 2]) - 30 * f[, 3] - f[, 5] - f[, 1]) / (12 * h^2)
-    expect_equal(.drRun(lm, p, e, ...)$h, fd, tolerance = 1e-5)
-  }
-  for (rate in c(0, 25, 7)) {
-    for (ss in 1:2) {
-      e <- rbind(.drDose(0, 80), .drDose(5, 100, rate, ss = ss, ii = 12), .drObs(6, 9, 17))
-      for (method in c("anderson", "iterate")) {
-        check(e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000, ssMethod = method)
-      }
-      check(e, minSS = 4, maxSS = 4)
-    }
-  }
-})
-
-test_that("second derivatives beside ODEs: an added steady state at the start of an infusion into empty compartments", {
-  .drSkip()
-  # the start changes the rates only: a look at the right-hand side after it is no step
-  l <- function(w1, w2) .drLin(w1, w2)
-  lm <- rxode2::rxode2(paste(
-    c(paste0("cp=", l(-1, -1)), paste0("h=", l(-21, 0)), "d/dt(eff)=cp-eff"),
-    collapse = "\n"
-  ))
-  om <- rxode2::rxode2("d/dt(central)=-cl/v*central\ncp=central/v\nd/dt(eff)=cp-eff")
-  p <- c(cl = 0.37, v = 2.7)
-  h <- 1e-3
-  for (t0 in c(0, 1, 2.5)) {
-    for (rate in c(0, 10)) {
-      e <- rbind(.drDose(t0, 50, 25), .drDose(t0, 100, rate, ss = 2, ii = 12), .drObs(3, 6, 27.5))
-      f <- vapply(-2:2 * h, function(d) .drRun(om, p + c(d, 0), e, ssAtol = 1e-13, ssRtol = 1e-13)$cp, numeric(3))
-      fd <- (16 * (f[, 4] + f[, 2]) - 30 * f[, 3] - f[, 5] - f[, 1]) / (12 * h^2)
-      expect_equal(.drRun(lm, p, e, ssAtol = 1e-13, ssRtol = 1e-13)$h, fd, tolerance = 1e-5)
-    }
-  }
-})
-
-test_that("second derivatives beside ODEs: central turned off at the time of an added steady state of the depot", {
-  .drSkip("compOff")
-  l <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 1, 1, %d, %d, 1, cl, v, 0,0,0,0, ka)", w1, w2)
-  m <- rxode2::rxode2(paste(
-    c(paste0("cp=", l(-1, -1)), paste0("h=", l(-21, 0)), "d/dt(eff)=cp-eff"),
-    collapse = "\n"
-  ))
-  e <- .drEv(
-    .drDose(0),
-    .drRec(9, 1, 50, ss = 2, ii = 6, cmt = "depot"),
-    .drRec(9, 2, cmt = "-central"),
-    .drObs(9, 9.5, 16)
-  )
-  z <- .drRun(m, c(cl = 0.37, v = 2.7, ka = 1.2), e)
-  expect_equal(z$cp, c(0, 0, 0))
-  expect_equal(z$h, c(0, 0, 0))
-})
-
-test_that("second derivatives beside ODEs: a steady state whose trough is washed out", {
-  .drSkip("compOff")
-  # central off, the depot empty long before the next dose: only rounding is left to accelerate
-  l <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 2, 1, %d, %d, 1, cl, v, q,vp,0,0, ka)", w1, w2)
-  m <- rxode2::rxode2(paste(
-    c(paste0("cp=", l(-1, -1)), paste0("h=", l(-21, 0)), "d/dt(eff)=cp-eff"),
-    collapse = "\n"
-  ))
-  e <- .drEv(
-    .drDose(0, 50, ss = 2, ii = 24),
-    .drRec(0.3, 2, cmt = "-central"),
-    .drRec(6, 1, 50, rate = 25, ss = 1, ii = 24, cmt = "depot"),
-    .drObs(13)
-  )
-  z <- .drRun(m, c(cl = 0.37, v = 2.7, q = 0.4, vp = 3, ka = 1.2), e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)
-  expect_equal(z$h, 0)
 })
 
 test_that("the eta-space carry and the dose sensitivities at a steady state whose trough is washed out", {
