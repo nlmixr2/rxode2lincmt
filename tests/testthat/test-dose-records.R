@@ -706,6 +706,11 @@ test_that("a record that a steady-state dose cancels changes no derivative", {
 
 test_that("two steady states as the first two records", {
   .drSkip()
+  # one, with the stop of its infusion as the second record
+  for (ss in 1:2) {
+    .drAll(.drEv(.drDose(0, 50, 25, ss, 6), .drObs(3, 8)), NULL, .drP2)
+    .drAll(.drEv(.drDose(0, 50, 25, ss, 6), .drDose(4, 80, ss = 1, ii = 6), .drObs(3, 8)), NULL, .drP2)
+  }
   for (rate in c(0, 25)) {
     .drAll(.drEv(.drDose(0, 50, rate, 2, 6), .drDose(0, 100, 4, 1, 6), .drObs(1, 8)), NULL, .drP2)
     .drAll(.drEv(.drDose(0, 50, rate, 1, 6), .drDose(0, 100, 4, 2, 6), .drObs(1, 8)), NULL, .drP2)
