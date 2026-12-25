@@ -72,4 +72,5 @@ layout. Only nonzero inputs are set, as the generated model does.
 
 list with `val` (solve pass value per record) and `passes`, per pass a
 list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256, column
-`a*16 + b` is d2C/deta_a deta_b)
+`a*16 + b` is d2C/deta_a deta_b); `inSolve` is the same list for the
+first layout, driven by the solve's own calc_lhs pass
