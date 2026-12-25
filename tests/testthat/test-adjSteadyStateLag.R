@@ -59,7 +59,7 @@
     rate = 0
   )
   ss <- .asSs("none", nrow(ev))
-  ss[3, ] <- list((if (is.na(dur)) 13L else 12L) + 20L * carry, 12, 0, cmt)
+  ss[3, ] <- list((if (is.na(dur)) 23L else 22L) + 10L * carry, 12, 0, cmt)
   steps <- .alInside(2, cmt, dur, 12 - lag %% 12)
   if (carry) {
     steps <- .alAdded(steps)

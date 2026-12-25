@@ -88,7 +88,7 @@ test_that("steady states at the first two records", {
   # the record of each tells them apart
   .asFdCheck(m, ev, ss, "two at one time", rbind(first, second))
   # the same bolus twice, the second one iterated at another record before its closed form
-  ss[1:2, ] <- data.frame(type = 23L, tau = 12, var = 100, cmt = 0L)
+  ss[1:2, ] <- data.frame(type = 13L, tau = 12, var = 100, cmt = 0L)
   .closed <- function(rec, idx) {
     rbind(c(rec, idx, 1, 3, 12, 100, 0, 12, 0, 0, 0), c(rec, idx, 1, 0, 0, 0, 12, 24, 0, 0, 100))
   }
@@ -110,7 +110,7 @@ test_that("a steady state that is added to the amounts, with iterations before i
     m <- .asTheta[[nm]]
     for (amt in c(100, 0, -100)) {
       s <- .asIterated(amt, 80)
-      s$ss[3, 1] <- 23L
+      s$ss[3, 1] <- 13L
       own <- c(2, 2, 0, 0, 0, 0, 5, 24, 0, -1, 0)
       before <- s$steps[2:4, ]
       closed <- c(2, 2, 1, 3, 12, amt, 0, 12, 0, 0, 0)
@@ -129,7 +129,7 @@ test_that("a steady state behind another one that was iterated without a closed 
   ev$rate <- 0
   ss <- .asSs("none", nrow(ev))
   ss[3, ] <- list(3L, 12, 100, 0L)
-  ss[4, ] <- list(23L, 12, 100, 0L)
+  ss[4, ] <- list(13L, 12, 100, 0L)
   .iter <- function(rec) c(rec, rec, 1, 0, 0, 0, 0, 12, 0, 0, 100)
   .closed <- function(rec) {
     rbind(c(rec, rec, 1, 3, 12, 100, 0, 12, 0, 0, 0), c(rec, rec, 1, 0, 0, 0, 12, 24, 0, 0, 100))
