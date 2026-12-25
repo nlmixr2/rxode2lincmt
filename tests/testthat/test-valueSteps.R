@@ -103,3 +103,34 @@ test_that("a repeated step, a changed step and changed parameters reuse only wha
   )
   expect_identical(which(.bad), integer(0))
 })
+
+test_that("the series kept per parameter set is the one a single step builds, whatever the steps before it", {
+  # irregular times: every step is new, and the longer ones need more terms than those before them
+  .dt <- c(0.011, 0.9, 0.0003, 0.17, 1.3, 0.05, 2.1, 0.4, 3.7, 0.0021, 0.73)
+  .k <- c(0.1, 1, 0.075, 0.05, 0.025, 0.01)
+  for (.ncmt in 1:3) {
+    for (.ka in c(0, 1, 40)) {
+      .oral <- as.integer(.ka > 0)
+      .p <- c(.k, .ka)
+      .p[3:7][c(.ncmt < 2, .ncmt < 2, .ncmt < 3, .ncmt < 3, FALSE)] <- 0
+      .par <- matrix(rep(.p, each = length(.dt)), length(.dt))
+      .y0 <- c(100, 30, 20, 10)[seq_len(.ncmt + .oral)]
+      for (.rate in list(0, 25)) {
+        .r0 <- c(rep(.rate, .oral), .rate)
+        .r <- .linCmtValueCacheCheck(
+          .dt,
+          .par,
+          .ncmt,
+          .oral,
+          2L,
+          .y0,
+          .r0
+        )
+        expect_identical(.r$cached, .r$direct)
+        expect_true(all(is.finite(.r$cached)))
+        .r <- .linCmtValueCacheCheck(-0.0, .par[1, , drop = FALSE], .ncmt, .oral, 2L, .y0, .r0)
+        expect_equal(as.vector(.r$cached), .y0, tolerance = 1e-15)
+      }
+    }
+  }
+})

@@ -895,7 +895,7 @@ List linCmtValueCacheCheck(NumericVector dt, NumericMatrix par,
     linCmtFillTheta(theta, ncmt, oral0, par(i, 0), par(i, 1), par(i, 2),
                     par(i, 3), par(i, 4), par(i, 5), par(i, 6));
     lcC.setDt(dt[i]);
-    lcC.linAcalcAlast(yp, g, theta);
+    lcC.linAcalcYp();
     lcC.evalTo(theta, fx);
     lcD.setDt(dt[i]);
     lcD.linAcalcAlast(yp, g, theta);
@@ -1294,7 +1294,7 @@ static LINCMT_NOINLINE double linCmtAbody(linA_t &lca, rx_solve *rx,
       }
       lc.setDt(dt);
 
-      lc.linAcalcAlast(lc.yp_, lc.g_, theta);
+      lc.linAcalcYp();
       lc.evalTo(theta, fx);
     }
     return lc.adjustF(fx, theta, IND(ind, linCmtHV));
