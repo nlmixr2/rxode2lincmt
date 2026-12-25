@@ -1251,6 +1251,7 @@ namespace lck {
       bool is(double t_, int need_, uint32_t age_) const { return t == t_ && need == need_ && age == age_; }
     };
     Ent e[2 << BITS];
+    unsigned char old[1 << BITS] = {0};  // which of the two was filled first
     SerTab tab;
     uint32_t age = 0;  // the thetas so far: an entry of an earlier one is void
     void clear() {
@@ -1260,15 +1261,17 @@ namespace lck {
     const Prop<double>& get(const Disp<double>& dp, int need, double t) {
       uint64_t b;
       std::memcpy(&b, &t, sizeof(b));
-      Ent *s = e + 2 * ((b * 0x9E3779B97F4A7C15ULL) >> (64 - BITS));
+      const size_t at = (b * 0x9E3779B97F4A7C15ULL) >> (64 - BITS);
+      Ent *s = e + 2 * at;
       if (s[0].is(t, need, age)) return s[0].p;
       if (s[1].is(t, need, age)) return s[1].p;
-      s[1] = s[0];
-      s[0].t = t;
-      s[0].need = need;
-      s[0].age = age;
-      stepProp(s[0].p, dp, need, t, tab);
-      return s[0].p;
+      Ent& o = s[old[at]];
+      old[at] ^= 1;
+      o.t = t;
+      o.need = need;
+      o.age = age;
+      stepProp(o.p, dp, need, t, tab);
+      return o.p;
     }
   };
 

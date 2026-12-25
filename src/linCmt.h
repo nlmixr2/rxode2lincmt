@@ -843,19 +843,15 @@ namespace stan {
         lck::makeDisp(dp, linCmtMicro<T>(g, ka));
       }
 
-      // One step of dt_ from the amounts yp with the rates rate_ (depot, central).
+      // One step of dt_ from the amounts yp with the rates rate_ (depot, central); ret is not yp.
       template <typename T>
       void linCmtStep(const lck::Disp<T>& dp,
                       const Eigen::Matrix<T, Eigen::Dynamic, 1>& yp,
                       Eigen::Matrix<T, Eigen::Dynamic, 1>& ret,
                       lck::PropCache<T> *pc = NULL) const {
-        const int n = ncmt_ + oral0_;
-        T y0[lck::MS], y[lck::MS];
-        for (int i = 0; i < n; i++) y0[i] = yp(i);
         const double rd = oral0_ ? rate_[0] : 0.0, rc = oral0_ ? rate_[1] : rate_[0];
-        if (pc != NULL) lck::propagate(dp, y0, rd, rc, dt_, y, *pc);
-        else lck::propagate(dp, y0, rd, rc, dt_, y);
-        for (int i = 0; i < n; i++) ret(i) = y[i];
+        if (pc != NULL) lck::propagate(dp, yp.data(), rd, rc, dt_, ret.data(), *pc);
+        else lck::propagate(dp, yp.data(), rd, rc, dt_, ret.data());
       }
 
       template <typename T>

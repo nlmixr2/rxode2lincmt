@@ -4,6 +4,10 @@
   rows keep the model's rates and coefficients per parameter set, and use direct formulas in the exponentials
   where the rates are well apart.
 
+* Solves of `linCmt()` without sensitivities at irregular times take fewer instructions: the Taylor series of
+  a short time step is evaluated from coefficients kept per parameter set instead of being built again on
+  every row (#92).
+
 ## Performance
 
 - One templated modal-form kernel with divided differences now solves every
