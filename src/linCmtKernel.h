@@ -51,6 +51,12 @@ namespace lck {
     return exp(x) - 1.0;
   }
 
+  // f(0), .., f(n - 1) written out (R compiles with -O2, which keeps short loops); the index is a constant
+  template <class F, int... I> inline void eachOf(const F& f, std::integer_sequence<int, I...>) {
+    (f(std::integral_constant<int, I>()), ...);
+  }
+  template <int n, class F> inline void each(const F& f) { eachOf(f, std::make_integer_sequence<int, n>()); }
+
   // derivative order a scalar type carries: 0 value only, 1 first, 2 second
   // (the series below is lifted to that order, not evaluated on T)
   template <class T> struct Ord { enum { v = 2 }; };
@@ -922,76 +928,117 @@ namespace lck {
   }
 
   // Disp::sep, gaps too small for the step but fast * t <= 1: the Taylor series of all differences at once, without any
-  // division by a gap.  With z = x t the difference over x_0 .. x_k is t^k sum_m h_m(z_0 .. z_k) / (m+k)!;
-  // the node -ka is one more input of h_m, the node 0 one more place in the factorial
-  constexpr int NFACT = 32;
-  struct InvFact {
-    double f[NFACT];
-    constexpr InvFact() : f() {
+  // division by a gap.  With z = x / f (f: the fastest rate) and s = f t the difference over x_0 .. x_k is
+  // t^k sum_m s^m h_m(z_0 .. z_k) / (m+k)!; the node -ka is one more input of h_m, the node 0 one more place
+  // in the factorial.  The coefficients of s^m depend on theta only: SerTab keeps them for the next steps
+  constexpr int NSER = 19;  // terms for s = 1
+  struct SerConst {
+    double f[NSER + 4];  // 1 / i!
+    int terms[64];       // terms for s < 2^(1-i): the next one is at most 1e-16 of the first
+    constexpr SerConst() : f(), terms() {
       f[0] = 1.0;
-      for (int i = 1; i < NFACT; ++i) f[i] = f[i - 1] / i;
-    }
-  };
-  constexpr InvFact invFact{};
-
-  // O: with a depot; R: with rates
-  template <int n, bool O, bool R> struct SerSum {
-    double z[n], za, H[n], G[n], am;           // h_m over x_0 .. x_k, the same with -ka, za^m
-    double E[n], U[n], Gs[n], Hs[n], A;        // the sums
-    void add(int m) {
-      for (int k = 0; k < n; ++k) {
-        const double *f = invFact.f + m + k;
-        E[k] += H[k] * f[0];
-        if constexpr (R) U[k] += H[k] * f[1];
-        if constexpr (O) Gs[k] += G[k] * f[1];
-        if constexpr (O && R) Hs[k] += G[k] * f[2];
+      for (int i = 1; i < NSER + 4; ++i) f[i] = f[i - 1] / i;
+      double top = 1.0;
+      for (int i = 0; i < 64; ++i) {
+        double q = 1.0;
+        int m = 0;
+        while (q > 1e-16) q *= top / ++m;
+        terms[i] = m;
+        if (i > 0) top *= 0.5;
       }
-      if constexpr (O && R) A += am * invFact.f[m + 1];
-    }
-    void next() {
-      H[0] *= z[0];
-      for (int k = 1; k < n; ++k) H[k] = H[k - 1] + z[k] * H[k];
-      if constexpr (O) for (int k = 0; k < n; ++k) G[k] = H[k] + za * G[k];
-      if constexpr (O && R) am *= za;
     }
   };
-
-  template <int n, bool O, bool R> void propSeriesN(Prop<double>& p, const Disp<double>& d, int need, double t) {
-    SerSum<n, O, R> s;
-    s.za = d.xa * t;
-    s.am = 1.0;
-    s.A = 0.0;
-    for (int k = 0; k < n; ++k) {
-      s.z[k] = d.x[k] * t;
-      s.H[k] = s.G[k] = 1.0;
-      s.E[k] = s.U[k] = s.Gs[k] = s.Hs[k] = 0.0;
-    }
-    const double zmax = (O ? d.fast : d.fastD) * t;
-    double q = 1.0;  // zmax^m / m!: what the terms of order m are of the first one, at most
-    for (int m = 0; ; ) {
-      s.add(m);
-      q *= zmax / ++m;
-      if (!(q > 1e-16)) break;
-      s.next();
-    }
-    double tk = 1.0;
-    for (int k = 0; k < n; ++k, tk *= t) {
-      p.e[k] = s.E[k] * tk;
-      if constexpr (O) p.g[k] = s.Gs[k] * tk * t;
-      if constexpr (R) p.u[k] = s.U[k] * tk * t;
-      if constexpr (O && R) p.h[k] = s.Hs[k] * tk * t * t;
-    }
-    if constexpr (O) p.ed = std::exp(s.za);
-    if constexpr (O && R) p.eu = s.A * t;
+  constexpr SerConst serConst{};
+  static_assert(serConst.terms[0] == NSER, "NSER: the terms for s = 1");
+  // for 0 <= s <= 1, from the binary exponent of s
+  inline int serTerms(double s) {
+    uint64_t b;
+    std::memcpy(&b, &s, sizeof(b));
+    return serConst.terms[std::min(63, 1023 - (int)(b >> 52))];
   }
-  template <int n> void propSeries(Prop<double>& p, const Disp<double>& d, int need, double t, bool ka) {
+
+  // The coefficients for the inputs without (O = false) or with -ka, without or with rates (R): n columns each
+  // for e, u (R), g (O) and h (O and R), and one for the depot (O and R).  Filled as far as a step needs them
+  template <int n, bool O, bool R> struct SerCols {
+    enum { U = n, G = R ? 2 * n : n, H = G + n, A = H + n, NC = O ? (R ? A + 1 : H) : G, NP = (NC + 1) / 2 };
+  };
+  // two columns at a time
+  typedef double Two __attribute__((vector_size(16)));
+  inline Two two(const double *x) {
+    Two v;
+    std::memcpy(&v, x, sizeof(v));
+    return v;
+  }
+  struct SerPart {
+    int m = 0;                  // the terms filled
+    double z[3], za;            // the rates and -ka over the fastest
+    double h[3], g[3], am;      // h_m over x_0 .. x_k, the same with -ka, za^m
+    alignas(16) double c[NSER][14];  // an even number of columns; the last one may be unused
+    template <int n, bool O, bool R> void fill(const Disp<double>& d, double f, int M) {
+      typedef SerCols<n, O, R> C;
+      if (m == 0) {
+        za = d.xa / f;
+        am = 1.0;
+        for (int k = 0; k < n; ++k) {
+          z[k] = d.x[k] / f;
+          h[k] = g[k] = 1.0;
+        }
+      }
+      for (; m < M; ++m) {
+        const double *q = serConst.f + m;
+        double *o = c[m];
+        o[C::NP * 2 - 1] = 0.0;
+        each<n>([&](auto k) {
+          o[k] = h[k] * q[k];
+          if constexpr (R) o[C::U + k] = h[k] * q[k + 1];
+          if constexpr (O) o[C::G + k] = g[k] * q[k + 1];
+          if constexpr (O && R) o[C::H + k] = g[k] * q[k + 2];
+        });
+        if constexpr (O && R) o[C::A] = am * q[1];
+        each<n>([&](auto k) {
+          h[k] *= z[k];
+          if constexpr (k > 0) h[k] += h[k - 1];
+          if constexpr (O) g[k] = h[k] + za * g[k];
+        });
+        if constexpr (O && R) am *= za;
+      }
+    }
+  };
+  // of one theta; clear() for another
+  struct SerTab {
+    SerPart part[4];
+    void clear() { for (SerPart& p : part) p.m = 0; }
+  };
+
+  template <int n, bool O, bool R> void propSeriesN(Prop<double>& p, const Disp<double>& d, double t, SerPart& tab) {
+    typedef SerCols<n, O, R> C;
+    const double f = O ? d.fast : d.fastD, s = f * t;
+    const int M = serTerms(s);
+    if (tab.m < M) tab.template fill<n, O, R>(d, f, M);
+    Two v[C::NP];
+    const Two s2 = {s, s};
+    each<C::NP>([&](auto i) { v[i] = two(tab.c[M - 1] + 2 * i); });
+    for (int m = M - 2; m >= 0; --m) each<C::NP>([&](auto i) { v[i] = v[i] * s2 + two(tab.c[m] + 2 * i); });
+    double a[2 * C::NP], tk = 1.0;
+    std::memcpy(a, v, sizeof(a));
+    each<n>([&](auto k) {
+      p.e[k] = a[k] * tk;
+      if constexpr (O) p.g[k] = a[C::G + k] * tk * t;
+      if constexpr (R) p.u[k] = a[C::U + k] * tk * t;
+      if constexpr (O && R) p.h[k] = a[C::H + k] * tk * t * t;
+      tk *= t;
+    });
+    if constexpr (O) p.ed = std::exp(d.xa * t);
+    if constexpr (O && R) p.eu = a[C::A] * t;
+  }
+  template <int n> void propSeries(Prop<double>& p, const Disp<double>& d, int need, double t, bool ka, SerTab& tab) {
     if (ka) {
-      if (need) propSeriesN<n, true, true>(p, d, need, t);
-      else propSeriesN<n, true, false>(p, d, need, t);
+      if (need) propSeriesN<n, true, true>(p, d, t, tab.part[3]);
+      else propSeriesN<n, true, false>(p, d, t, tab.part[2]);
     } else if (need) {
-      propSeriesN<n, false, true>(p, d, need, t);
+      propSeriesN<n, false, true>(p, d, t, tab.part[1]);
     } else {
-      propSeriesN<n, false, false>(p, d, need, t);
+      propSeriesN<n, false, false>(p, d, t, tab.part[0]);
     }
   }
 
@@ -1009,45 +1056,46 @@ namespace lck {
 
   // Disp::sep, every gap times t at least ZTH: the modal formulas, differences of the exponentials of the
   // rates over the gaps of the rates
-  template <int n> void propSepN(Prop<double>& p, const Disp<double>& d, int need, double t) {
+  template <int n, bool R> void propSepN(Prop<double>& p, const Disp<double>& d, int need, double t) {
     const int z = n + d.mc.oral;  // the index of 0
     double c[n], u[n];
     for (int i = 0; i < n; ++i) {
       c[i] = std::exp(d.x[i] * t);
-      u[i] = (c[i] - 1.0) * d.ix[5 * i + z];
+      if constexpr (R) u[i] = (c[i] - 1.0) * d.ix[5 * i + z];
     }
     for (int k = 0; k < n; ++k) {
       for (int i = 0; k > 0 && i + k < n; ++i) {
         c[i] = (c[i] - c[i + 1]) * d.ix[5 * i + i + k];
-        u[i] = (u[i] - u[i + 1]) * d.ix[5 * i + i + k];
+        if constexpr (R) u[i] = (u[i] - u[i + 1]) * d.ix[5 * i + i + k];
       }
       p.e[k] = c[0];
-      if (need) p.u[k] = u[0];
+      if constexpr (R) p.u[k] = u[0];
     }
     if (d.mc.oral) kaNodes<n>(p, d, need, t);
   }
 
   // the number of compartments fixed, so the loops unroll
-  template <int n> bool propModalN(Prop<double>& p, const Disp<double>& d, int need, double t) {
+  template <int n> bool propModalN(Prop<double>& p, const Disp<double>& d, int need, double t, SerTab& tab) {
     // a depot infusion is one difference more than the other inputs: wider gaps
     const double lim = need & RATE_D ? 5.0 * ZTH : ZTH;
     if (t > 0.0 && t * (need ? d.gap0 : d.gap) >= lim) {
-      propSepN<n>(p, d, need, t);  // cheaper than the series
+      if (need) propSepN<n, true>(p, d, need, t);  // cheaper than the series
+      else propSepN<n, false>(p, d, need, t);
       return true;
     }
     if (!(t >= 0.0 && d.fastD * t <= 1.0)) return false;
     // -ka far from the rates: the series over the rates only, so as short as they are slow
     const bool far = d.mc.oral && d.gapA * t >= lim;
     if (!far && d.mc.oral && !(d.fast * t <= 1.0)) return false;
-    propSeries<n>(p, d, need, t, d.mc.oral && !far);
+    propSeries<n>(p, d, need, t, d.mc.oral && !far, tab);
     if (far) kaNodes<n>(p, d, need, t);
     return true;
   }
   // false: a long step with rates too close for it, left to the table
-  inline bool propModal(Prop<double>& p, const Disp<double>& d, int need, double t) {
-    if (d.mc.ncmt == 1) return propModalN<1>(p, d, need, t);
-    if (d.mc.ncmt == 2) return propModalN<2>(p, d, need, t);
-    return propModalN<3>(p, d, need, t);
+  inline bool propModal(Prop<double>& p, const Disp<double>& d, int need, double t, SerTab& tab) {
+    if (d.mc.ncmt == 1) return propModalN<1>(p, d, need, t, tab);
+    if (d.mc.ncmt == 2) return propModalN<2>(p, d, need, t, tab);
+    return propModalN<3>(p, d, need, t, tab);
   }
 
   template <class T> void makeProp(Prop<T>& p, const Disp<T>& d, int need, double t) {
@@ -1057,12 +1105,17 @@ namespace lck {
   }
   inline int needOf(const double rd, const double rc) { return (rc != 0.0 ? RATE_C : 0) | (rd != 0.0 ? RATE_D : 0); }
 
-  // the coefficients of a step, cached or not (the same numbers)
+  // the coefficients of a step, cached or not (the same numbers); tab: the series of this theta so far
+  inline void stepProp(Prop<double>& p, const Disp<double>& d, int need, double t, SerTab& tab) {
+    if (!(d.sep && propModal(p, d, need, t, tab))) makeProp(p, d, need, t);
+  }
   template <class T> void stepProp(Prop<T>& p, const Disp<T>& d, int need, double t) {
     if constexpr (std::is_same<T, double>::value) {
-      if (d.sep && propModal(p, d, need, t)) return;
+      SerTab tab;
+      stepProp(p, d, need, t, tab);
+    } else {
+      makeProp(p, d, need, t);
     }
-    makeProp(p, d, need, t);
   }
 
   // o = v[0] + N_1 v[1] + N_2 v[2]
@@ -1101,6 +1154,40 @@ namespace lck {
       if (rd != 0.0) y[0] += rd * p.eu;
     }
     applyPow(d, v, y + c);
+  }
+  // the same sums in the same order for values, written out
+  template <int n> void applyPropN(const Prop<double>& p, const Disp<double>& d, const double *y0,
+                                   double rd, double rc, double *y) {
+    const Micro<double>& m = d.mc;
+    const double *z = y0 + m.oral, kd = m.oral ? m.ka * y0[0] : 0.0, kr = m.ka * rd;
+    double v[3], *o = y + m.oral;  // v: the central amount's part of N_k
+    each<n>([&](auto k) { v[k] = p.e[k] * z[0]; });
+    if (m.oral) {
+      each<n>([&](auto k) { v[k] += kd * p.g[k]; });
+      y[0] = p.ed * y0[0];
+      if (rd != 0.0) {
+        each<n>([&](auto k) { v[k] += kr * p.h[k]; });
+        y[0] += rd * p.eu;
+      }
+    }
+    if (rc != 0.0) each<n>([&](auto k) { v[k] += rc * p.u[k]; });
+    if constexpr (n == 1) {
+      o[0] = v[0];
+    } else {
+      const double a1 = p.e[1] * z[1];
+      double o0 = v[0] + d.n1[0] * v[1] + m.k21 * a1, o1 = p.e[0] * z[1] + d.n1[1] * a1 + m.k12 * v[1];
+      if constexpr (n == 3) {
+        const double a2 = p.e[1] * z[2], b1 = p.e[2] * z[1], b2 = p.e[2] * z[2];
+        const auto n2 = [&](double x, int i) {
+          return x + d.n2[i][0] * v[2] + d.n2[i][1] * b1 + d.n2[i][2] * b2;
+        };
+        o[2] = n2(p.e[0] * z[2] + d.n1[2] * a2 + m.k13 * v[1], 2);
+        o0 = n2(o0 + m.k31 * a2, 0);
+        o1 = n2(o1, 1);
+      }
+      o[0] = o0;
+      o[1] = o1;
+    }
   }
   // the number of compartments fixed, so the loops unroll
   template <class T> void applyProp(const Prop<T>& p, const Disp<T>& d, const T *y0, double rd, double rc, T *y) {
@@ -1156,19 +1243,31 @@ namespace lck {
   // seen before (irregular times) costs two comparisons, not a search of all entries
   template <> struct PropCache<double> {
     static constexpr int BITS = 5;  // 32 places
-    struct Ent { double t = NAN; int need = 0; Prop<double> p; };
+    struct Ent {
+      double t = NAN;
+      int need = 0;
+      uint32_t age = 0;
+      Prop<double> p;
+      bool is(double t_, int need_, uint32_t age_) const { return t == t_ && need == need_ && age == age_; }
+    };
     Ent e[2 << BITS];
-    void clear() { for (Ent& s : e) s.t = NAN; }
+    SerTab tab;
+    uint32_t age = 0;  // the thetas so far: an entry of an earlier one is void
+    void clear() {
+      if (++age == 0) for (Ent& s : e) s.t = NAN;
+      tab.clear();
+    }
     const Prop<double>& get(const Disp<double>& dp, int need, double t) {
       uint64_t b;
       std::memcpy(&b, &t, sizeof(b));
       Ent *s = e + 2 * ((b * 0x9E3779B97F4A7C15ULL) >> (64 - BITS));
-      if (s[0].t == t && s[0].need == need) return s[0].p;
-      if (s[1].t == t && s[1].need == need) return s[1].p;
+      if (s[0].is(t, need, age)) return s[0].p;
+      if (s[1].is(t, need, age)) return s[1].p;
       s[1] = s[0];
       s[0].t = t;
       s[0].need = need;
-      stepProp(s[0].p, dp, need, t);
+      s[0].age = age;
+      stepProp(s[0].p, dp, need, t, tab);
       return s[0].p;
     }
   };

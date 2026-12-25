@@ -192,6 +192,7 @@ namespace stan {
       }
       // the value rows' context (linCmtA): disposition and per-dt entries of the last theta
       ThetaCtx<double> valCtx_;
+      long long valShape_ = 0;  // shapeKey_ of valCtx_
       CtxKey ctxKey_;
 
       double c1_, c2_;
@@ -1169,6 +1170,12 @@ namespace stan {
         }
       }
 
+      // The amounts the row starts from, for evalTo(), which has the micro constants of its theta
+      void linAcalcYp() {
+        yp_.resize(ncmt_ + oral0_);
+        for (int i = oral0_ + ncmt_; i--;) yp_(i, 0) = A_[i];
+      }
+
       void linAcalcAlast(const Eigen::Matrix<double, Eigen::Dynamic, 1>& yp,
                          const Eigen::Matrix<double, Eigen::Dynamic, 2>& g,
                          const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta) {
@@ -1176,8 +1183,7 @@ namespace stan {
         // In place: no allocation once yp_/g_ are sized.  The in-place
         // micro-constant conversion is statement for statement the same as
         // macros2micros().
-        yp_.resize(ncmt_ + oral0_);
-        for (int i = oral0_ + ncmt_; i--;) yp_(i, 0) = A_[i];
+        linAcalcYp();
         g_.resize(ncmt_, 2);
         stan::math::macros2microsInplace(theta, ncmt_, trans_, g_);
       }
@@ -1326,6 +1332,19 @@ namespace stan {
         if (cx.ok && cx.key == ctxKey_) return false;
         cx.key = ctxKey_;
         cx.ok = true;
+        return true;
+      }
+
+      // the same for the value rows, whose key is the shape and theta: compared in place
+      bool valStale(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta) {
+        CtxKey& k = valCtx_.key;
+        const int n = (int)theta.size();
+        if (valCtx_.ok && valShape_ == shapeKey_ && k.n == n &&
+            memcmp(k.v, theta.data(), (size_t)n*sizeof(double)) == 0) return false;
+        k.clear();
+        k.append(theta.data(), n);
+        valShape_ = shapeKey_;
+        valCtx_.ok = true;
         return true;
       }
 
@@ -1671,12 +1690,12 @@ namespace stan {
       // without the return-value allocation.
       void evalTo(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta,
                   Eigen::Matrix<double, Eigen::Dynamic, 1>& fx) {
-        // g_ and ka follow from theta: rows at the same theta share the disposition
-        // and the coefficients of a repeated time step
-        ctxKeyBegin();
-        ctxKey_.append(theta.data(), (int)theta.size());
-        if (ctxStale(valCtx_)) {
+        // rows at the same theta share the micro constants, the disposition and the
+        // coefficients of the time steps
+        if (valStale(theta)) {
           valCtx_.pc.clear();
+          g_.resize(ncmt_, 2);
+          stan::math::macros2microsInplace(theta, ncmt_, trans_, g_);
           linCmtDisp<double>(g_, oral0_ ? theta[ncmt_*2] : 0.0, valCtx_.dp);
         }
         fx.resize(ncmt_ + oral0_);
