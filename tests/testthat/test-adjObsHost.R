@@ -137,3 +137,33 @@ test_that("steady state with central switched off: only the depot fills, forward
     }
   }
 })
+
+test_that("the host's steady-state doses: a fixed lag shorter and longer than the interval, a dose below zero", {
+  .check <- .ahChecker()
+  .ss <- function(ss, rate = 0) list(.ahRec(0, 1, 40), .ahRec(2.2, 1, 60, rate = rate, ii = 3, ss = ss))
+  for (.lag in c("alag(central)=0.8", "alag(central)=7.7", "alag(central)=0")) {
+    for (.s in 1:2) {
+      .check(.ss(.s), .lag, lag = FALSE)
+      .check(.ss(.s, 60), .lag, lag = FALSE)
+      .check(.ss(.s, 24), .lag, lag = FALSE)
+    }
+  }
+  # no positive amount: rxode2 iterates
+  for (.s in 1:2) {
+    .check(.ss(.s), "f(central)=-0.5", lag = FALSE)
+    .check(.ss(.s), "f(central)=-0.5\nalag(central)=0.8", lag = FALSE)
+  }
+  # an infusion with a rate of zero
+  .zero <- list(.ahRec(0, 1, 40), .ahRec(2.2, 1, 60, rate = -2, ii = 3, ss = 1), .ahRec(5, 1, 30))
+  .check(.zero, "f(central)=(t<2)\ndur(central)=1", lag = FALSE)
+  .check(.zero, "f(central)=(t<2)\ndur(central)=1\nalag(central)=0.8", lag = FALSE)
+  # an infusion that stops between the last observation and a steady-state dose
+  .stop <- list(.ahRec(0, 1, 40), .ahRec(7.7, 1, 60, rate = 60), .ahRec(9, 1, 60, ii = 3, ss = 1))
+  .check(.stop, "alag(central)=0", lag = FALSE)
+  # an infusion longer than the interval, which rxode2 iterates, also with a second steady state added to it
+  .long <- .ahRec(2.2, 1, 60, rate = 15, ii = 3, ss = 1)
+  .added <- .ahRec(2.2, 1, 60, ii = 3, ss = 2)
+  .check(list(.long), "alag(central)=0.8", lag = FALSE)
+  .check(list(.long, .added), "alag(central)=0.8", lag = FALSE)
+  .check(list(.long, .added), "f(central)=1", lag = FALSE)
+})

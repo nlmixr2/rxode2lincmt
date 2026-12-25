@@ -21,11 +21,26 @@ namespace lck {
     for (int i = 0; i < n; ++i) d[i] = (i == r.cmt ? r.amt : 0.0) + r.more[i < TAPE_N ? i : 0];
     T z[MS];
     T *x = r.carry ? z : y;  // a carried steady state is added to the amounts the record starts from
-    if (r.ss == 1) ssBolus(dp, d, r.tau, x);
+    if (!r.cyc.empty()) {  // the fixed point of the cycle: its amounts from zero, repeated every tau
+      T w[MS], v[MS];
+      for (int i = 0; i < n; ++i) w[i] = 0.0;
+      for (const Stage& s : r.cyc) {
+        w[r.cmt] = w[r.cmt] + s.d;
+        propagate(dp, w, s.b[0], s.b[1], s.dt, v);
+        for (int i = 0; i < n; ++i) w[i] = v[i];
+      }
+      ssBolus(dp, w, r.tau, x);
+    } else if (r.ss == 1) ssBolus(dp, d, r.tau, x);
     else if (r.ss == 2) ssInfusion(dp, r.rd, r.rc, r.tinf, r.tau, x);
     else if (r.ss == 3) ssInfinite(dp.mc, r.rd, r.rc, x);
     else for (int i = 0; i < n; ++i) y[i] += d[i];
     emptyHeldSs(r, dp.mc.oral, n, x);
+    for (const Stage& s : r.tail) {
+      T w[MS];
+      x[r.cmt] = x[r.cmt] + s.d;
+      propagate(dp, x, s.b[0], s.b[1], s.dt, w);
+      for (int i = 0; i < n; ++i) x[i] = w[i];
+    }
     if (r.carry && r.ss != 0) for (int i = 0; i < n; ++i) y[i] += z[i];
   }
 
