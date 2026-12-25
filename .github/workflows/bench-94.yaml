@@ -1,0 +1,48 @@
+# Temporary (rxode2lincmt#94): time plain linCmt() solves on each OS.
+name: bench-94.yaml
+on:
+  push:
+    branches: [issue-94]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ${{ matrix.os }}
+    name: bench ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-lincmt
+        with:
+          extra-packages: any::remotes
+          ccache: 'false'
+      - name: Install the three builds and rxode2
+        shell: bash
+        run: |
+          # before the one-kernel change (#57), before #53, and with #53
+          for pair in before57=37b55ce before53=89b8972 with53=74407df; do
+            name=${pair%=*}
+            git worktree add "src-$name" "${pair#*=}"
+            # rxode2 asks for this version; the tables it reads are append-only
+            sed -i.bak 's/^Version:.*/Version: 0.1.1.9002/' "src-$name/DESCRIPTION"
+            mkdir "lib-$name"
+            R CMD INSTALL --no-docs --no-multiarch -l "lib-$name" "src-$name"
+          done
+          # a second copy of the last build shows the noise of the machine
+          cp -R lib-with53 lib-with53again
+          R CMD INSTALL --no-docs --no-multiarch src-with53
+          Rscript -e 'remotes::install_github("nlmixr2/rxode2@a5d79a13e047b44211761a197483dc0e2aa50c99", upgrade = "never")'
+      - name: Benchmark
+        shell: bash
+        run: |
+          Rscript bench/lincmt_value.R before57=lib-before57 before53=lib-before53 \
+            again=lib-with53again with53=lib-with53 rounds=7 | tee bench.txt
+          { echo '```'; sed -n '/platform\|^R version/,$p' bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
