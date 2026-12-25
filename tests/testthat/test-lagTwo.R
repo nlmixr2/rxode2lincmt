@@ -66,9 +66,8 @@ test_that("a second solve of the subject reads nothing of the first", {
   .fresh <- .solve(.t)
   expect_false(anyNA(.fresh))
   .again <- .solve(c(0, 1, 2, 5, 9))
-  # the decomposition's own row of record 2 is the first solve's: NA, not it
-  expect_true(all(is.na(.again[2, ])))
-  expect_equal(.again[-2, ], .fresh[-2, ])
+  # record 2 is rebuilt, not read from the first solve's row
+  expect_equal(.again, .fresh)
   expect_equal(.solve(.t - c(0.5, 0.2, 0, 0, 0))[3:5, ], .fresh[3:5, ])
 })
 
@@ -80,21 +79,30 @@ test_that("a reset leaves nothing for the second-order lag reads", {
   .amt <- c(100, 60, 0, 80, 0, 0, 0)
   .th <- .hsTheta(.hsPar(2, 1), 7L)
   .got <- .linCmtHostResolve(.t, .t, .cmt, .amt, .th, 2L, .calls, 3L, 0L)$out
-  expect_true(all(is.na(.got[c(3, 5), ])))
+  expect_true(all(.got[3, ] == 0))
   .only <- .linCmtHostResolve(.t[4:7], .t[4:7], .cmt[4:7], .amt[4:7], .th[4:7, ], 2L, .calls, 0L, 0L)$out
-  expect_equal(.got[6:7, ], .only[3:4, ])
+  expect_equal(.got[4:7, ], .only)
 })
 
-test_that("a record at the time of the one before it is NA under other parameters", {
+# under a change at the time of a central dose: the depot's part was there when
+# the parameters changed (NA), the central one entered under the new ones
+.ltChanged <- function(got, new) {
+  expect_true(all(is.na(got[, c(1, 3)])))
+  expect_equal(got[, c(2, 4)], new[, c(2, 4)])
+}
+
+test_that("a record at the time of the one before it takes its own parameters", {
   .calls <- rbind(cbind(-17L, .ltOut(0:1, 7L) * 7L), cbind(-18L, .ltOut(0:1, 7L)))
   .t <- c(0, 3, 3, 5)
   .th <- .hsTheta(.hsPar(2, 1), 4L)
   .solve <- function(th) .linCmtHostResolve(.t, .t, c(0L, 1L, -1L, -1L), c(100, 60, 0, 0), th, 2L, .calls, 0L, 0L)$out
   expect_false(anyNA(.solve(.th)))
+  .new <- .th
+  .new[, 1] <- 3
   .th[3:4, 1] <- 3
   .got <- .solve(.th)
   expect_false(anyNA(.got[1:2, ]))
-  expect_true(all(is.na(.got[3:4, ])))
+  .ltChanged(.got[3:4, ], .solve(.new)[3:4, ])
 })
 
 test_that("a steady state that has no solution is NA", {
@@ -143,18 +151,26 @@ test_that("the solve's own pass reads what the output pass does", {
   expect_false(anyNA(.got$live))
   expect_equal(.got$live[-1, ], .got$out[-1, ])
   # other parameters at that time
+  .new <- .th
+  .new[, 1] <- 3
   .th[4:6, 1] <- 3
-  expect_true(all(is.na(.solve(.th)$live[4:6, ])))
+  .got <- .solve(.th)
+  expect_equal(.got$live[-1, ], .got$out[-1, ])
+  .ltChanged(.got$live[4:6, ], .solve(.new)$out[4:6, ])
 })
 
-test_that("an iterated steady state is NA, also after a closed-form one at the same record", {
+# the stand-in's iterated record is one advance with rxode2's steady-state flag:
+# test-lagTwoSolve.R has the real iteration
+test_that("a record solved with the steady-state flag has the second-order lag reads", {
   .calls <- rbind(cbind(-17L, .ltOut(0:1, 7L) * 7L), cbind(-18L, .ltOut(0:1, 7L)))
   .t <- c(0, 2, 4, 6, 9)
   .th <- .hsTheta(.hsPar(2, 1), 5L)
-  .got <- .linCmtHostResolve(.t, .t, c(1L, -1L, 0L, -1L, -1L), c(60, 0, 100, 0, 0), .th, 2L, .calls, 0L, 3L)
-  expect_false(anyNA(.got$out[1:2, ]))
-  expect_true(all(is.na(.got$out[3:5, ])))
-  expect_true(all(is.na(.got$live[4:5, ])))
+  .solve <- function(ssAt) {
+    .linCmtHostResolve(.t, .t, c(1L, -1L, 0L, -1L, -1L), c(60, 0, 100, 0, 0), .th, 2L, .calls, 0L, ssAt)
+  }
+  .got <- .solve(3L)
+  expect_equal(.got$out, .solve(0L)$out)
+  expect_equal(.got$live, .got$out)
 })
 
 test_that("initial amounts are no dose for the second-order lag reads", {
