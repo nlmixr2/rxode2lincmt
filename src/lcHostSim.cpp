@@ -114,6 +114,7 @@ struct lcSim {
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
   int extraEvid = 0;
   double extraDose = 0.0;
+  int resetAt = -1;   // a record that is an EVID 3 reset
   ptrdiff_t saved[lcOffN];
   lcHostFn_getTime savedGetTime;
   lcHostFn_getRxSolve savedGetRx;
@@ -296,6 +297,15 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
+  // rxode2's linCmtOriginReset(): a new solve, and an EVID 3 reset
+  void originReset() {
+    memset(ind.linCmtOrigin, 0, sizeof(ind.linCmtOrigin));
+    memset(ind.linCmtOriginOut, 0, sizeof(ind.linCmtOriginOut));
+    ind.linCmtOriginSeeded = ind.linCmtOriginOutSeeded = 0;
+    ind.linCmtOriginIdx = -1;
+    ind.linCmtOriginSS = 0;
+  }
+
   // one record of the solve loop, entered from the previous record's time xp
   void solveRecord(int i, double xp, NumericVector &val) {
     double *yp = solve.data() + (size_t)i*neq;
@@ -304,6 +314,11 @@ struct lcSim {
     bool ssInf = setupSs(i, yp);
     if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
     if (!ssInf) applyDose(i, yp, false);
+    if (i == resetAt) {
+      std::copy(inits.begin(), inits.end(), yp);
+      std::fill(infRate.begin(), infRate.end(), 0.0);
+      originReset();
+    }
     if (lhsInSolve) {
       ind._rxFlag = 11;
       if (lhsRow) {
@@ -486,6 +501,56 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.unbind();
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
                       _["calls"] = callOut);
+}
+
+//' Solve one synthetic subject again at other event times (test hook)
+//'
+//' As [.linCmtHostSim()] with linCmtB(), for boluses into a model that lags
+//' the depot and the central compartment: the subject is solved at the times
+//' `t0`, then again at `t`, as an estimator does when a lag changes.
+//'
+//' @param t0,t record times of the two solves (each sorted)
+//' @param doseCmt,doseAmt,theta,ncmt,calls as for [.linCmtHostSim()]
+//' @param resetAt record (from 1) that is an EVID 3 reset, 0 for none
+//' @return the output pass results of `calls` after the second solve
+//' @keywords internal
+//' @export
+// [[Rcpp::export(.linCmtHostResolve)]]
+NumericMatrix linCmtHostResolve(NumericVector t0, NumericVector t, IntegerVector doseCmt,
+                                NumericVector doseAmt, NumericMatrix theta, int ncmt,
+                                IntegerMatrix calls, int resetAt) {
+  const int n = t.size(), m = ncmt + 1;
+  NumericVector zero(n);
+  IntegerVector none(n);
+  lcSimCheck(n, m, ncmt, 1, doseCmt, doseAmt, zero, theta, calls, NumericVector(7),
+             none, zero, zero, none, NumericVector(0));
+  if (t0.size() != n || resetAt < 0 || resetAt > n) {
+    Rcpp::stop("linCmtHostResolve: inconsistent inputs");
+  }
+  lcSim sim;
+  sim.t = t0; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = zero;
+  sim.theta = theta; sim.ss = none; sim.ssTau = zero; sim.ssVar = zero; sim.ssCmt = none;
+  sim.n = n; sim.ncmt = ncmt; sim.oral0 = 1; sim.trans = 1; sim.m = m;
+  sim.useB = true; sim.hPar = -1; sim.hStep = 0; sim.forwardMax = 2;
+  sim.neq = m + ncmt*(2*ncmt + 1) + 1;
+  sim.h.assign(7, 1e-4);
+  sim.ini0.assign(m, 0.0);
+  sim.lhsInSolve = true;
+  sim.resetAt = resetAt - 1;
+  sim.fillRecords();
+  if (resetAt > 0) sim.evid[resetAt - 1] = 3;
+  sim.setupStructs(3, 127, -1, 3, 3);
+  NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
+  NumericMatrix out(n, calls.nrow()), callVal(0, 0);
+  sim.bind();
+  sim.solvePass(val);
+  sim.t = t;
+  lcSimTimes.assign(t.begin(), t.end());
+  sim.originReset();
+  sim.solvePass(val);
+  sim.outputPass(calls, callVal, lhs, out);
+  sim.unbind();
+  return out;
 }
 
 // linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's default stride (no -39)

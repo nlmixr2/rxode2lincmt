@@ -39,37 +39,42 @@ struct linCmtOriginJac {
     double J[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX*NP] = {0};
     double th[NP] = {0};
     int state = NONE;
+    int raw = -1;           // the event ind->ix named at this record
+    bool ss = false;        // stored by a steady state
   };
   Row in, out;              // row entry and output state, as ind->linCmtOrigin / linCmtOriginOut
   std::vector<Row> hist;    // per record; NONE where the solve advanced nothing
-  int last = -1;            // record last advanced
   int ssIdx = -1;           // record last seeded by a closed-form steady state
 
   void roll() { in = out; }
 
-  // the steps to idx are about to be taken: drop what an earlier solve left
-  void enter(int idx) {
-    if (idx < last) {
-      for (Row &r : hist) r.state = NONE;
-      ssIdx = -1;
-      last = -1;
-    }
-    for (int i = last + 1; i < idx && i < (int)hist.size(); ++i) hist[i].state = NONE;
-    last = idx;
-    out = in;
-  }
+  // the step to a record starts from its entry state, however often it is taken
+  void enter() { out = in; }
 
-  void store(int idx) {
+  void store(int idx, int raw, bool ss) {
     if (idx < 0) return;
     if ((int)hist.size() <= idx) hist.resize(idx + 1);
+    out.raw = raw;
+    out.ss = ss;
     hist[idx] = out;
   }
 
-  // the record at or before idx whose Jacobian holds at idx, or -1
-  int from(int idx) const {
-    int i = std::min(idx, (int)hist.size() - 1);
-    while (i >= 0 && hist[i].state == NONE) --i;
-    return i;
+  // The rows are kept from one solve of the subject to the next, and a record
+  // that is no longer advanced (a lag moved it to the time of the one before)
+  // keeps its old one.  Is record idx's row of the present solve?  tied: the
+  // record is at the time of the one before it, or the first.
+  bool current(int idx, int raw, bool tied) const {
+    const Row &r = hist[idx];
+    return r.raw == raw && (r.ss || !tied);
+  }
+
+  // the parameters the row was carried with, but for the rounding of the
+  // scaled finite-difference ones
+  static bool sameTheta(const Row &r, const Eigen::Matrix<double, Eigen::Dynamic, 1> &th) {
+    for (int k = 0; k < (int)th.size(); ++k) {
+      if (!(std::fabs(th(k) - r.th[k]) <= 1e-9*std::fabs(th(k)))) return false;
+    }
+    return true;
   }
 
   void setTheta(const Eigen::Matrix<double, Eigen::Dynamic, 1> &th) {
@@ -89,6 +94,9 @@ struct linCmtOriginJac {
     lc.linCmtDisp<linCmtOjT>(t.g, t.ka, dp);
     linCmtOjVec y(m);
     lc.linCmtSteady<linCmtOjT>(dp, y);
+    for (int j = 0; j < m; ++j) {
+      if (std::isnan(y(j).v_)) return;   // no steady state
+    }
     save(q0, y);
     setTheta(th);
     out.state = OK;

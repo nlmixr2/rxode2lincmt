@@ -1667,7 +1667,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
     b.originJac.reset(new linCmtOriginJac());
   }
   linCmtOriginJac *jac = b.originJac.get();
-  if (jac != NULL) jac->enter(idx);
+  if (jac != NULL) jac->enter();
   int sIn = IND(ind, linCmtOriginSeeded), sOut;
   if (IND(ind, linSS) != 0) {
     sOut = linCmtOriginSeedSs(ind, op, O, P, fx, m);
@@ -1685,7 +1685,9 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   }
   IND(ind, linCmtOriginOutSeeded) = sOut;
   linCmtOriginCacheRow(ind, idx, m, O, P, sOut);
-  if (jac != NULL) jac->store(idx);
+  if (jac != NULL && idx >= 0) {
+    jac->store(idx, IND(ind, ix)[idx], IND(ind, doSS) || IND(ind, linSS) != 0);
+  }
 }
 
 // linCmtB's which1 = -9 / -10 cases: the PER-COMPARTMENT dose-time and
@@ -1849,6 +1851,9 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
   return linCmtOriginAmount(lc, P, th, oral0, j, out);
 }
 
+static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int step,
+                                     int end, int w, int flag);
+
 // linCmtB's which1 = -17 / -18 cases: the second derivatives by the lag L_q
 // of one compartment's doses (linCmtOriginJac.h), for a model that lags several
 // linCmt() compartments, each with its own lag:
@@ -1861,6 +1866,32 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
 // model that lags fewer than two compartments or asks for no derivative, once
 // a parameter changed between the records, and with a steady state that rxode2
 // iterates (beside ODEs, or a lagged infusion).
+//
+// linCmtOriginJacRow(): the carried Jacobian that holds at a finished record,
+// or NULL (NA).  It comes from the record the decomposition does, since doses
+// at that time add no parameter to it.
+static const linCmtOriginJac::Row *linCmtOriginJacRow(const linCmtOriginJac &jac,
+                                                      rx_solving_options_ind *ind, int idx, int m,
+                                                      const Eigen::Matrix<double, Eigen::Dynamic, 1> &th) {
+  static const linCmtOriginJac::Row none;   // before any advance: no parameter acted yet
+  const int from = linCmtOriginCached(ind, idx, -1, -1, RX_LINCMT_ORIGIN_SLOTW(m),
+                                      m*RX_LINCMT_ORIGIN_MAX);
+  if (from < 0) return &none;
+  if (from >= (int)jac.hist.size() || jac.hist[from].state == linCmtOriginJac::NONE) {
+    // the first record is cached without an advance
+    return from == 0 ? &none : NULL;
+  }
+  const int *ix = IND(ind, ix);
+  const bool tied = from == 0 || getTime(ix[from], ind) == getTime(ix[from - 1], ind);
+  if (!jac.current(from, ix[from], tied)) return NULL;
+  // a reset since then left nothing of its state
+  for (int i = from; i <= idx && from < idx; ++i) {
+    if (getEvid(ind, ix[i]) == 3) return NULL;
+  }
+  const linCmtOriginJac::Row *row = &jac.hist[from];
+  return linCmtOriginJac::sameTheta(*row, th) ? row : NULL;
+}
+
 static inline double linCmtBoriginLag2(stan::math::linCmtStan &lc,
                                        rx_solving_options_ind *ind,
                                        rx_solving_options *op, int idx, bool reQuery,
@@ -1879,19 +1910,11 @@ static inline double linCmtBoriginLag2(stan::math::linCmtStan &lc,
   }
   const linCmtOriginJac *jac = linCmtBindGet(ind).originJac.get();
   if (jac == NULL) return NA_REAL;
-  static const linCmtOriginJac::Row none;   // before any advance: no parameter acted yet
-  const linCmtOriginJac::Row *row = &jac->out;
-  if (reQuery) {
-    const int from = jac->from(idx);
-    // a reset since that record left nothing of its state
-    for (int i = from + 1; from >= 0 && i <= idx; ++i) {
-      if (getEvid(ind, IND(ind, ix)[i]) == 3) return NA_REAL;
-    }
-    row = from < 0 ? &none : &jac->hist[from];
-  }
-  if (row->state == linCmtOriginJac::BAD) return NA_REAL;
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
+  const linCmtOriginJac::Row *row = reQuery ?
+    linCmtOriginJacRow(*jac, ind, idx, ncmt + oral0, th) : &jac->out;
+  if (row == NULL || row->state == linCmtOriginJac::BAD) return NA_REAL;
   return linCmtOriginJac::read(lc, *row, origin + q*RX_LINCMT_ORIGIN_MAX, rate, th, ncmt, oral0,
                                trans, q, out == RX_LINCMT_ORIGIN_CONC ? -1 : out, k);
 }
