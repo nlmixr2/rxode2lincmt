@@ -495,9 +495,8 @@ test_that("second derivatives at a steady state, alone and beside ODEs", {
       tight(e, nc = 2)
       tight(e, nc = 2, ssMethod = "iterate")
       .drHess(e, nc = 2, minSS = 40, maxSS = 40)
-      # too few to be a steady state: refused
-      m <- .drPair(2, NULL, list(h = c(-21, 0)), "d/dt(eff)=cp-eff")
-      expect_true(all(is.na(.drRun(m$lin, .drOralP, e, minSS = 4, maxSS = 4)$h)))
+      # too few to be a steady state: the derivatives of the doses that were given
+      .drHess(e, nc = 2, minSS = 4, maxSS = 4)
     }
   }
 })
@@ -534,13 +533,13 @@ test_that("second derivatives beside ODEs with central turned off", {
   hess(2, e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)
 })
 
-test_that("a large amount does not hide another one that is not the solve's", {
+test_that("a steady state that stopped early is told from one that did not, also beside a large amount", {
   .drSkip()
-  # stopped before it is a steady state: the amount in central is not that of the regimen without end
+  # two intervals and the record's own dose
   m <- .drOral(1, "f(central)=exp(tF)", list(s = c(-16, 4 * 8 + 1)))
   p <- c(cl = 0.1, v = 1, ka = 0.1, tF = 0)
   e <- rbind(.drDose(0, 1, ss = 1, ii = 1), .drRec(0, 1, 2e9, cmt = "depot"), .drObs(1))
-  expect_true(is.na(.drRun(m$lin, p, e, minSS = 2, maxSS = 2)$s))
+  expect_equal(.drRun(m$lin, p, e, minSS = 2, maxSS = 2)$s, sum(exp(-0.1 * 1:3)), tolerance = 1e-6)
   z <- .drRun(m$lin, p, e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 1000)
   expect_equal(z$s, exp(-0.1) / (1 - exp(-0.1)), tolerance = 1e-6)
 })

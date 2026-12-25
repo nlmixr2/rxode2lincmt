@@ -379,8 +379,8 @@ static bool linCmtFwdSsRecord(linCmtBind &b, rx_solving_options_ind *ind, rx_sol
   p.r.at = j; p.r.cmt = rec.cmt;
   linCmtFwdMode(d);
   const lcSsStage *solved = linCmtFwdSolved(b, j);
-  if (!linCmtFwdSsRead(d.s->list, IND(ind, ix)[j], rec, solved, linCmtBssReps(b, ind, op, j, d.m - d.oral, d.oral, d.trans),
-                       d.oral, p)) { d.bad = true; return true; }
+  const int reps = linCmtBssReps(b, ind, op, j, d.m - d.oral, d.oral, d.trans);
+  if (!linCmtFwdSsRead(d.s->list, IND(ind, ix)[j], rec, solved, reps, d.oral, p)) { d.bad = true; return true; }
   if (!linCmtFwdRec(d, *d.s, p.r)) d.bad = true;
   if (solved == NULL) { linCmtFwdSs(d, p, o); return true; }
   const int ncmt = d.m - d.oral;
