@@ -1858,8 +1858,9 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
 //
 // q and out as for -9, k the parameter's slot (p1, v1, p2, p3, p4, p5, ka; ka
 // at 2*ncmt).  d2 / dL_q dL_r is 0 for q != r.  NA_REAL where -9 is, for a
-// model that lags fewer than two compartments or asks for no derivative, and
-// once a parameter changed between the records.
+// model that lags fewer than two compartments or asks for no derivative, once
+// a parameter changed between the records, and with a steady state that rxode2
+// iterates (beside ODEs, or a lagged infusion).
 static inline double linCmtBoriginLag2(stan::math::linCmtStan &lc,
                                        rx_solving_options_ind *ind,
                                        rx_solving_options *op, int idx, bool reQuery,
