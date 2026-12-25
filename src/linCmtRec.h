@@ -4,6 +4,7 @@
 // of the adjoint (linCmtEig.h) and the replay of the per-subject tape (linCmtAdjTape.h)
 #include "linCmtKernel.h"
 #include "linCmtTape.h"
+#include <algorithm>
 #include <array>
 #include <vector>
 namespace lck {
@@ -25,9 +26,13 @@ namespace lck {
     }
   }
 
-  // the periodic state x of record r: its cycle, or a closed form (d: the bolus into r.cmt)
+  // the periodic state x of record r: its cycle, or a closed form (d: the bolus into r.cmt); of one that stopped early
+  // the cycles made from x
   template <class T> void recPeriodic(const Disp<T>& dp, const Rec& r, const T *d, T *x) {
-    if (!r.cyc.empty()) {  // the fixed point of the cycle: its amounts from zero, repeated every tau
+    if (r.reps > 0) {
+      recStages(dp, r.lead, r.cmt, x);
+      for (int k = 0; k < r.reps; ++k) recStages(dp, r.cyc, r.cmt, x);
+    } else if (!r.cyc.empty()) {  // the fixed point of the cycle: its amounts from zero, repeated every tau
       T w[MS];
       for (int i = 0; i < dp.mc.oral + dp.mc.ncmt; ++i) w[i] = 0.0;
       recStages(dp, r.cyc, r.cmt, w);
@@ -44,6 +49,7 @@ namespace lck {
     for (int i = 0; i < n; ++i) d[i] = (i == r.cmt ? r.amt : 0.0) + r.more[i < TAPE_N ? i : 0];
     T z[MS];
     T *x = r.carry ? z : y;  // a carried steady state is added to the amounts the record starts from
+    std::copy(y, y + n, z);
     if (r.ss == 0) {
       for (int i = 0; i < n; ++i) y[i] += d[i];
     } else {
