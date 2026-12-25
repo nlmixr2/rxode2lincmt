@@ -744,3 +744,20 @@ test_that("the dose reads leave the solve alone where a constant infusion meets 
   e <- .drEv(.drRec(0, 1, 0, 4, 1, cmt = "depot"), .drDose(0, 100, 25), .drObs(3, 10, 30))
   expect_equal(.drRun(m, p, e)$cp, .drRun(o, p, e)$cp, tolerance = 1e-6)
 })
+
+test_that("second derivatives beside an ODE at an added steady-state infusion stay inside the solved rows", {
+  .drSkip()
+  # an earlier version wrote outside them, which ended R after some solves
+  l <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 2, 1, %d, %d, 1, cl, v, q, vp, 0, 0, ka)", w1, w2)
+  m <- rxode2::rxode2(paste(
+    c(paste0("cp=", l(-1, -1)), paste0("g=", l(-2, 0)), paste0("h=", l(-21, 0)), "d/dt(eff)=cp-eff"),
+    collapse = "\n"
+  ))
+  p <- c(cl = 0.47, v = 2.2, q = 0.5, vp = 1.4, ka = 1.3)
+  e <- .drEv(.drRec(9, 1, 50, 4, 2, 6, "depot"), .drRec(9, 1, 170), .drObs(21))
+  run <- function(d) .drRun(m, replace(p, "cl", 0.47 + d), e, ssAtol = 1e-13, ssRtol = 1e-13)
+  for (i in 1:10) {
+    z <- run(0)
+  }
+  expect_equal(z$h, (run(1e-4)$g - run(-1e-4)$g) / 2e-4, tolerance = 1e-5)
+})
