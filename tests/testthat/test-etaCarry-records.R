@@ -112,7 +112,7 @@ test_that("the eta carry follows ss = 2 as the first record, with a modeled f()"
 })
 
 # rxode2 iterates first and takes the closed form only when that has not converged: a short half-life beside `ii`
-test_that("the eta carry follows a steady state that rxode2 iterated, and reads NA when it is none yet", {
+test_that("the eta carry follows a steady state that rxode2 iterated, also one that stopped early", {
   .erSkip()
   h <- 1e-3
   p <- c(q = 2, vp = 3, e = 0.1)
@@ -139,7 +139,11 @@ test_that("the eta carry follows a steady state that rxode2 iterated, and reads 
       }
       # two doses, half-life long beside ii: no steady state
       e <- rbind(.erRec(0, 1, 100, 0, 1, 4, cmt), .erRec(c(1, 3)))
-      expect_true(all(is.na(.drRun(m$lin, p, e, minSS = 2, maxSS = 2)$c1)))
+      .stop <- function(d) .drRun(m$lin, replace(p, "e", p[["e"]] + d), e, minSS = 2, maxSS = 2)
+      f <- lapply(-2:2 * h, function(d) .stop(d)$cp)
+      z <- .stop(0)  # the derivatives of the stopped solve
+      expect_equal(z$c1, (8 * (f[[4L]] - f[[2L]]) - (f[[5L]] - f[[1L]])) / (12 * h), tolerance = 1e-6)
+      expect_equal(z$c2, (16 * (f[[4L]] + f[[2L]]) - 30 * f[[3L]] - f[[5L]] - f[[1L]]) / (12 * h^2), tolerance = 1e-4)
     }
   }
 })
