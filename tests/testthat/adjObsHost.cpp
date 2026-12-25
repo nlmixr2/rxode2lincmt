@@ -57,5 +57,5 @@ void adjHostArm(SEXP ptrs, int ncmt_, int oral_, std::vector<double> th_, std::v
 // [[Rcpp::export]]
 Rcpp::List adjHostDisarm() {
   rxode2LinCmtAdjArm(NULL, NULL);
-  return Rcpp::List::create(Rcpp::_["why"] = why, Rcpp::_["g"] = g);
+  return Rcpp::List::create(Rcpp::_["why"] = why, Rcpp::_["g"] = g, Rcpp::_["H"] = H);
 }
