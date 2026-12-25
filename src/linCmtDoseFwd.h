@@ -27,6 +27,8 @@ struct LinCmtAmtOps {
 };
 
 static double linCmtFwdF(rx_solving_options_ind *ind, int j);
+static int linCmtBssReps(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx, int ncmt,
+                         int oral0, int trans);
 
 // which1 = -37 with which2 < 0: d parameter / d direction at the record the model is on, which2 = -1 - ((4*c + kind)
 // * DOSE_DIRS + direction), kinds and compartments as in the reads of -16.  Kept per record of the event table: the
@@ -263,11 +265,19 @@ static bool linCmtFwdSsConstant(const lcSsStage *solved, int oral, lck::SsDose &
   return p.r.rate > 0.0;
 }
 
+// how the solve found the steady state of the record at sorted position j; NULL: not known
+static const lcSsStage *linCmtFwdSolved(const linCmtBind &b, int j) {
+  if (j >= (int)b.ssRec.size() || b.ssRec[j].state == 0) return NULL;
+  const stan::math::linCmtStan::etaSs &ss = b.ssRec[j].ss;
+  return &(ss.cycle.empty() ? ss.seq : ss.cycle)[0];
+}
+
 // The regimen of the steady-state record raw (rec), from the table: a lagged dose follows as an ordinary record, an
-// infusion has its stop.  Both are left to DoseBuild::isDue() for an infusion (skip).
-static bool linCmtFwdSsRead(LinCmtDoseList &l, int raw, const linCmtDose &rec, const lcSsStage *solved, int oral,
-                            lck::SsDose &p) {
+// infusion has its stop.  reps: linCmtBssReps().  Both are left to DoseBuild::isDue() for an infusion (skip).
+static bool linCmtFwdSsRead(LinCmtDoseList &l, int raw, const linCmtDose &rec, const lcSsStage *solved, int reps,
+                            int oral, lck::SsDose &p) {
   rx_solving_options_ind *ind = l.ind;
+  p.reps = reps;
   p.adds = rec.ss.adds;
   p.lagged = rec.ss.lagged;
   p.constant = rec.ss.constant;
@@ -275,6 +285,7 @@ static bool linCmtFwdSsRead(LinCmtDoseList &l, int raw, const linCmtDose &rec, c
   p.lag = p.len = 0.0;
   p.r.rate = 0.0; p.r.on = -1; p.r.amt = getDose(ind, raw);
   p.r.type = linCmtStarts(rec.whI);
+  if (reps < 0 || (reps > 0 && (p.lagged || p.constant))) return false;
   if (p.constant) return linCmtFwdSsConstant(solved, oral, p);
   const int start = p.lagged ? linCmtFwdFind(ind, raw, linCmtDoseOf(ind, raw).cmt, rec.whI, p.r.amt) : raw;
   if (p.r.type < 0 || start < 0 || !(p.ii > 0.0) || !R_FINITE(p.ii)) return false;
@@ -329,14 +340,20 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const lck::SsDose &p, const LinCmtAmtO
   linCmtFwdJumps(d, s.q.seg.back().e0, s.q.seg.back().e1, o, d.x, d.T);
   LinCmtDoseFwd::Vec x;
   std::vector<LinCmtDoseFwd::Vec> T;
-  linCmtFwdPeriodic(d, k, dp, o, x, T);
+  if (k.reps > 0) {
+    x = d.x;
+    T = d.T;
+    for (int i = 0; i < k.reps; ++i) linCmtFwdCycle(d, k, dp, o, x, T);
+  } else {
+    linCmtFwdPeriodic(d, k, dp, o, x, T);
+  }
   if (k.depot) {
     x.tail(d.m - d.oral).setZero();
     for (LinCmtDoseFwd::Vec &t : T) t.tail(d.m - d.oral).setZero();
   }
   if (k.arrive >= 0) linCmtFwdJumps(d, k.arrive, k.arrive + 1, o, x, T);
-  d.x += x;
-  for (int l = 0; l < d.n; ++l) d.T[l] += T[l];
+  d.x = k.replaces ? x : LinCmtDoseFwd::Vec(d.x + x);
+  for (int l = 0; l < d.n; ++l) d.T[l] = k.replaces ? T[l] : LinCmtDoseFwd::Vec(d.T[l] + T[l]);
   d.ss = d.ssNew = true;
   linCmtFwdDue(d, o);
 }
@@ -350,20 +367,17 @@ static double linCmtFwdF(rx_solving_options_ind *ind, int j) {
 
 // a steady-state record (true, also when it cannot be followed), or what rxode2 left beside one.  It is solved with the
 // parameters the solve had there.
-static bool linCmtFwdSsRecord(linCmtBind &b, rx_solving_options_ind *ind, int j, const linCmtDose &rec,
-                              const LinCmtAmtOps &o) {
+static bool linCmtFwdSsRecord(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_options *op, int j,
+                              const linCmtDose &rec, const LinCmtAmtOps &o) {
   LinCmtDoseFwd &d = b.fwd;
   if (rec.wh0 == EVID0_INFRM) return true;  // the unlagged infusion taken out for a lagged one: part of that
   if (!rec.ss.any || rec.cmt < 0 || rec.cmt >= d.m) return false;
   lck::SsDose p;
   p.r.at = j; p.r.cmt = rec.cmt;
   linCmtFwdMode(d);
-  const lcSsStage *solved = NULL;
-  if (j < (int)b.ssRec.size() && b.ssRec[j].state != 0) {
-    const stan::math::linCmtStan::etaSs &ss = b.ssRec[j].ss;
-    solved = &(ss.cycle.empty() ? ss.seq : ss.cycle)[0];
-  }
-  if (!linCmtFwdSsRead(d.s->list, IND(ind, ix)[j], rec, solved, d.oral, p)) { d.bad = true; return true; }
+  const lcSsStage *solved = linCmtFwdSolved(b, j);
+  if (!linCmtFwdSsRead(d.s->list, IND(ind, ix)[j], rec, solved, linCmtBssReps(b, ind, op, j, d.m - d.oral, d.oral, d.trans),
+                       d.oral, p)) { d.bad = true; return true; }
   if (!linCmtFwdRec(d, *d.s, p.r)) d.bad = true;
   if (solved == NULL) { linCmtFwdSs(d, p, o); return true; }
   const int ncmt = d.m - d.oral;
@@ -383,7 +397,7 @@ static void linCmtFwdEvents(linCmtBind &b, rx_solving_options_ind *ind, rx_solvi
   if ((rec.evid == 3) != own) return;
   // the records rxode2 pushed for a steady state, and those of the table they replace: linCmtFwdDue() has them
   if ((raw < 0 && d.ss) || d.s->list.skips(raw)) return;
-  if (linCmtFwdSsRecord(b, ind, j, rec, o)) return;
+  if (linCmtFwdSsRecord(b, ind, op, j, rec, o)) return;
   if (rec.evid >= 100) linCmtFwdMode(d);
   LinCmtDoseFwd::Seq &s = *d.s;
   const size_t n0 = s.list.rec.size();
