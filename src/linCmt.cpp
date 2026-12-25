@@ -1621,7 +1621,7 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
   if ((int)th.size() != 2*ncmt + oral0) return 2;
   if (jac != NULL) {
     jac->step(lc, O, rate, th, ncmt, oral0, trans, sIn == 0,
-              IND(ind, doSS) && jac->ssIdx != idx);
+              IND(ind, doSS) && (sIn == 0 || jac->ssIdx != idx));
   }
   double ka = oral0 ? th(2*ncmt, 0) : 0.0;
   Eigen::Matrix<double, Eigen::Dynamic, 2> g =
