@@ -499,6 +499,8 @@ test_that("second derivatives at a steady state, alone and beside ODEs", {
       .drHess(e, nc = 2, minSS = 4, maxSS = 4)
     }
   }
+  # the first two records are steady states
+  .drHess(rbind(.drDose(0, 50, ss = 2, ii = 12), .drDose(5, 100, ss = 2, ii = 12), .drObs(6, 9, 17)), nc = 2)
 })
 
 test_that("second derivatives after a multiply record with a modeled f() or alag()", {
