@@ -196,3 +196,25 @@ test_that("the eta carry reads NA where a midpoint covariate moves that only mul
     }
   }
 })
+
+test_that("the eta carry follows replace and multiply records of a compartment with a modeled f()", {
+  .erSkip()
+  # after the infusion into the other compartment has stopped too, between two observations
+  for (oral in 0:1) {
+    dosed <- if (oral) "depot" else "central"
+    e <- rbind(
+      .erRec(0, 1, 100, cmt = dosed),
+      .erRec(1),
+      .erRec(2, 6, 0.5, cmt = dosed),
+      .erRec(3),
+      if (oral) .erRec(3, 1, 50, 25),
+      .erRec(6),
+      .erRec(7, 5, 30, cmt = dosed),
+      .erRec(8, 6, 2, cmt = dosed),
+      .erRec(c(9, 12))
+    )
+    for (nc in 1:2) {
+      .erExpect(e, nc, oral, TRUE)
+    }
+  }
+})

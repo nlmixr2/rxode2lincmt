@@ -626,3 +626,110 @@ test_that("a lagged dose that a reset or a steady-state dose cancels before it a
     .drExpect(e, c("f(central)=exp(tF)", "alag(central)=tL"), 1, "tL", p)
   }
 })
+
+# Every derivative of one model at the records e, against the same model as ODEs: first and second in the clearance
+# (-2, -21), by f() and alag() of central (-16), by the lag alone (-3, -9); mods: the modeled inputs, lines of both
+.drAll <- function(e, mods, p) {
+  q2 <- "q,vp,0,0"
+  l <- function(w1, w2) .drLin(w1, w2, q2, 2)
+  lag <- any(grepl("alag", mods))
+  reads <- c(
+    paste0("g=", l(-2, 0)),
+    paste0("h=", l(-21, 0)),
+    paste0("hp=", l(-20, 49)),
+    paste0("sF=", l(-16, 7)),
+    if (lag) c(paste0("sL=", l(-16, 15)), paste0("d3=", l(-3, -3)), paste0("d9=", l(-9, 7)))
+  )
+  lm <- rxode2::rxode2(paste(c(paste0("cp=", l(-1, -1)), mods, reads), collapse = "\n"))
+  om <- rxode2::rxode2(paste(
+    c(
+      "d/dt(central)=-(cl+q)/v*central+q/vp*peripheral1",
+      "d/dt(peripheral1)=q/v*central-q/vp*peripheral1",
+      "cp=central/v",
+      mods
+    ),
+    collapse = "\n"
+  ))
+  run <- function(m, p) .drRun(m, p, e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)
+  fd <- function(m, nm, col, h = 1e-4) {
+    at <- function(d) run(m, replace(p, nm, p[[nm]] + d))[[col]]
+    (at(h) - at(-h)) / (2 * h)
+  }
+  z <- run(lm, p)
+  o <- run(om, p)
+  expect_equal(z$cp, o$cp, tolerance = 1e-7)
+  expect_equal(z$peripheral1, o$peripheral1, tolerance = 1e-7)
+  expect_equal(z$g, fd(om, "cl", "cp"), tolerance = 1e-5)
+  expect_equal(z$h, fd(lm, "cl", "g"), tolerance = 1e-5)
+  expect_false(anyNA(z$hp))
+  if ("tF" %in% names(p)) {
+    expect_equal(z$sF, fd(om, "tF", "cp"), tolerance = 1e-5)
+  }
+  if (lag) {
+    for (n in c("sL", "d3", "d9")) {
+      expect_equal(z[[n]], fd(om, "tL", "cp"), tolerance = 1e-5, info = n)
+    }
+  }
+}
+.drP2 <- c(cl = 0.4, v = 3, q = 0.5, vp = 4)
+
+test_that("a compartment turned off with an initial amount keeps it and feeds nothing", {
+  .drSkip("compOff")
+  e <- .drEv(
+    .drDose(0),
+    .drRec(4, 2, cmt = "-central"),
+    .drRec(12, 2),
+    .drObs(2, 6, 11, 13, 20)
+  )
+  .drAll(e, "central(0)=7", .drP2)
+})
+
+test_that("the dose sensitivities do not depend on the second derivatives read beside them", {
+  .drSkip()
+  mods <- c("f(central)=0.7*exp(tF)", "alag(central)=tL")
+  p <- c(.drP2, tF = 0, tL = 0.9)
+  for (r in list(.drRec(4, 5, 20), .drRec(4, 6, 0.5))) {
+    .drAll(.drEv(.drDose(0), r, .drObs(1, 5.5, 8)), mods, p)
+    .drAll(.drEv(.drDose(0, 100, 30), r, .drObs(1, 5.5, 8)), mods, p)
+  }
+})
+
+test_that("a record that a steady-state dose cancels changes no derivative", {
+  .drSkip("compOff")
+  off <- .drRec(9, 2, cmt = "-central")
+  for (ss in 1:3) {
+    for (rate in c(0, 25)) {
+      .drAll(.drEv(off, .drDose(9, 50, rate, ss, 6), .drObs(10, 12)), "alag(central)=tL", c(.drP2, tL = 0.3))
+    }
+  }
+})
+
+test_that("two steady states as the first two records", {
+  .drSkip()
+  for (rate in c(0, 25)) {
+    .drAll(.drEv(.drDose(0, 50, rate, 2, 6), .drDose(0, 100, 4, 1, 6), .drObs(1, 8)), NULL, .drP2)
+    .drAll(.drEv(.drDose(0, 50, rate, 1, 6), .drDose(0, 100, 4, 2, 6), .drObs(1, 8)), NULL, .drP2)
+  }
+})
+
+test_that("what was dosed before a compartment is turned off does not move with the lag any more", {
+  .drSkip("compOff")
+  e <- .drEv(.drDose(0), .drRec(4, 2, cmt = "-central"), .drDose(9), .drObs(2, 5, 8, 11, 15))
+  .drAll(e, "alag(central)=tL", c(.drP2, tL = 0.9))
+})
+
+test_that("the lag reads follow a replace after a parameter changed under the dose", {
+  .drSkip()
+  e <- .drEv(.drDose(0), .drRec(5, 5, 30), .drObs(1, 3, 6.5, 9, 14))
+  e$WT <- c(1, 1.3, 0.8, 1.2, 0.7, 1.1, 0.9)
+  p <- c(TCL = 0.4, v = 3, tL = 0.7)
+  l <- c("cl=TCL*WT", paste0("cp=", .drLin(-1, -1)), "alag(central)=tL")
+  m <- rxode2::rxode2(paste(c(l, paste0("d3=", .drLin(-3, -3)), paste0("d9=", .drLin(-9, 7))), collapse = "\n"))
+  o <- rxode2::rxode2("cl=TCL*WT\nd/dt(central)=-cl/v*central\ncp=central/v\nalag(central)=tL")
+  for (ci in c("locf", "nocb")) {
+    cp <- function(d) .drRun(o, replace(p, "tL", 0.7 + d), e, covsInterpolation = ci)$cp
+    z <- .drRun(m, p, e, covsInterpolation = ci)
+    expect_equal(z$d3, (cp(1e-4) - cp(-1e-4)) / 2e-4, tolerance = 1e-5)
+    expect_equal(z$d9, z$d3, tolerance = 1e-8)
+  }
+})
