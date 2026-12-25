@@ -18,7 +18,9 @@
 #   MODE=compare BASE=old Rscript bench/lincmt_value.R wall-*.csv
 #
 # CELLS is a regular expression that selects cells, as "^depInf"; NSUB, NOBS
-# and REPS set the size of a run.
+# and REPS set the size of a run.  By default rxode2 iterates 10 doses (cached
+# steps) at each steady-state record before the exact steady state; MINSS=1
+# leaves one of them, so the ss* cells weigh the exact steady state.
 .mode <- Sys.getenv("MODE", "time")
 
 # regimen: compartment dosed, infusion duration (0: bolus), steady state,
@@ -35,7 +37,7 @@
 .events <- function(reg, nObs, uniform) {
   .end <- nObs / 2
   .obs <- if (uniform) seq_len(nObs) / 2 else sort(runif(nObs, 0, .end))
-  .dose <- seq(0, .end - reg$ii, by = reg$ii)
+  .dose <- seq(0, max(0, .end - reg$ii), by = reg$ii)
   .ev <- rbind(
     data.frame(
       time = .dose,
@@ -63,20 +65,21 @@
   as.numeric(Sys.time() - .t, units = "secs")
 }
 
-# counts since the last dump, from callgrind's dump of this process
+# counts of linCmtA() since zero(), from callgrind's dumps of this process: the
+# n-th one is <prefix>.<n>, also over a file of an earlier run
 .count <- function(prefix) {
+  .n <- 0L
   .control <- function(arg) {
     stopifnot(system2("callgrind_control", c(arg, Sys.getpid()), stdout = FALSE) == 0L)
   }
-  .files <- function() Sys.glob(paste0(prefix, ".*"))
   list(
     zero = function() .control("-z"),
     read = function() {
-      .old <- .files()
+      .n <<- .n + 1L
+      .file <- paste0(prefix, ".", .n)
+      unlink(.file)
       .control("-d")
-      .new <- setdiff(.files(), .old)
-      stopifnot(length(.new) == 1L)
-      .l <- grep("^(totals|summary):", readLines(.new), value = TRUE)
+      .l <- grep("^(totals|summary):", readLines(.file), value = TRUE)
       as.numeric(strsplit(.l[1], " +")[[1]][2])
     }
   )
@@ -88,6 +91,7 @@
   .nSub <- as.integer(Sys.getenv("NSUB", if (.counting) "5" else "200"))
   .nObs <- as.integer(Sys.getenv("NOBS", if (.counting) "200" else "1000"))
   .reps <- as.integer(Sys.getenv("REPS", "5"))
+  .minSS <- as.integer(Sys.getenv("MINSS", "10"))
   .cells <- expand.grid(times = c("uniform", "irregular"), ncmt = 1:3, regimen = names(.regimens))
   .nm <- paste(.cells$regimen, .cells$ncmt, .cells$times, sep = "-")
   .keep <- grepl(Sys.getenv("CELLS", "."), .nm)
@@ -101,7 +105,9 @@
     .ev <- .events(.reg, .nObs, .c$times == "uniform")
     .par <- data.frame(e1 = rnorm(.nSub, 0, 0.3), e2 = rnorm(.nSub, 0, 0.3))
     .m <- .model(.c$ncmt, .reg$cmt == "depot")
-    .solve <- function() rxode2::rxSolve(.m, .par, .ev, returnType = "data.frame", addDosing = FALSE)
+    .solve <- function() {
+      rxode2::rxSolve(.m, .par, .ev, returnType = "data.frame", addDosing = FALSE, minSS = .minSS)
+    }
     .s <- .solve()
     stopifnot(all(is.finite(.s$cp)))
     if (!.counting) {
@@ -118,7 +124,7 @@
 
 # per cell, the minimum over the files of a build, as the ratio to BASE
 .compare <- function(files) {
-  .d <- do.call(rbind, lapply(files, utils::read.csv))
+  .d <- do.call(rbind, lapply(files, utils::read.csv, colClasses = c(build = "character")))
   .t <- tapply(.d$value, list(factor(.d$cell, unique(.d$cell)), .d$build), min)
   .base <- Sys.getenv("BASE", colnames(.t)[1])
   print(round(cbind(.t[, .base, drop = FALSE], .t[, colnames(.t) != .base, drop = FALSE] / .t[, .base]), 3))
