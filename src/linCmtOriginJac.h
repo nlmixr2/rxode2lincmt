@@ -12,7 +12,8 @@
 //   d2 A^(q) / dL_q dL_q       = M S                        (which1 = -18)
 //
 // and every d2 / dL_q dL_r with q != r is 0.  A^(q)_k is what is carried here.
-// Doses and rates are data, so only the propagation and a steady state add to it.
+// Doses, rates and durations are data (a modeled one's own derivative is not in
+// here, as it is not in the gradient reads), so only the propagation and a steady state add to it.
 
 typedef stan::math::dualN<RX_LINCMT_DUAL_MAX> linCmtOjT;
 typedef Eigen::Matrix<linCmtOjT, Eigen::Dynamic, 1> linCmtOjVec;
@@ -113,6 +114,7 @@ struct linCmtOriginJac {
       std::fill(std::begin(out.J), std::end(out.J), 0.0);
       out.state = OK;
       setTheta(th);
+      ssIdx = -1;
     }
     // the lag moves a dose under the parameters of its own interval, so the
     // identities above hold for one parameter vector only
@@ -127,7 +129,7 @@ struct linCmtOriginJac {
     for (int q = 0; q < ncmt + oral0; ++q) {
       load(out, O + q*RX_LINCMT_ORIGIN_MAX, q, ncmt + oral0, x);
       double rq[2] = {0.0, 0.0};
-      if (q < 1 + oral0) rq[q] = rate[q];
+      if (q < 1 + oral0 && rate != NULL) rq[q] = rate[q];
       lc.advanceWithRate<linCmtOjT>(dp, x, rq, y);
       save(q, y);
     }

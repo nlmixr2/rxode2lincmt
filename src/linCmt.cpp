@@ -1914,7 +1914,10 @@ static inline double linCmtBoriginLag2(stan::math::linCmtStan &lc,
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
   const linCmtOriginJac::Row *row = reQuery ?
     linCmtOriginJacRow(*jac, ind, idx, ncmt + oral0, th) : &jac->out;
-  if (row == NULL || row->state == linCmtOriginJac::BAD) return NA_REAL;
+  if (row == NULL || row->state == linCmtOriginJac::BAD ||
+      (!reQuery && !linCmtOriginJac::sameTheta(*row, th))) {
+    return NA_REAL;
+  }
   return linCmtOriginJac::read(lc, *row, origin + q*RX_LINCMT_ORIGIN_MAX, rate, th, ncmt, oral0,
                                trans, q, out == RX_LINCMT_ORIGIN_CONC ? -1 : out, k);
 }
@@ -2695,9 +2698,14 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
                                         int trans,
                                         double p1, double v1, double p2, double p3,
                                         double p4, double p5, double ka) {
-  int reQuery = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
+  const bool solved = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
+  // the solve's own calc_lhs pass at a record it did not advance (one at the
+  // time of the record before it): the live state is that record's
+  const bool tied = (which1 == -17 || which1 == -18) && !solved &&
+    IND(ind, _rxFlag) == 11 && IND(ind, linCmtOriginIdx) != idx;
+  int reQuery = solved || tied;
   int mOrig = ncmt + oral0;
-  const double *rate = reQuery ? linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
+  const double *rate = solved ? linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
   const double *origin = reQuery ?
     linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(mOrig), 0) :
     IND(ind, linCmtOriginOut);
@@ -2716,7 +2724,7 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
     seeded = linCmtOriginUnsolved(ind, op, idx, mOrig, unsolved, unsolvedP, &rateIdx);
     origin = unsolved;
     P = unsolvedP;
-    if (rateIdx >= 0) rate = linCmtBRateSlot(ind, rateIdx, OPT(op, numLin), 0);
+    if (rateIdx >= 0 && !tied) rate = linCmtBRateSlot(ind, rateIdx, OPT(op, numLin), 0);
   }
   if (which1 == -11) {
     return linCmtBoriginIni(lcb.lc, ind, op, P, seeded, ncmt, oral0, which2, trans,

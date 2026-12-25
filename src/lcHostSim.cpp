@@ -115,6 +115,7 @@ struct lcSim {
   int extraEvid = 0;
   double extraDose = 0.0;
   int resetAt = -1;   // a record that is an EVID 3 reset
+  int iterAt = -1;    // a record rxode2 iterates to a steady state (doSS, no linSS)
   ptrdiff_t saved[lcOffN];
   lcHostFn_getTime savedGetTime;
   lcHostFn_getRxSolve savedGetRx;
@@ -272,7 +273,7 @@ struct lcSim {
   // then solves the steady state; returns whether the infusion was applied
   bool setupSs(int i, double *yp) {
     ind.linSS = ss[i];
-    ind.doSS = ss[i] != 0;
+    ind.doSS = ss[i] != 0 || i == iterAt;
     if (ss[i] == 0) return false;
     ind.linSStau = ssTau[i];
     ind.linSSvar = ssVar[i];
@@ -512,24 +513,29 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
 //' @param t0,t record times of the two solves (each sorted)
 //' @param doseCmt,doseAmt,theta,ncmt,calls as for [.linCmtHostSim()]
 //' @param resetAt record (from 1) that is an EVID 3 reset, 0 for none
-//' @return the output pass results of `calls` after the second solve
+//' @param ssAt record (from 1) that is a steady-state depot bolus (interval
+//'   24), 0 for none: in closed form in the first solve, iterated in the second
+//' @return list of the results of `calls` in the second solve: `out` from the
+//'   output pass, `live` from the solve's own calc_lhs pass
 //' @keywords internal
 //' @export
 // [[Rcpp::export(.linCmtHostResolve)]]
-NumericMatrix linCmtHostResolve(NumericVector t0, NumericVector t, IntegerVector doseCmt,
+List linCmtHostResolve(NumericVector t0, NumericVector t, IntegerVector doseCmt,
                                 NumericVector doseAmt, NumericMatrix theta, int ncmt,
-                                IntegerMatrix calls, int resetAt) {
+                                IntegerMatrix calls, int resetAt, int ssAt) {
   const int n = t.size(), m = ncmt + 1;
   NumericVector zero(n);
-  IntegerVector none(n);
+  IntegerVector none(n), ss(n);
+  NumericVector tau(n, 24.0);
   lcSimCheck(n, m, ncmt, 1, doseCmt, doseAmt, zero, theta, calls, NumericVector(7),
              none, zero, zero, none, NumericVector(0));
-  if (t0.size() != n || resetAt < 0 || resetAt > n) {
+  if (t0.size() != n || resetAt < 0 || resetAt > n || ssAt < 0 || ssAt > n) {
     Rcpp::stop("linCmtHostResolve: inconsistent inputs");
   }
+  if (ssAt > 0) ss[ssAt - 1] = 3;
   lcSim sim;
   sim.t = t0; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = zero;
-  sim.theta = theta; sim.ss = none; sim.ssTau = zero; sim.ssVar = zero; sim.ssCmt = none;
+  sim.theta = theta; sim.ss = ss; sim.ssTau = tau; sim.ssVar = doseAmt; sim.ssCmt = none;
   sim.n = n; sim.ncmt = ncmt; sim.oral0 = 1; sim.trans = 1; sim.m = m;
   sim.useB = true; sim.hPar = -1; sim.hStep = 0; sim.forwardMax = 2;
   sim.neq = m + ncmt*(2*ncmt + 1) + 1;
@@ -541,16 +547,22 @@ NumericMatrix linCmtHostResolve(NumericVector t0, NumericVector t, IntegerVector
   if (resetAt > 0) sim.evid[resetAt - 1] = 3;
   sim.setupStructs(3, 127, -1, 3, 3);
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
-  NumericMatrix out(n, calls.nrow()), callVal(0, 0);
+  NumericMatrix out(n, calls.nrow()), live(n, calls.nrow()), callVal(0, 0);
   sim.bind();
   sim.solvePass(val);
   sim.t = t;
   lcSimTimes.assign(t.begin(), t.end());
   sim.originReset();
+  if (ssAt > 0) ss[ssAt - 1] = 0;
+  sim.iterAt = ssAt - 1;
+  sim.lhsRow = [&](int i) {
+    sim.call(i, -1, -1);
+    for (int k = 0; k < calls.nrow(); k++) live(i, k) = sim.call(i, calls(k, 0), calls(k, 1));
+  };
   sim.solvePass(val);
   sim.outputPass(calls, callVal, lhs, out);
   sim.unbind();
-  return out;
+  return List::create(_["out"] = out, _["live"] = live);
 }
 
 // linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's default stride (no -39)

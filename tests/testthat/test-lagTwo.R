@@ -62,7 +62,7 @@ test_that("a second solve of the subject reads nothing of the first", {
   .cmt <- c(0L, -1L, 1L, -1L, -1L)
   .amt <- c(100, 0, 60, 0, 0)
   .th <- .hsTheta(.hsPar(2, 1), 5L)
-  .solve <- function(t0, t = .t, reset = 0L) .linCmtHostResolve(t0, t, .cmt, .amt, .th, 2L, .calls, reset)
+  .solve <- function(t0, t = .t, reset = 0L) .linCmtHostResolve(t0, t, .cmt, .amt, .th, 2L, .calls, reset, 0L)$out
   .fresh <- .solve(.t)
   expect_false(anyNA(.fresh))
   .again <- .solve(c(0, 1, 2, 5, 9))
@@ -79,9 +79,9 @@ test_that("a reset leaves nothing for the second-order lag reads", {
   .cmt <- c(0L, 1L, -1L, 0L, -1L, -1L, -1L)
   .amt <- c(100, 60, 0, 80, 0, 0, 0)
   .th <- .hsTheta(.hsPar(2, 1), 7L)
-  .got <- .linCmtHostResolve(.t, .t, .cmt, .amt, .th, 2L, .calls, 3L)
+  .got <- .linCmtHostResolve(.t, .t, .cmt, .amt, .th, 2L, .calls, 3L, 0L)$out
   expect_true(all(is.na(.got[5, ])))
-  .only <- .linCmtHostResolve(.t[4:7], .t[4:7], .cmt[4:7], .amt[4:7], .th[4:7, ], 2L, .calls, 0L)
+  .only <- .linCmtHostResolve(.t[4:7], .t[4:7], .cmt[4:7], .amt[4:7], .th[4:7, ], 2L, .calls, 0L, 0L)$out
   expect_equal(.got[6:7, ], .only[3:4, ])
 })
 
@@ -89,7 +89,7 @@ test_that("a record at the time of the one before it is NA under other parameter
   .calls <- rbind(cbind(-17L, .ltOut(0:1, 7L) * 7L), cbind(-18L, .ltOut(0:1, 7L)))
   .t <- c(0, 3, 3, 5)
   .th <- .hsTheta(.hsPar(2, 1), 4L)
-  .solve <- function(th) .linCmtHostResolve(.t, .t, c(0L, 1L, -1L, -1L), c(100, 60, 0, 0), th, 2L, .calls, 0L)
+  .solve <- function(th) .linCmtHostResolve(.t, .t, c(0L, 1L, -1L, -1L), c(100, 60, 0, 0), th, 2L, .calls, 0L, 0L)$out
   expect_false(anyNA(.solve(.th)))
   .th[3:4, 1] <- 3
   .got <- .solve(.th)
@@ -129,4 +129,30 @@ test_that("second-order lag reads take other parameterizations and an IV model",
   for (.k in 1:4) {
     .fdPar(.ev, .hsPar(2, 0), 2, 0L, 1L, cbind(-9L, .q), cbind(-17L, .q * 7L + .k - 1L), .k)
   }
+})
+
+test_that("the solve's own pass reads what the output pass does", {
+  .calls <- rbind(cbind(-17L, .ltOut(0:1, 7L) * 7L), cbind(-18L, .ltOut(0:1, 7L)))
+  # a dose and an observation at the time of the record before
+  .t <- c(0, 3, 3, 3, 5, 9)
+  .cmt <- c(0L, -1L, 1L, -1L, -1L, -1L)
+  .amt <- c(100, 0, 60, 0, 0, 0)
+  .th <- .hsTheta(.hsPar(2, 1), 6L)
+  .solve <- function(th) .linCmtHostResolve(.t, .t, .cmt, .amt, th, 2L, .calls, 0L, 0L)
+  .got <- .solve(.th)
+  expect_false(anyNA(.got$live))
+  expect_equal(.got$live[-1, ], .got$out[-1, ])
+  # other parameters at that time
+  .th[4:6, 1] <- 3
+  expect_true(all(is.na(.solve(.th)$live[4:6, ])))
+})
+
+test_that("an iterated steady state is NA, also after a closed-form one at the same record", {
+  .calls <- rbind(cbind(-17L, .ltOut(0:1, 7L) * 7L), cbind(-18L, .ltOut(0:1, 7L)))
+  .t <- c(0, 2, 4, 6, 9)
+  .th <- .hsTheta(.hsPar(2, 1), 5L)
+  .got <- .linCmtHostResolve(.t, .t, c(1L, -1L, 0L, -1L, -1L), c(60, 0, 100, 0, 0), .th, 2L, .calls, 0L, 3L)
+  expect_false(anyNA(.got$out[1:2, ]))
+  expect_true(all(is.na(.got$out[3:5, ])))
+  expect_true(all(is.na(.got$live[4:5, ])))
 })

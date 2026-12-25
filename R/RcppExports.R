@@ -65,11 +65,14 @@
 #' @param t0,t record times of the two solves (each sorted)
 #' @param doseCmt,doseAmt,theta,ncmt,calls as for [.linCmtHostSim()]
 #' @param resetAt record (from 1) that is an EVID 3 reset, 0 for none
-#' @return the output pass results of `calls` after the second solve
+#' @param ssAt record (from 1) that is a steady-state depot bolus (interval
+#'   24), 0 for none: in closed form in the first solve, iterated in the second
+#' @return list of the results of `calls` in the second solve: `out` from the
+#'   output pass, `live` from the solve's own calc_lhs pass
 #' @keywords internal
 #' @export
-.linCmtHostResolve <- function(t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt) {
-    .Call(`_rxode2lincmt_linCmtHostResolve`, t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt)
+.linCmtHostResolve <- function(t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt, ssAt) {
+    .Call(`_rxode2lincmt_linCmtHostResolve`, t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt, ssAt)
 }
 
 #' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)

@@ -4,7 +4,7 @@
 \alias{.linCmtHostResolve}
 \title{Solve one synthetic subject again at other event times (test hook)}
 \usage{
-.linCmtHostResolve(t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt)
+.linCmtHostResolve(t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt, ssAt)
 }
 \arguments{
 \item{t0, t}{record times of the two solves (each sorted)}
@@ -12,9 +12,13 @@
 \item{doseCmt, doseAmt, theta, ncmt, calls}{as for \code{\link[=.linCmtHostSim]{.linCmtHostSim()}}}
 
 \item{resetAt}{record (from 1) that is an EVID 3 reset, 0 for none}
+
+\item{ssAt}{record (from 1) that is a steady-state depot bolus (interval
+24), 0 for none: in closed form in the first solve, iterated in the second}
 }
 \value{
-the output pass results of \code{calls} after the second solve
+list of the results of \code{calls} in the second solve: \code{out} from the
+output pass, \code{live} from the solve's own calc_lhs pass
 }
 \description{
 As \code{\link[=.linCmtHostSim]{.linCmtHostSim()}} with linCmtB(), for boluses into a model that lags
