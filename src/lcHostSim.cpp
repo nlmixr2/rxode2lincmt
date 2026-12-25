@@ -504,6 +504,45 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                       _["calls"] = callOut);
 }
 
+// linCmtHostResolve()'s subject: boluses into a one-depot model at the times t0
+static void lcSimResolveModel(lcSim &sim, NumericVector t0, IntegerVector doseCmt,
+                              NumericVector doseAmt, NumericMatrix theta, int ncmt) {
+  const int n = t0.size(), m = ncmt + 1;
+  sim.t = t0; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = NumericVector(n);
+  sim.theta = theta; sim.ss = IntegerVector(n); sim.ssCmt = IntegerVector(n);
+  sim.ssTau = NumericVector(n, 24.0); sim.ssVar = doseAmt;
+  sim.n = n; sim.ncmt = ncmt; sim.oral0 = 1; sim.trans = 1; sim.m = m;
+  sim.useB = true; sim.hPar = -1; sim.hStep = 0; sim.forwardMax = 2;
+  sim.neq = m + ncmt*(2*ncmt + 1) + 1;
+  sim.h.assign(7, 1e-4);
+  sim.ini0.assign(m, 0.0);
+  sim.lhsInSolve = true;
+}
+
+// Its events: an EVID 3 reset and a steady-state bolus (records from 1, 0 for none)
+static void lcSimResolveEvents(lcSim &sim, int resetAt, int ssAt) {
+  sim.fillRecords();
+  sim.resetAt = resetAt - 1;
+  if (resetAt > 0) sim.evid[resetAt - 1] = 3;
+  if (ssAt > 0) sim.ss[ssAt - 1] = 3;
+}
+
+// Solve it again at the times t, the steady state iterated; live: the reads of
+// the solve's own calc_lhs pass
+static void lcSimSolveAgain(lcSim &sim, NumericVector t, int ssAt, const IntegerMatrix &calls,
+                            NumericVector &val, NumericMatrix &live) {
+  sim.t = t;
+  lcSimTimes.assign(t.begin(), t.end());
+  sim.originReset();
+  if (ssAt > 0) sim.ss[ssAt - 1] = 0;
+  sim.iterAt = ssAt - 1;
+  sim.lhsRow = [&](int i) {
+    sim.call(i, -1, -1);
+    for (int k = 0; k < calls.nrow(); k++) live(i, k) = sim.call(i, calls(k, 0), calls(k, 1));
+  };
+  sim.solvePass(val);
+}
+
 //' Solve one synthetic subject again at other event times (test hook)
 //'
 //' As [.linCmtHostSim()] with linCmtB(), for boluses into a model that lags
@@ -521,45 +560,23 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
 //' @export
 // [[Rcpp::export(.linCmtHostResolve)]]
 List linCmtHostResolve(NumericVector t0, NumericVector t, IntegerVector doseCmt,
-                                NumericVector doseAmt, NumericMatrix theta, int ncmt,
-                                IntegerMatrix calls, int resetAt, int ssAt) {
-  const int n = t.size(), m = ncmt + 1;
-  NumericVector zero(n);
-  IntegerVector none(n), ss(n);
-  NumericVector tau(n, 24.0);
-  lcSimCheck(n, m, ncmt, 1, doseCmt, doseAmt, zero, theta, calls, NumericVector(7),
-             none, zero, zero, none, NumericVector(0));
-  if (t0.size() != n || resetAt < 0 || resetAt > n || ssAt < 0 || ssAt > n) {
+                       NumericVector doseAmt, NumericMatrix theta, int ncmt,
+                       IntegerMatrix calls, int resetAt, int ssAt) {
+  const int n = t.size();
+  if (t0.size() != n || std::min(resetAt, ssAt) < 0 || std::max(resetAt, ssAt) > n) {
     Rcpp::stop("linCmtHostResolve: inconsistent inputs");
   }
-  if (ssAt > 0) ss[ssAt - 1] = 3;
   lcSim sim;
-  sim.t = t0; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = zero;
-  sim.theta = theta; sim.ss = ss; sim.ssTau = tau; sim.ssVar = doseAmt; sim.ssCmt = none;
-  sim.n = n; sim.ncmt = ncmt; sim.oral0 = 1; sim.trans = 1; sim.m = m;
-  sim.useB = true; sim.hPar = -1; sim.hStep = 0; sim.forwardMax = 2;
-  sim.neq = m + ncmt*(2*ncmt + 1) + 1;
-  sim.h.assign(7, 1e-4);
-  sim.ini0.assign(m, 0.0);
-  sim.lhsInSolve = true;
-  sim.resetAt = resetAt - 1;
-  sim.fillRecords();
-  if (resetAt > 0) sim.evid[resetAt - 1] = 3;
+  lcSimResolveModel(sim, t0, doseCmt, doseAmt, theta, ncmt);
+  lcSimCheck(n, sim.m, ncmt, 1, doseCmt, doseAmt, sim.doseRate, theta, calls, NumericVector(7),
+             sim.ss, sim.ssTau, sim.ssVar, sim.ssCmt, NumericVector(0));
+  lcSimResolveEvents(sim, resetAt, ssAt);
   sim.setupStructs(3, 127, -1, 3, 3);
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
   NumericMatrix out(n, calls.nrow()), live(n, calls.nrow()), callVal(0, 0);
   sim.bind();
   sim.solvePass(val);
-  sim.t = t;
-  lcSimTimes.assign(t.begin(), t.end());
-  sim.originReset();
-  if (ssAt > 0) ss[ssAt - 1] = 0;
-  sim.iterAt = ssAt - 1;
-  sim.lhsRow = [&](int i) {
-    sim.call(i, -1, -1);
-    for (int k = 0; k < calls.nrow(); k++) live(i, k) = sim.call(i, calls(k, 0), calls(k, 1));
-  };
-  sim.solvePass(val);
+  lcSimSolveAgain(sim, t, ssAt, calls, val, live);
   sim.outputPass(calls, callVal, lhs, out);
   sim.unbind();
   return List::create(_["out"] = out, _["live"] = live);
