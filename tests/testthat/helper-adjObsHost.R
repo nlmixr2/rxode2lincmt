@@ -18,10 +18,10 @@
 
   .lin <- "cp=linCmtB(rx__PTR__, t, 0, 1, 0, -1, -1, 1, cl, v, 0,0,0,0, 0.0)"
   .ode <- "d/dt(central)=-cl/v*central\ncp=central/v"
-  .par <- c(cl = 0.37, v = 2.7, LAG = 0.5, F = 0.74, RATE = 21, DUR = 2.3)
+  .par <- c(cl = 0.37, v = 2.7, LAG = 0.5, F = 0.74, RTE = 21, DUR = 2.3)
   # the dose parameters of the central compartment: their lanes and lines of the model
-  .lane <- c(F = 7L, LAG = 8L, RATE = 9L, DUR = 10L)
-  .line <- c(F = "f(central)=F", LAG = "alag(central)=LAG", RATE = "rate(central)=RATE", DUR = "dur(central)=DUR")
+  .lane <- c(F = 7L, LAG = 8L, RTE = 9L, DUR = 10L)
+  .line <- c(F = "f(central)=F", LAG = "alag(central)=LAG", RTE = "rate(central)=RTE", DUR = "dur(central)=DUR")
   .obs <- c(0.9, 2.45, 3.1, 4.7, 7.6, 9.1)
   .solve <- function(mod, par, ev, maxSS = 5000) {
     rxode2::rxSolve(

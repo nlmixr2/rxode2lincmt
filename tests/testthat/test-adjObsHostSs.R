@@ -20,7 +20,7 @@ test_that("a steady state beside an estimated f() and alag(), lag shorter and lo
 test_that("a steady state beside an estimated rate() or dur()", {
   .check <- .ahChecker()
   for (.s in 1:2) {
-    .check(.asDose(.s, -1), dose = c("F", "RATE"))
+    .check(.asDose(.s, -1), dose = c("F", "RTE"))
     .check(.asDose(.s, -2), dose = c("F", "LAG", "DUR"), par = c(LAG = 0.8))
     .check(.asDose(.s, -2), dose = c("LAG", "DUR"), par = c(LAG = 2.4, DUR = 4.1))
   }
