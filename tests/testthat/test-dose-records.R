@@ -733,3 +733,14 @@ test_that("the lag reads follow a replace after a parameter changed under the do
     expect_equal(z$d9, z$d3, tolerance = 1e-8)
   }
 })
+
+test_that("the dose reads leave the solve alone where a constant infusion meets another dose", {
+  .drSkip()
+  # rxode2 turns the constant infusion off again by the compartment it is at, which a look-up of a record's time moves
+  l <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 1, 1, %d, %d, 1, cl, v, 0, 0, 0, 0, ka)", w1, w2)
+  m <- rxode2::rxode2(paste(c(paste0("cp=", l(-1, -1)), "f(central)=0.7", paste0("s=", l(-16, 39))), collapse = "\n"))
+  o <- rxode2::rxode2("d/dt(depot)=-ka*depot\nd/dt(central)=ka*depot-cl/v*central\ncp=central/v\nf(central)=0.7")
+  p <- c(cl = 0.4, v = 3, ka = 0.12)
+  e <- .drEv(.drRec(0, 1, 0, 4, 1, cmt = "depot"), .drDose(0, 100, 25), .drObs(3, 10, 30))
+  expect_equal(.drRun(m, p, e)$cp, .drRun(o, p, e)$cp, tolerance = 1e-6)
+})
