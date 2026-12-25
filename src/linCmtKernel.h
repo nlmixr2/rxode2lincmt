@@ -950,11 +950,11 @@ namespace lck {
   };
   constexpr SerConst serConst{};
   static_assert(serConst.terms[0] == NSER, "NSER: the terms for s = 1");
-  // for 0 <= s <= 1, from the binary exponent of s
+  // for 0 <= s <= 1 (and -0), from the binary exponent of s
   inline int serTerms(double s) {
     uint64_t b;
     std::memcpy(&b, &s, sizeof(b));
-    return serConst.terms[std::min(63, 1023 - (int)(b >> 52))];
+    return serConst.terms[std::min(63, 1023 - (int)((b >> 52) & 0x7FF))];
   }
 
   // The coefficients for the inputs without (O = false) or with -ka, without or with rates (R): n columns each

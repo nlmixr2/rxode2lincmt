@@ -114,18 +114,22 @@ test_that("the series kept per parameter set is the one a single step builds, wh
       .p <- c(.k, .ka)
       .p[3:7][c(.ncmt < 2, .ncmt < 2, .ncmt < 3, .ncmt < 3, FALSE)] <- 0
       .par <- matrix(rep(.p, each = length(.dt)), length(.dt))
+      .y0 <- c(100, 30, 20, 10)[seq_len(.ncmt + .oral)]
       for (.rate in list(0, 25)) {
+        .r0 <- c(rep(.rate, .oral), .rate)
         .r <- .linCmtValueCacheCheck(
           .dt,
           .par,
           .ncmt,
           .oral,
           2L,
-          c(100, 30, 20, 10)[seq_len(.ncmt + .oral)],
-          c(rep(.rate, .oral), .rate)
+          .y0,
+          .r0
         )
         expect_identical(.r$cached, .r$direct)
         expect_true(all(is.finite(.r$cached)))
+        .r <- .linCmtValueCacheCheck(-0.0, .par[1, , drop = FALSE], .ncmt, .oral, 2L, .y0, .r0)
+        expect_equal(as.vector(.r$cached), .y0, tolerance = 1e-15)
       }
     }
   }
