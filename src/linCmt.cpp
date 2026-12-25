@@ -1884,8 +1884,8 @@ static const linCmtOriginJac::Row *linCmtOriginJacRow(const linCmtOriginJac &jac
   const int *ix = IND(ind, ix);
   const bool tied = from == 0 || getTime(ix[from], ind) == getTime(ix[from - 1], ind);
   if (!jac.current(from, ix[from], tied)) return NULL;
-  // a reset since then left nothing of its state
-  for (int i = from; i <= idx && from < idx; ++i) {
+  // a reset, whose own row is the state before it, left nothing of that state
+  for (int i = from; i <= idx; ++i) {
     if (getEvid(ind, ix[i]) == 3) return NULL;
   }
   const linCmtOriginJac::Row *row = &jac.hist[from];
@@ -1894,7 +1894,7 @@ static const linCmtOriginJac::Row *linCmtOriginJacRow(const linCmtOriginJac &jac
 
 static inline double linCmtBoriginLag2(stan::math::linCmtStan &lc,
                                        rx_solving_options_ind *ind,
-                                       rx_solving_options *op, int idx, bool reQuery,
+                                       rx_solving_options *op, int ndiff, int idx, bool reQuery,
                                        const double *origin, int seeded, const double *rate,
                                        int ncmt, int oral0, int which1, int which2, int trans,
                                        double p1, double v1, double p2, double p3,
@@ -1908,8 +1908,10 @@ static inline double linCmtBoriginLag2(stan::math::linCmtStan &lc,
       !linCmtOriginFollows(ind, op, q, &ssInfQ) || ssInfQ) {
     return NA_REAL;
   }
+  static const linCmtOriginJac empty;   // nothing advanced yet
   const linCmtOriginJac *jac = linCmtBindGet(ind).originJac.get();
-  if (jac == NULL) return NA_REAL;
+  if (!linCmtOriginJacOn(op, ndiff, ncmt + oral0) || (jac == NULL && !reQuery)) return NA_REAL;
+  if (jac == NULL) jac = &empty;
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
   const linCmtOriginJac::Row *row = reQuery ?
@@ -2693,7 +2695,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
 // must match what linCmtOriginAdvance() wrote, so it comes from the CALL's
 // shape (ncmt + oral0), not from op->numLin.
 static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind,
-                                        rx_solving_options *op, int idx,
+                                        rx_solving_options *op, int ndiff, int idx,
                                         int ncmt, int oral0, int which1, int which2,
                                         int trans,
                                         double p1, double v1, double p2, double p3,
@@ -2731,7 +2733,7 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
                             p1, v1, p2, p3, p4, p5, ka);
   }
   if (which1 == -17 || which1 == -18) {
-    return linCmtBoriginLag2(lcb.lc, ind, op, idx, reQuery != 0, origin, seeded, rate, ncmt, oral0,
+    return linCmtBoriginLag2(lcb.lc, ind, op, ndiff, idx, reQuery != 0, origin, seeded, rate, ncmt, oral0,
                              which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
   }
   return linCmtBorigin(lcb.lc, ind, op, origin, seeded, rate, ncmt, oral0,
@@ -2764,7 +2766,7 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     *out = linCmtBtransition(lcb, rx, ind, op, idx, _t, ncmt, oral0, which2, trans,
                              p1, v1, p2, p3, p4, p5, ka);
   } else if (which1 == -9 || which1 == -10 || which1 == -11 || which1 == -17 || which1 == -18) {
-    *out = linCmtBoriginQuery(lcb, ind, op, idx, ncmt, oral0, which1, which2,
+    *out = linCmtBoriginQuery(lcb, ind, op, RXS(rx, ndiff), idx, ncmt, oral0, which1, which2,
                               trans, p1, v1, p2, p3, p4, p5, ka);
   } else if (which1 == -7) {
     *out = linCmtBcarryAdd(ind, op, idx, ncmt, oral0, which2, p2);

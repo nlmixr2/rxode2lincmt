@@ -80,7 +80,7 @@ test_that("a reset leaves nothing for the second-order lag reads", {
   .amt <- c(100, 60, 0, 80, 0, 0, 0)
   .th <- .hsTheta(.hsPar(2, 1), 7L)
   .got <- .linCmtHostResolve(.t, .t, .cmt, .amt, .th, 2L, .calls, 3L, 0L)$out
-  expect_true(all(is.na(.got[5, ])))
+  expect_true(all(is.na(.got[c(3, 5), ])))
   .only <- .linCmtHostResolve(.t[4:7], .t[4:7], .cmt[4:7], .amt[4:7], .th[4:7, ], 2L, .calls, 0L, 0L)$out
   expect_equal(.got[6:7, ], .only[3:4, ])
 })
@@ -155,4 +155,11 @@ test_that("an iterated steady state is NA, also after a closed-form one at the s
   expect_false(anyNA(.got$out[1:2, ]))
   expect_true(all(is.na(.got$out[3:5, ])))
   expect_true(all(is.na(.got$live[4:5, ])))
+})
+
+test_that("initial amounts are no dose for the second-order lag reads", {
+  .calls <- rbind(cbind(-17L, .ltOut(0:1, 7L) * 7L), cbind(-18L, .ltOut(0:1, 7L)))
+  .c <- .ltCase()
+  .p <- .hsPar(2, 1)
+  expect_equal(.ltRead(.c, .p, 2, .calls, inits = c(30, 50, 10)), .ltRead(.c, .p, 2, .calls), tolerance = 1e-10)
 })
