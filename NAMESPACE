@@ -3,6 +3,7 @@
 export(.calcDerived)
 export(.linCmtBSensTypesSeen)
 export(.linCmtBThreadsSeen)
+export(.linCmtCapabilities)
 export(.linCmtCarryFastStats)
 export(.linCmtCarryLiveTest)
 export(.linCmtCarryMaxPairs)
