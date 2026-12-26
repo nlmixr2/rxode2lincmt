@@ -45,7 +45,8 @@ Each may instead hold one such block per record, record-major.}
 \value{
 list with \code{val} (solve pass value per record) and \code{passes}, per
 pass a list of \code{C1} (records x 16, dC/deta_a) and \code{C2} (records x 256,
-column \code{a*16 + b} is d2C/deta_a deta_b)
+column \code{a*16 + b} is d2C/deta_a deta_b); \code{inSolve} is the same list for
+the first layout, driven by the solve's own calc_lhs pass
 }
 \description{
 Solves the subject as \code{.linCmtHostSim()} does (linCmtB(), AD Jacobian),

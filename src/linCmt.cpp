@@ -327,6 +327,7 @@ typedef struct linCmtBind_s {
   // Hessian does not follow (origin redistribution, replace/multiply).
   int hessUnsupported = -1;
   int hessLast = -1; // record of the last second-order step taken
+  int rateIdx = -1; // record whose interval's rate linCmtBcacheRate() cached last
   // Set by linCmtFreeInd(): the subject is being released, not reset.
   int finalFree = 0;
   // The parameters of the last second-order step: the quadratic carry
@@ -1933,13 +1934,18 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
 // linCmt.cpp, par_solve.cpp and rxData.cpp share one definition.
 typedef stan::math::fvar<double> linCmtFv;
 
-// Live rate for a carry sentinel: the cached per-idx slot on a re-query
-// (the output pass, where ind->InfusionRate has moved on), otherwise
-// ind->InfusionRate -- also the fallback when the slot was never cached,
-// i.e. a standalone re-query after the subject finished solving.
+// Rate of the interval ending at idx for a carry sentinel: the cached per-idx
+// slot on a re-query (the output pass, where ind->InfusionRate has moved on)
+// and in the solve's own calc_lhs pass (_rxFlag 11), which runs after the
+// row's event but before solvedIdx reaches idx; otherwise ind->InfusionRate
+// -- also the fallback when the slot was never cached, i.e. a standalone
+// re-query after the subject finished solving.
 static inline const double *linCmtBcarryRate(rx_solving_options_ind *ind,
                                              rx_solving_options *op, int idx) {
-  const double *rate = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) ?
+  bool cached = !IND(ind, doSS) &&
+    (IND(ind, solvedIdx) >= idx ||
+     (IND(ind, _rxFlag) == 11 && linCmtBindGet(ind).rateIdx == idx));
+  const double *rate = cached ?
     linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
   if (rate == NULL) rate = getLinRate;
   return rate;
@@ -2667,10 +2673,18 @@ static inline void linCmtBsetupSs(stan::math::linCmtStan &lc, rx_solving_options
 
 // idx is genuinely being solved right now (not a re-query of an already
 // solved index, e.g. the output pass) -- ind->InfusionRate is live, so cache
-// it for linCmtBdoseTime() (which1 = -3) to read back on a later re-query.
+// it for linCmtBdoseTime() (which1 = -3) and the eta-space carry to read back
+// on a later re-query.  The model's calc_lhs pass at a row (_rxFlag 11) runs
+// after the row's event was applied, with solvedIdx still the previous row's:
+// its rate is the one after an infusion's stop, not the interval's, so it
+// does not overwrite the solve's.  A record at the time of the one before it
+// has no interval: that pass is the only call to cache its rate.
 static inline void linCmtBcacheRate(rx_solving_options_ind *ind, rx_solving_options *op,
                                     int idx, const double *r) {
-  if (OPT(op, numLin) > 0 && (IND(ind, doSS) || IND(ind, solvedIdx) < idx)) {
+  if (OPT(op, numLin) > 0 && (IND(ind, doSS) ||
+                              (IND(ind, solvedIdx) < idx &&
+                               (IND(ind, _rxFlag) != 11 || linCmtBindGet(ind).rateIdx != idx)))) {
+    linCmtBindGet(ind).rateIdx = idx;
     double *rslot = linCmtBRateSlot(ind, idx, OPT(op, numLin), 1);
     if (rslot != NULL) std::copy(r, r + OPT(op, numLin), rslot);
   }
@@ -3170,6 +3184,8 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
                                           double p1, double v1, double p2, double p3,
                                           double p4, double p5, double ka) {
   rx_solving_options *op = RXS(rx, op);
+  // the subject's first record starts a solve: the last one's rates are stale
+  if (idx == 0) wsp.rateIdx = -1;
   if (which1 != -1 || which2 != -1) {
     if (wsp.liteIdx == idx) {
       linCmtBliteRestore(lcb, wsp, ind, op, idx, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);

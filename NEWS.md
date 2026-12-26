@@ -1,5 +1,9 @@
 # rxode2lincmt (development version)
 
+* Solves of `linCmt()` without sensitivities are much faster than after the one-kernel change: the value
+  rows keep the model's rates and coefficients per parameter set, and use direct formulas in the exponentials
+  where the rates are well apart.
+
 ## Performance
 
 - One templated modal-form kernel with divided differences now solves every
@@ -61,6 +65,16 @@
   model that does not set it keeps the stride of 16, as before (#29).
 
 ## Bug fixes
+
+- The eta-space carry (`linCmtB()` `which1 = -30 .. -39`) read the wrong
+  derivatives from the first record after an infusion's stop when a parameter
+  changed within the subject: the rate cache for the stop row was overwritten
+  by the calc_lhs pass, which runs after the stop, so the interval ending at
+  the stop was advanced with rate 0.  Boluses and values were not affected.
+  The carry driven by the solve's own calc_lhs pass (what rxode2's lhs store
+  keeps) uses the interval's rate too.
+  The dose-time reads (`which1 = -3`, `-9`) of two records at one time are
+  right too when the next record starts or stops an infusion.
 
 - The closed-form steady states serve a peripheral compartment without exchange
   (`q = 0`, `q2 = 0`): it is empty, as when the doses are repeated from empty
