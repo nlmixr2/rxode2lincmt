@@ -1892,6 +1892,30 @@ static const linCmtOriginJac::Row *linCmtOriginJacRow(const linCmtOriginJac &jac
   return linCmtOriginJac::sameTheta(*row, th) ? row : NULL;
 }
 
+// The carried Jacobian row this lag read uses, with th filled, or NULL (NA).
+static inline const linCmtOriginJac::Row *linCmtOriginLag2Row(stan::math::linCmtStan &lc,
+                                                              rx_solving_options_ind *ind,
+                                                              rx_solving_options *op, int ndiff,
+                                                              int idx, bool reQuery,
+                                                              int ncmt, int oral0,
+                                                              Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
+                                                              double p1, double v1, double p2,
+                                                              double p3, double p4, double p5,
+                                                              double ka) {
+  static const linCmtOriginJac empty;   // nothing advanced yet
+  const linCmtOriginJac *jac = linCmtBindGet(ind).originJac.get();
+  if (!linCmtOriginJacOn(op, ndiff, ncmt + oral0) || (jac == NULL && !reQuery)) return NULL;
+  if (jac == NULL) jac = &empty;
+  if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NULL;
+  const linCmtOriginJac::Row *row = reQuery ?
+    linCmtOriginJacRow(*jac, ind, idx, ncmt + oral0, th) : &jac->out;
+  if (row == NULL || row->state == linCmtOriginJac::BAD ||
+      (!reQuery && !linCmtOriginJac::sameTheta(*row, th))) {
+    return NULL;
+  }
+  return row;
+}
+
 static inline double linCmtBoriginLag2(stan::math::linCmtStan &lc,
                                        rx_solving_options_ind *ind,
                                        rx_solving_options *op, int ndiff, int idx, bool reQuery,
@@ -1908,18 +1932,11 @@ static inline double linCmtBoriginLag2(stan::math::linCmtStan &lc,
       !linCmtOriginFollows(ind, op, q, &ssInfQ) || ssInfQ) {
     return NA_REAL;
   }
-  static const linCmtOriginJac empty;   // nothing advanced yet
-  const linCmtOriginJac *jac = linCmtBindGet(ind).originJac.get();
-  if (!linCmtOriginJacOn(op, ndiff, ncmt + oral0) || (jac == NULL && !reQuery)) return NA_REAL;
-  if (jac == NULL) jac = &empty;
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
-  if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
-  const linCmtOriginJac::Row *row = reQuery ?
-    linCmtOriginJacRow(*jac, ind, idx, ncmt + oral0, th) : &jac->out;
-  if (row == NULL || row->state == linCmtOriginJac::BAD ||
-      (!reQuery && !linCmtOriginJac::sameTheta(*row, th))) {
-    return NA_REAL;
-  }
+  const linCmtOriginJac::Row *row = linCmtOriginLag2Row(lc, ind, op, ndiff, idx, reQuery,
+                                                        ncmt, oral0, th,
+                                                        p1, v1, p2, p3, p4, p5, ka);
+  if (row == NULL) return NA_REAL;
   return linCmtOriginJac::read(lc, *row, origin + q*RX_LINCMT_ORIGIN_MAX, rate, th, ncmt, oral0,
                                trans, q, out == RX_LINCMT_ORIGIN_CONC ? -1 : out, k);
 }
@@ -2687,6 +2704,20 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   return 1;
 }
 
+// Unsolved re-query of linCmtBoriginQuery(): the decomposition and rate of
+// this row, rebuilt into unsolved/unsolvedP.
+static inline void linCmtBoriginReseed(rx_solving_options_ind *ind, rx_solving_options *op,
+                                       int idx, int mOrig, bool tied,
+                                       double *unsolved, double *unsolvedP,
+                                       const double *&origin, const double *&P,
+                                       int &seeded, const double *&rate) {
+  int rateIdx = -1;
+  seeded = linCmtOriginUnsolved(ind, op, idx, mOrig, unsolved, unsolvedP, &rateIdx);
+  origin = unsolved;
+  P = unsolvedP;
+  if (rateIdx >= 0 && !tied) rate = linCmtBRateSlot(ind, rateIdx, OPT(op, numLin), 0);
+}
+
 // which1 = -9/-10 dispatch: find this row's decomposition and rate, then read
 // it.  Same re-query rule as which1 = -3 -- an already-solved idx reads the
 // per-idx caches, since both the live rate and the live decomposition have
@@ -2722,11 +2753,8 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
   double unsolved[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
   double unsolvedP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
   if (reQuery && seeded == 0 && mOrig > 0 && mOrig <= RX_LINCMT_ORIGIN_MAX) {
-    int rateIdx = -1;
-    seeded = linCmtOriginUnsolved(ind, op, idx, mOrig, unsolved, unsolvedP, &rateIdx);
-    origin = unsolved;
-    P = unsolvedP;
-    if (rateIdx >= 0 && !tied) rate = linCmtBRateSlot(ind, rateIdx, OPT(op, numLin), 0);
+    linCmtBoriginReseed(ind, op, idx, mOrig, tied, unsolved, unsolvedP,
+                        origin, P, seeded, rate);
   }
   if (which1 == -11) {
     return linCmtBoriginIni(lcb.lc, ind, op, P, seeded, ncmt, oral0, which2, trans,
