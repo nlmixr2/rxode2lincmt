@@ -13,14 +13,20 @@
   ncmt,
   oral0,
   trans,
-  passes
+  passes,
+  ssIn = NULL,
+  ssTauIn = NULL,
+  ssVarIn = NULL,
+  locf = FALSE,
+  between = NULL
 )
 }
 \arguments{
 \item{t}{record times (sorted)}
 
 \item{doseCmt}{linCmt state receiving the record's dose (0 = depot when
-oral, else central), or -1 for an observation}
+oral, else central), -1 for an observation, -3 for a reset (EVID 3), or -9
+for the start record rxode2 adds before data that begin after time 0}
 
 \item{doseAmt}{bolus amount (0 for none)}
 
@@ -40,7 +46,19 @@ element \code{k*16 + a} is dp_k/deta_a for slot k of (p1, v1, p2, p3, p4,
 p5, ka at 2*ncmt)), \code{GG} (7 * 16 * 16, element \code{(k*16 + a)*16 + b} is
 d2p_k/deta_a deta_b; only \code{a <= b} is read) and optionally \code{F} (4 * 16)
 and \code{FF} (4 * 16 * 16), the same for each compartment's bioavailability.
-Each may instead hold one such block per record, record-major.}
+Each may instead hold one such block per record, record-major.
+\code{advances} (default 1) is how often an added steady state's record is
+evaluated.}
+
+\item{ssIn, ssTauIn, ssVarIn}{per-record steady-state type, interval and
+infusion duration or bolus amount as for \code{.linCmtHostSim()} (\code{NULL}:
+none), into the record's dose compartment}
+
+\item{locf}{solve each record's interval with the previous record's
+parameters, as rxode2 does with \code{covsInterpolation = "locf"} (needs
+\code{trans} 1); \code{val} stays over the record's own volume}
+
+\item{between}{as for \code{.linCmtHostSim()}}
 }
 \value{
 list with \code{val} (solve pass value per record) and \code{passes}, per

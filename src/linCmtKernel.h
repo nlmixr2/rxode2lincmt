@@ -51,6 +51,18 @@ namespace lck {
     return exp(x) - 1.0;
   }
 
+  // int_0^t exp(x u) du = (exp(x t) - 1) / x, also at x = 0 (ka = 0)
+  template <class T> T intExpT(const T& x, double t) {
+    using std::exp;
+    const T y = x * t;
+    if (val(y) > -0.5 && val(y) < 0.5) {
+      T s = 1.0;
+      for (int k = 17; k >= 2; --k) s = 1.0 + (y * s) / double(k);
+      return s * t;
+    }
+    return (exp(y) - 1.0) / x;
+  }
+
   // derivative order a scalar type carries: 0 value only, 1 first, 2 second
   // (the series below is lifted to that order, not evaluated on T)
   template <class T> struct Ord { enum { v = 2 }; };
@@ -62,10 +74,28 @@ namespace lck {
   template <class T> struct InvDiv { enum { v = 0 }; };
   template <int NM> struct InvDiv<stan::math::jet<NM, 2> > { enum { v = 1 }; };
 
+  // Micro::off and Rec::off of a steady state found while central is off: everything but the depot is empty there
+  constexpr int OFF_SS = 4;
   template <class T> struct Micro {
     int ncmt, oral;
     T ka, k10, k12, k21, k13, k31;
+    int off = 0;               // OFF_SS, or turned-off compartments (bit 0 depot, bit 1 central), their amounts held
   };
+  // from the matrix macros2micros() gives
+  template <class T, class G> Micro<T> microOf(int ncmt, int oral, const G& g, const T& ka, int off) {
+    Micro<T> mc;
+    mc.ncmt = ncmt;
+    mc.oral = oral;
+    mc.ka = ka;
+    mc.k10 = g(0, 1);
+    mc.k12 = ncmt > 1 ? g(1, 0) : T(0.0);
+    mc.k21 = ncmt > 1 ? g(1, 1) : T(0.0);
+    mc.k13 = ncmt > 2 ? g(2, 0) : T(0.0);
+    mc.k31 = ncmt > 2 ? g(2, 1) : T(0.0);
+    mc.off = off;
+    if (off & 2) { mc.k10 = T(0.0); mc.k12 = T(0.0); mc.k13 = T(0.0); }  // nothing leaves it
+    return mc;
+  }
 
   // double-double arithmetic for the cubic: near-confluent rates are roots of
   // a nearly double root, so the coefficients and p(x) must carry more than
@@ -495,7 +525,11 @@ namespace lck {
         gaps(d, x, n);
       }
       for (int i = 0; i < n; ++i)
-        for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
+        for (int j = i + 1; j < n; ++j) {
+          // a double without inv(): not every unit that builds the kernel includes stan/math
+          if constexpr (values) d.ix[5 * i + j] = 1.0 / (*x[i] - *x[j]);
+          else d.ix[5 * i + j] = inv(*x[i] - *x[j]);
+        }
     }
   }
 
@@ -790,7 +824,7 @@ namespace lck {
       mulNode(d.x, d.def, n, d.close - 1, w, x[j]);
     }
     if (na > 0) p.ed = exp(d.xa * t);
-    if (need & RATE_D) p.eu = expm1T(T(d.xa * t)) / d.xa;
+    if (need & RATE_D) p.eu = intExpT(d.xa, t);
   }
 
   // exp(X) for the block matrices of propSigned(): X maps the first n entries to themselves, the other rows
@@ -1123,7 +1157,27 @@ namespace lck {
     applyProp(p, d, y0, rd, rc, y);
   }
 
+  template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y);
+
+  // A turned-off compartment: its row of the system is zero and the others see it empty (what an ODE model does), so
+  // only its own amount, the one it is held at, stays.  Central off: k10, k12, k13 are 0 here.
+  template <class T> __attribute__((noinline)) void propOff(const Disp<T>& dp, const T *y0, double rd, double rc,
+                                                            double t, T *y) {
+    const bool depot = dp.mc.oral && (dp.mc.off & 1), central = (dp.mc.off & 2) != 0;
+    const int c = dp.mc.oral;
+    Disp<T> d = dp;
+    d.mc.off = 0;
+    T z[MS];
+    std::copy(y0, y0 + c + dp.mc.ncmt, z);
+    if (depot) z[0] = T(0.0);
+    if (central) z[c] = T(0.0);
+    propagate(d, z, depot ? 0.0 : rd, rc, t, y);
+    if (depot) y[0] = y0[0];
+    if (central) y[c] = y0[c];
+  }
+
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y) {
+    if (dp.mc.off & 3) { propOff(dp, y0, rd, rc, t, y); return; }
     if (shortStep(dp, t)) {
       propShort(dp, y0, rd, rc, t, y);
       return;
@@ -1175,7 +1229,8 @@ namespace lck {
 
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc,
                                     double t, T *y, PropCache<T>& pc) {
-    if (shortStep(dp, t)) propShort(dp, y0, rd, rc, t, y);
+    if (dp.mc.off & 3) propOff(dp, y0, rd, rc, t, y);
+    else if (shortStep(dp, t)) propShort(dp, y0, rd, rc, t, y);
     else applyProp(pc.get(dp, needOf(rd, rc), t), dp, y0, rd, rc, y);
   }
 
@@ -1357,6 +1412,10 @@ namespace lck {
   template <class T> void ssInfusion(const Disp<T>& dp, double rd, double rc, double dur,
                                      double tau, T *y) {
     int n = dp.mc.oral + dp.mc.ncmt;
+    if (!(tau > 0.0)) {  // no interval: no steady state (and dur > tau below would not end)
+      for (int i = 0; i < n; ++i) y[i] = NAN;
+      return;
+    }
     if (dur > tau) {
       const double nr = std::floor(dur / tau);
       T yc[MS];
