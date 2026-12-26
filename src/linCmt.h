@@ -1422,6 +1422,17 @@ namespace stan {
                          const double *S1, const double *S2,
                          double *S1out, double *S2out,
                          double *C1, double *C2, double *val) const {
+        etaPasses(nE, [&](const int *dirs, int w) {
+          if (w <= 3) linCmtEtaPass<3>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
+          else if (w <= 5) linCmtEtaPass<5>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
+          else linCmtEtaPass<7>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
+        });
+      }
+
+      // The direction chunks of the eta-space steps: pass(dirs, w) for each
+      // jet pass of at most RX_LINCMT_DUAL_MAX directions (see linCmtEtaStep).
+      template <typename Pass>
+      static void etaPasses(int nE, Pass pass) {
         const int cs = nE <= RX_LINCMT_DUAL_MAX ? nE : RX_LINCMT_DUAL_MAX / 2;
         int dirs[RX_LINCMT_DUAL_MAX];
         for (int c0 = 0; c0 < nE; c0 += cs) {
@@ -1429,9 +1440,7 @@ namespace stan {
             int w = 0;
             for (int d = c0; d < std::min(nE, c0 + cs); d++) dirs[w++] = d;
             if (c1 != c0) for (int d = c1; d < std::min(nE, c1 + cs); d++) dirs[w++] = d;
-            if (w <= 3) linCmtEtaPass<3>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
-            else if (w <= 5) linCmtEtaPass<5>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
-            else linCmtEtaPass<7>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
+            pass(dirs, w);
           }
         }
       }
@@ -1471,6 +1480,89 @@ namespace stan {
         lck::Disp<jet2t> dp;
         linCmtDisp<jet2t>(g, ka, dp);
         linCmtStep<jet2t>(dp, yp, ret);
+        jet2t cp = ret(oral0_) / getVcT<jet2t>(th);
+        for (int a = 0; a < w; a++) {
+          for (int i = 0; i < m; i++) S1out[i*eMax + dirs[a]] = ret(i).g_[a];
+          C1[dirs[a]] = cp.g_[a];
+          for (int b = a; b < w; b++) {
+            const int at = jet2t::at(a, b), da = dirs[a], db = dirs[b];
+            for (int i = 0; i < m; i++)
+              S2out[(i*eMax + da)*eMax + db] = S2out[(i*eMax + db)*eMax + da] = ret(i).h_[at];
+            C2[da*eMax + db] = C2[db*eMax + da] = cp.h_[at];
+          }
+        }
+        *val = cp.v_;
+      }
+
+      // One stage of a steady-state record as linCmtB() solved it: the
+      // closed form (type linCmtSsInf8/SsInf/SsBolus, with var = infusion
+      // duration or bolus amount, tau and the bolus compartment), or a
+      // following advance over dt (type linCmtNormal).  rate: the 1 + oral0
+      // infusion rates in force.
+      struct etaSsStage {
+        int type, cmt;
+        double var, tau, dt;
+        double rate[2];
+      };
+
+      // The eta-space step of a steady-state record: replays its stages on
+      // jets with this row's p(eta) (linCmtEtaStep's G, GG).  A steady state
+      // discards the prior amounts, so no carry enters.  A bolus closed form
+      // is linear in its amount: R1/R2 (NULL for none) are the eta gradient
+      // and Hessian of the amount relative to the solved one (a modeled
+      // bioavailability).  Leaves type_ linCmtNormal.
+      void linCmtEtaSsStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                           int nE, int eMax, const double *G, const double *GG,
+                           const etaSsStage *st, int nst,
+                           const double *R1, const double *R2,
+                           double *S1out, double *S2out,
+                           double *C1, double *C2, double *val) {
+        etaPasses(nE, [&](const int *dirs, int w) {
+          if (w <= 3) linCmtEtaSsPass<3>(p0, dirs, w, eMax, G, GG, st, nst, R1, R2, S1out, S2out, C1, C2, val);
+          else if (w <= 5) linCmtEtaSsPass<5>(p0, dirs, w, eMax, G, GG, st, nst, R1, R2, S1out, S2out, C1, C2, val);
+          else linCmtEtaSsPass<7>(p0, dirs, w, eMax, G, GG, st, nst, R1, R2, S1out, S2out, C1, C2, val);
+        });
+        type_ = linCmtNormal;
+      }
+
+      template <int NM>
+      void linCmtEtaSsPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                           const int *dirs, int w, int eMax,
+                           const double *G, const double *GG,
+                           const etaSsStage *st, int nst,
+                           const double *R1, const double *R2,
+                           double *S1out, double *S2out,
+                           double *C1, double *C2, double *val) {
+        typedef stan::math::jet2<NM> jet2t;
+        int m = ncmt_ + oral0_;
+        int n = ncmt_*2 + oral0_;
+        Eigen::Matrix<jet2t, Eigen::Dynamic, 1> th(n), yp(m), ret(m);
+        for (int k = 0; k < n; k++)
+          etaJet(p0(k), G + (size_t)k*eMax, GG + (size_t)k*eMax*eMax, dirs, w, eMax, th(k));
+        Eigen::Matrix<jet2t, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt_, trans_);
+        jet2t ka = 0.0;
+        if (oral0_) ka = th(ncmt_*2);
+        lck::Disp<jet2t> dp;
+        linCmtDisp<jet2t>(g, ka, dp);
+        std::vector<double> rate((size_t)std::max(nst, 1)*2, 0.0);
+        for (int s = 0; s < nst; s++) {
+          rate[(size_t)s*2] = st[s].rate[0];
+          rate[(size_t)s*2 + 1] = st[s].rate[1];
+          rate_ = &rate[(size_t)s*2];
+          dt_ = st[s].dt;
+          type_ = st[s].type;
+          tinf_ = st[s].var;
+          bolusAmt_ = st[s].var;
+          tau_ = st[s].tau;
+          bolusCmt_ = st[s].cmt;
+          linCmtKernel<jet2t>(dp, yp, ret);
+          if (R1 != NULL && type_ == linCmtSsBolus) {
+            jet2t r;
+            etaJet(1.0, R1, R2, dirs, w, eMax, r);
+            for (int i = 0; i < m; i++) ret(i) *= r;
+          }
+          yp = ret;
+        }
         jet2t cp = ret(oral0_) / getVcT<jet2t>(th);
         for (int a = 0; a < w; a++) {
           for (int i = 0; i < m; i++) S1out[i*eMax + dirs[a]] = ret(i).g_[a];
