@@ -7,12 +7,14 @@
 #include <cstring>
 #include <cstdint>
 #include <climits>
+#include <memory>
 #include <algorithm>
 #include <vector>
 #include "lcOmp.h"
 #include "lcHost.h"
 #include "linCmt.h"
 #include "linCmtSensType.h"
+#include "linCmtOriginJac.h"
 
 #ifdef RXODE2_NO_STAN_TBB_OBSERVER
 // stan-math's init_chainablestack.hpp is kept out of the build (see
@@ -368,6 +370,9 @@ typedef struct linCmtBind_s {
   double originP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   double originPOut[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   int originPSet = 0;
+  // the decomposition's parameter Jacobian (which1 = -17/-18); null unless the
+  // model lags several compartments (linCmtOriginJacOn())
+  std::unique_ptr<linCmtOriginJac> originJac;
 } linCmtBind;
 // rxode2's generated models read it at offset 0
 static_assert(offsetof(linCmtBind, hessBlk) == 0, "hessBlk must stay the first member of linCmtBind");
@@ -444,6 +449,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       memcpy(keep.originP, b->originP, sizeof(keep.originP));
       memcpy(keep.originPOut, b->originPOut, sizeof(keep.originPOut));
       keep.originPSet = b->originPSet;
+      keep.originJac.swap(b->originJac);
       *b = std::move(keep);
       linCmtBpubHess(*b);
       return;
@@ -1553,6 +1559,7 @@ static inline void linCmtOriginRollForward(rx_solving_options_ind *ind, linCmtBi
     memcpy(IND(ind, linCmtOrigin), IND(ind, linCmtOriginOut), sizeof(IND(ind, linCmtOrigin)));
     IND(ind, linCmtOriginSeeded) = IND(ind, linCmtOriginOutSeeded);
     memcpy(b.originP, b.originPOut, sizeof(b.originP));
+    if (b.originJac) b.originJac->roll();
   }
   IND(ind, linCmtOriginIdx) = idx;
   IND(ind, linCmtOriginSS) = IND(ind, linSS);
@@ -1602,7 +1609,8 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
                                    rx_solving_options *op, double *O, double *P,
                                    const double *aPrev, const double *rate,
                                    const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                   int ncmt, int oral0, int trans, int m, int sIn) {
+                                   int ncmt, int oral0, int trans, int m, int sIn,
+                                   linCmtOriginJac *jac, int idx) {
   const int st = RX_LINCMT_ORIGIN_MAX;
   if (sIn == 0) linCmtOriginPident(P);
   for (int j = 0; j < m; ++j) {
@@ -1611,6 +1619,10 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
     O[j*st + j] += aPrev[j] - sum;
   }
   if ((int)th.size() != 2*ncmt + oral0) return 2;
+  if (jac != NULL) {
+    jac->step(lc, O, rate, th, ncmt, oral0, trans, sIn == 0,
+              IND(ind, doSS) && (sIn == 0 || jac->ssIdx != idx));
+  }
   double ka = oral0 ? th(2*ncmt, 0) : 0.0;
   Eigen::Matrix<double, Eigen::Dynamic, 2> g =
     stan::math::macros2micros(th, ncmt, trans);
@@ -1624,6 +1636,13 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
   return 1;
 }
 
+// Is the decomposition's parameter Jacobian carried?  Only a model that lags
+// several linCmt() compartments and asks for derivatives pays for it.
+static inline bool linCmtOriginJacOn(const rx_solving_options *op, int ndiff, int m) {
+  const int lagged = OPT(op, linCmtLagMask) & ((1 << m) - 1);
+  return ndiff != 0 && (lagged & (lagged - 1)) != 0;
+}
+
 static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
                                        rx_solving_options_ind *ind,
                                        rx_solving_options *op,
@@ -1631,7 +1650,8 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
                                        const Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
                                        const double *rate,
                                        const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                       int ncmt, int oral0, int trans, int idx) {
+                                       int ncmt, int oral0, int trans, int idx,
+                                       int ndiff) {
   const int m = ncmt + oral0;
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
   linCmtBind &b = linCmtBindGet(ind);
@@ -1641,18 +1661,33 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   double *P = b.originPOut;
   memcpy(P, b.originP, sizeof(b.originPOut));
   b.originPSet = 1;
+  if (!linCmtOriginJacOn(op, ndiff, m)) {
+    b.originJac.reset();
+  } else if (!b.originJac) {
+    b.originJac.reset(new linCmtOriginJac());
+  }
+  linCmtOriginJac *jac = b.originJac.get();
+  if (jac != NULL) jac->enter();
   int sIn = IND(ind, linCmtOriginSeeded), sOut;
   if (IND(ind, linSS) != 0) {
     sOut = linCmtOriginSeedSs(ind, op, O, P, fx, m);
+    if (jac != NULL) {
+      const int cmt = (IND(ind, linSS) == linCmtSsBolus) ? IND(ind, linSSbolusCmt) : IND(ind, cmt);
+      jac->steady(lc, th, ncmt, oral0, trans, cmt - OPT(op, linOffset), idx);
+    }
   } else if (sIn == 2) {
     // Poisoned by an earlier record whose origin could not be identified;
     // there is nothing to attribute the amounts to any more.
     sOut = 2;
   } else {
-    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn);
+    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn,
+                            jac, idx);
   }
   IND(ind, linCmtOriginOutSeeded) = sOut;
   linCmtOriginCacheRow(ind, idx, m, O, P, sOut);
+  if (jac != NULL && idx >= 0) {
+    jac->store(idx, IND(ind, ix)[idx], IND(ind, doSS) || IND(ind, linSS) != 0);
+  }
 }
 
 // linCmtB's which1 = -9 / -10 cases: the PER-COMPARTMENT dose-time and
@@ -1816,6 +1851,96 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
   return linCmtOriginAmount(lc, P, th, oral0, j, out);
 }
 
+static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int step,
+                                     int end, int w, int flag);
+
+// linCmtB's which1 = -17 / -18 cases: the second derivatives by the lag L_q
+// of one compartment's doses (linCmtOriginJac.h), for a model that lags several
+// linCmt() compartments, each with its own lag:
+//
+//   which1 = -17, which2 = (q*8 + out)*7 + k   d2 (output) / dL_q dtheta_k
+//   which1 = -18, which2 = q*8 + out           d2 (output) / dL_q^2
+//
+// q and out as for -9, k the parameter's slot (p1, v1, p2, p3, p4, p5, ka; ka
+// at 2*ncmt).  d2 / dL_q dL_r is 0 for q != r.  NA_REAL where -9 is, for a
+// model that lags fewer than two compartments or asks for no derivative, once
+// a parameter changed between the records, and with a steady state that rxode2
+// iterates (beside ODEs, or a lagged infusion).
+//
+// linCmtOriginJacRow(): the carried Jacobian that holds at a finished record,
+// or NULL (NA).  It comes from the record the decomposition does, since doses
+// at that time add no parameter to it.
+static const linCmtOriginJac::Row *linCmtOriginJacRow(const linCmtOriginJac &jac,
+                                                      rx_solving_options_ind *ind, int idx, int m,
+                                                      const Eigen::Matrix<double, Eigen::Dynamic, 1> &th) {
+  static const linCmtOriginJac::Row none;   // before any advance: no parameter acted yet
+  const int from = linCmtOriginCached(ind, idx, -1, -1, RX_LINCMT_ORIGIN_SLOTW(m),
+                                      m*RX_LINCMT_ORIGIN_MAX);
+  if (from < 0) return &none;
+  if (from >= (int)jac.hist.size() || jac.hist[from].state == linCmtOriginJac::NONE) {
+    // the first record is cached without an advance
+    return from == 0 ? &none : NULL;
+  }
+  const int *ix = IND(ind, ix);
+  const bool tied = from == 0 || getTime(ix[from], ind) == getTime(ix[from - 1], ind);
+  if (!jac.current(from, ix[from], tied)) return NULL;
+  // a reset, whose own row is the state before it, left nothing of that state
+  for (int i = from; i <= idx; ++i) {
+    if (getEvid(ind, ix[i]) == 3) return NULL;
+  }
+  const linCmtOriginJac::Row *row = &jac.hist[from];
+  return linCmtOriginJac::sameTheta(*row, th) ? row : NULL;
+}
+
+// The carried Jacobian row this lag read uses, with th filled, or NULL (NA).
+static inline const linCmtOriginJac::Row *linCmtOriginLag2Row(stan::math::linCmtStan &lc,
+                                                              rx_solving_options_ind *ind,
+                                                              rx_solving_options *op, int ndiff,
+                                                              int idx, bool reQuery,
+                                                              int ncmt, int oral0,
+                                                              Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
+                                                              double p1, double v1, double p2,
+                                                              double p3, double p4, double p5,
+                                                              double ka) {
+  static const linCmtOriginJac empty;   // nothing advanced yet
+  const linCmtOriginJac *jac = linCmtBindGet(ind).originJac.get();
+  if (!linCmtOriginJacOn(op, ndiff, ncmt + oral0) || (jac == NULL && !reQuery)) return NULL;
+  if (jac == NULL) jac = &empty;
+  if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NULL;
+  const linCmtOriginJac::Row *row = reQuery ?
+    linCmtOriginJacRow(*jac, ind, idx, ncmt + oral0, th) : &jac->out;
+  if (row == NULL || row->state == linCmtOriginJac::BAD ||
+      (!reQuery && !linCmtOriginJac::sameTheta(*row, th))) {
+    return NULL;
+  }
+  return row;
+}
+
+static inline double linCmtBoriginLag2(stan::math::linCmtStan &lc,
+                                       rx_solving_options_ind *ind,
+                                       rx_solving_options *op, int ndiff, int idx, bool reQuery,
+                                       const double *origin, int seeded, const double *rate,
+                                       int ncmt, int oral0, int which1, int which2, int trans,
+                                       double p1, double v1, double p2, double p3,
+                                       double p4, double p5, double ka) {
+  const int np = linCmtOriginJac::NP;
+  const int k = which1 == -17 ? which2 % np : -1;
+  int q, out, ssInfQ = 0;
+  if (which2 < 0 || k >= 2*ncmt + oral0 || rate == NULL ||
+      !linCmtOriginDecode(lc, origin, seeded, ncmt, oral0,
+                          which1 == -17 ? which2 / np : which2, trans, &q, &out) ||
+      !linCmtOriginFollows(ind, op, q, &ssInfQ) || ssInfQ) {
+    return NA_REAL;
+  }
+  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
+  const linCmtOriginJac::Row *row = linCmtOriginLag2Row(lc, ind, op, ndiff, idx, reQuery,
+                                                        ncmt, oral0, th,
+                                                        p1, v1, p2, p3, p4, p5, ka);
+  if (row == NULL) return NA_REAL;
+  return linCmtOriginJac::read(lc, *row, origin + q*RX_LINCMT_ORIGIN_MAX, rate, th, ncmt, oral0,
+                               trans, q, out == RX_LINCMT_ORIGIN_CONC ? -1 : out, k);
+}
+
 /*
  *  linCmtB
  *
@@ -1889,6 +2014,11 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
  *  When which1 is -11, the sensitivity to the initial amounts is returned:
  *  d (output) / d A0_j, which2 = j*8 + out as for -9/-10, with the same
  *  requirement.  See linCmtBoriginIni() below.
+ *
+ *  When which1 is -17 or -18, the second derivatives by one compartment's own
+ *  lag are returned, for a model that lags several linCmt() compartments:
+ *  -17 with a parameter (which2 = (q*8 + out)*7 + k), -18 with the lag itself
+ *  (which2 = q*8 + out).  See linCmtBoriginLag2() below.
  *
  *  The parameter order is as follows:
  *
@@ -2574,6 +2704,20 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   return 1;
 }
 
+// Unsolved re-query of linCmtBoriginQuery(): the decomposition and rate of
+// this row, rebuilt into unsolved/unsolvedP.
+static inline void linCmtBoriginReseed(rx_solving_options_ind *ind, rx_solving_options *op,
+                                       int idx, int mOrig, bool tied,
+                                       double *unsolved, double *unsolvedP,
+                                       const double *&origin, const double *&P,
+                                       int &seeded, const double *&rate) {
+  int rateIdx = -1;
+  seeded = linCmtOriginUnsolved(ind, op, idx, mOrig, unsolved, unsolvedP, &rateIdx);
+  origin = unsolved;
+  P = unsolvedP;
+  if (rateIdx >= 0 && !tied) rate = linCmtBRateSlot(ind, rateIdx, OPT(op, numLin), 0);
+}
+
 // which1 = -9/-10 dispatch: find this row's decomposition and rate, then read
 // it.  Same re-query rule as which1 = -3 -- an already-solved idx reads the
 // per-idx caches, since both the live rate and the live decomposition have
@@ -2582,14 +2726,19 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
 // must match what linCmtOriginAdvance() wrote, so it comes from the CALL's
 // shape (ncmt + oral0), not from op->numLin.
 static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind,
-                                        rx_solving_options *op, int idx,
+                                        rx_solving_options *op, int ndiff, int idx,
                                         int ncmt, int oral0, int which1, int which2,
                                         int trans,
                                         double p1, double v1, double p2, double p3,
                                         double p4, double p5, double ka) {
-  int reQuery = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
+  const bool solved = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
+  // the solve's own calc_lhs pass at a record it did not advance (one at the
+  // time of the record before it): the live state is that record's
+  const bool tied = (which1 == -17 || which1 == -18) && !solved &&
+    IND(ind, _rxFlag) == 11 && IND(ind, linCmtOriginIdx) != idx;
+  int reQuery = solved || tied;
   int mOrig = ncmt + oral0;
-  const double *rate = reQuery ? linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
+  const double *rate = solved ? linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
   const double *origin = reQuery ?
     linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(mOrig), 0) :
     IND(ind, linCmtOriginOut);
@@ -2604,15 +2753,16 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
   double unsolved[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
   double unsolvedP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
   if (reQuery && seeded == 0 && mOrig > 0 && mOrig <= RX_LINCMT_ORIGIN_MAX) {
-    int rateIdx = -1;
-    seeded = linCmtOriginUnsolved(ind, op, idx, mOrig, unsolved, unsolvedP, &rateIdx);
-    origin = unsolved;
-    P = unsolvedP;
-    if (rateIdx >= 0) rate = linCmtBRateSlot(ind, rateIdx, OPT(op, numLin), 0);
+    linCmtBoriginReseed(ind, op, idx, mOrig, tied, unsolved, unsolvedP,
+                        origin, P, seeded, rate);
   }
   if (which1 == -11) {
     return linCmtBoriginIni(lcb.lc, ind, op, P, seeded, ncmt, oral0, which2, trans,
                             p1, v1, p2, p3, p4, p5, ka);
+  }
+  if (which1 == -17 || which1 == -18) {
+    return linCmtBoriginLag2(lcb.lc, ind, op, ndiff, idx, reQuery != 0, origin, seeded, rate, ncmt, oral0,
+                             which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
   }
   return linCmtBorigin(lcb.lc, ind, op, origin, seeded, rate, ncmt, oral0,
                        which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
@@ -2643,8 +2793,8 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   } else if (which1 == -4) {
     *out = linCmtBtransition(lcb, rx, ind, op, idx, _t, ncmt, oral0, which2, trans,
                              p1, v1, p2, p3, p4, p5, ka);
-  } else if (which1 == -9 || which1 == -10 || which1 == -11) {
-    *out = linCmtBoriginQuery(lcb, ind, op, idx, ncmt, oral0, which1, which2,
+  } else if (which1 == -9 || which1 == -10 || which1 == -11 || which1 == -17 || which1 == -18) {
+    *out = linCmtBoriginQuery(lcb, ind, op, RXS(rx, ndiff), idx, ncmt, oral0, which1, which2,
                               trans, p1, v1, p2, p3, p4, p5, ka);
   } else if (which1 == -7) {
     *out = linCmtBcarryAdd(ind, op, idx, ncmt, oral0, which2, p2);
@@ -3112,7 +3262,7 @@ static double linCmtBlite(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
                              rx_solving_options *op, int idx, double *a, double *r,
                              Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens,
-                             int ncmt, int oral0, int trans) {
+                             int ncmt, int oral0, int trans, int ndiff) {
   if (IND(ind, doSS) || IND(ind, solvedIdx) < idx) {
     // trueTheta(thetaSens) is what linCmtBsolveRow() just advanced the
     // amounts with, H perturbation and ndiff masking included, so the rows
@@ -3122,7 +3272,7 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
     // trueTheta() takes a Matrix, and thetaSens is a Map over lcb's buffer.
     Eigen::Matrix<double, Eigen::Dynamic, 1> tsOrig = thetaSens;
     linCmtOriginAdvance(lcb.lc, ind, op, a, lcb.fx, r,
-                        lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans, idx);
+                        lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans, idx, ndiff);
   } else {
     // A restored row advances nothing, but the FIRST record of a subject
     // only ever restores -- its amounts are still the initial conditions --
@@ -3164,7 +3314,7 @@ static double linCmtBrow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 
   linCmtBsolveRow(lcb, wsp, rx, ind, op, id, idx, _t, a, r, ncmt, oral0, trans, theta, thetaSens);
   if (OPT(op, linCmtOriginMask) != 0 && IND(ind, _rxFlag) != 11) {
-    linCmtBoriginRow(lcb, ind, op, idx, a, r, thetaSens, ncmt, oral0, trans);
+    linCmtBoriginRow(lcb, ind, op, idx, a, r, thetaSens, ncmt, oral0, trans, RXS(rx, ndiff));
   }
   lcb.jgStale = true;
   double val = lcb.lc.adjustF(lcb.fx, theta, IND(ind, linCmtHV));

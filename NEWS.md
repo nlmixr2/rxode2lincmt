@@ -32,6 +32,13 @@
 
 ## New features
 
+- `linCmtB()` gives the second derivatives by each compartment's own lag when
+  the depot and the central compartment are both lagged: `which1 = -17` with a
+  parameter (`which2 = (q*8 + out)*7 + k`) and `-18` with the lag itself
+  (`which2 = q*8 + out`, as `-9`).  They are `NA` where `-9` is, once a
+  parameter changes within the subject, and with a steady state that rxode2
+  iterates (#96).
+
 - `linCmtB()` `which1 = -11` reads the sensitivity to the initial amounts,
   d (output) / d A0_j (`which2 = j*8 + out`, as `-9`/`-10`), from a
   propagator carried with the per-origin decomposition.  The kernel's

@@ -2012,10 +2012,11 @@ namespace stan {
       //' @param out Filled with dA/dt; resized by the caller.
       //'
       //' @return nothing, updates `out` instead
-      void dAdt(const Eigen::Matrix<double, Eigen::Dynamic, 1>& A,
-                const Eigen::Matrix<double, Eigen::Dynamic, 2>& g,
-                double ka, const double *rate,
-                Eigen::Matrix<double, Eigen::Dynamic, 1>& out) const {
+      template <typename T>
+      void dAdt(const Eigen::Matrix<T, Eigen::Dynamic, 1>& A,
+                const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+                const T& ka, const double *rate,
+                Eigen::Matrix<T, Eigen::Dynamic, 1>& out) const {
         const int c = oral0_;  // central compartment index
         out.setZero();
         if (oral0_) {
@@ -2062,6 +2063,18 @@ namespace stan {
         out.resize(ncmt_ + oral0_);
         out.setZero();
         linCmtStep<double>(g, in, ka, out);
+        rate_ = saveRate;
+      }
+
+      // The same from an already built Disp, for any scalar type
+      template <typename T>
+      void advanceWithRate(const lck::Disp<T>& dp,
+                           const Eigen::Matrix<T, Eigen::Dynamic, 1>& in,
+                           const double *rate,
+                           Eigen::Matrix<T, Eigen::Dynamic, 1>& out) {
+        double *saveRate = rate_;
+        rate_ = const_cast<double*>(rate);
+        linCmtStep<T>(dp, in, out);
         rate_ = saveRate;
       }
 

@@ -114,6 +114,8 @@ struct lcSim {
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
   int extraEvid = 0;
   double extraDose = 0.0;
+  int resetAt = -1;   // a record that is an EVID 3 reset
+  int iterAt = -1;    // a record rxode2 iterates to a steady state (doSS, no linSS)
   ptrdiff_t saved[lcOffN];
   lcHostFn_getTime savedGetTime;
   lcHostFn_getRxSolve savedGetRx;
@@ -271,7 +273,7 @@ struct lcSim {
   // then solves the steady state; returns whether the infusion was applied
   bool setupSs(int i, double *yp) {
     ind.linSS = ss[i];
-    ind.doSS = ss[i] != 0;
+    ind.doSS = ss[i] != 0 || i == iterAt;
     if (ss[i] == 0) return false;
     ind.linSStau = ssTau[i];
     ind.linSSvar = ssVar[i];
@@ -296,6 +298,15 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
+  // rxode2's linCmtOriginReset(): a new solve, and an EVID 3 reset
+  void originReset() {
+    memset(ind.linCmtOrigin, 0, sizeof(ind.linCmtOrigin));
+    memset(ind.linCmtOriginOut, 0, sizeof(ind.linCmtOriginOut));
+    ind.linCmtOriginSeeded = ind.linCmtOriginOutSeeded = 0;
+    ind.linCmtOriginIdx = -1;
+    ind.linCmtOriginSS = 0;
+  }
+
   // one record of the solve loop, entered from the previous record's time xp
   void solveRecord(int i, double xp, NumericVector &val) {
     double *yp = solve.data() + (size_t)i*neq;
@@ -304,6 +315,11 @@ struct lcSim {
     bool ssInf = setupSs(i, yp);
     if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
     if (!ssInf) applyDose(i, yp, false);
+    if (i == resetAt) {
+      std::copy(inits.begin(), inits.end(), yp);
+      std::fill(infRate.begin(), infRate.end(), 0.0);
+      originReset();
+    }
     if (lhsInSolve) {
       ind._rxFlag = 11;
       if (lhsRow) {
@@ -486,6 +502,84 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.unbind();
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
                       _["calls"] = callOut);
+}
+
+// linCmtHostResolve()'s subject: boluses into a one-depot model at the times t0
+static void lcSimResolveModel(lcSim &sim, NumericVector t0, IntegerVector doseCmt,
+                              NumericVector doseAmt, NumericMatrix theta, int ncmt) {
+  const int n = t0.size(), m = ncmt + 1;
+  sim.t = t0; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = NumericVector(n);
+  sim.theta = theta; sim.ss = IntegerVector(n); sim.ssCmt = IntegerVector(n);
+  sim.ssTau = NumericVector(n, 24.0); sim.ssVar = doseAmt;
+  sim.n = n; sim.ncmt = ncmt; sim.oral0 = 1; sim.trans = 1; sim.m = m;
+  sim.useB = true; sim.hPar = -1; sim.hStep = 0; sim.forwardMax = 2;
+  sim.neq = m + ncmt*(2*ncmt + 1) + 1;
+  sim.h.assign(7, 1e-4);
+  sim.ini0.assign(m, 0.0);
+  sim.lhsInSolve = true;
+}
+
+// Its events: an EVID 3 reset and a steady-state bolus (records from 1, 0 for none)
+static void lcSimResolveEvents(lcSim &sim, int resetAt, int ssAt) {
+  sim.fillRecords();
+  sim.resetAt = resetAt - 1;
+  if (resetAt > 0) sim.evid[resetAt - 1] = 3;
+  if (ssAt > 0) sim.ss[ssAt - 1] = 3;
+}
+
+// Solve it again at the times t, the steady state iterated; live: the reads of
+// the solve's own calc_lhs pass
+static void lcSimSolveAgain(lcSim &sim, NumericVector t, int ssAt, const IntegerMatrix &calls,
+                            NumericVector &val, NumericMatrix &live) {
+  sim.t = t;
+  lcSimTimes.assign(t.begin(), t.end());
+  sim.originReset();
+  if (ssAt > 0) sim.ss[ssAt - 1] = 0;
+  sim.iterAt = ssAt - 1;
+  sim.lhsRow = [&](int i) {
+    sim.call(i, -1, -1);
+    for (int k = 0; k < calls.nrow(); k++) live(i, k) = sim.call(i, calls(k, 0), calls(k, 1));
+  };
+  sim.solvePass(val);
+}
+
+//' Solve one synthetic subject again at other event times (test hook)
+//'
+//' As [.linCmtHostSim()] with linCmtB(), for boluses into a model that lags
+//' the depot and the central compartment: the subject is solved at the times
+//' `t0`, then again at `t`, as an estimator does when a lag changes.
+//'
+//' @param t0,t record times of the two solves (each sorted)
+//' @param doseCmt,doseAmt,theta,ncmt,calls as for [.linCmtHostSim()]
+//' @param resetAt record (from 1) that is an EVID 3 reset, 0 for none
+//' @param ssAt record (from 1) that is a steady-state depot bolus (interval
+//'   24), 0 for none: in closed form in the first solve, iterated in the second
+//' @return list of the results of `calls` in the second solve: `out` from the
+//'   output pass, `live` from the solve's own calc_lhs pass
+//' @keywords internal
+//' @export
+// [[Rcpp::export(.linCmtHostResolve)]]
+List linCmtHostResolve(NumericVector t0, NumericVector t, IntegerVector doseCmt,
+                       NumericVector doseAmt, NumericMatrix theta, int ncmt,
+                       IntegerMatrix calls, int resetAt, int ssAt) {
+  const int n = t.size();
+  if (t0.size() != n || std::min(resetAt, ssAt) < 0 || std::max(resetAt, ssAt) > n) {
+    Rcpp::stop("linCmtHostResolve: inconsistent inputs");
+  }
+  lcSim sim;
+  lcSimResolveModel(sim, t0, doseCmt, doseAmt, theta, ncmt);
+  lcSimCheck(n, sim.m, ncmt, 1, doseCmt, doseAmt, sim.doseRate, theta, calls, NumericVector(7),
+             sim.ss, sim.ssTau, sim.ssVar, sim.ssCmt, NumericVector(0));
+  lcSimResolveEvents(sim, resetAt, ssAt);
+  sim.setupStructs(3, 127, -1, 3, 3);
+  NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
+  NumericMatrix out(n, calls.nrow()), live(n, calls.nrow()), callVal(0, 0);
+  sim.bind();
+  sim.solvePass(val);
+  lcSimSolveAgain(sim, t, ssAt, calls, val, live);
+  sim.outputPass(calls, callVal, lhs, out);
+  sim.unbind();
+  return List::create(_["out"] = out, _["live"] = live);
 }
 
 // linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's default stride (no -39)
