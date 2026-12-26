@@ -15,7 +15,11 @@
 // are not smooth functions of theta one by one; there the derivatives are carried by the coefficients
 // of the characteristic polynomial (closeRates(), propClose()).
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
 #include <utility>
 
 namespace stan { namespace math {
@@ -185,7 +189,11 @@ namespace lck {
     T x[3], xa;       // the nodes; -ka
     T n1[3];          // N_1: diagonal (off the diagonal: the micro constants)
     T n2[3][3];       // N_2 (3 cmt)
-    T ix[25];         // 1 / (node_i - node_j), i < j, nodes x_0 .. x_2, -ka, 0 (InvDiv types only)
+    T ix[25];         // 1 / (node_i - node_j), i < j, nodes x_0 .. x_2, -ka, 0 (InvDiv types and sep only)
+    bool sep;         // values: all nodes well apart, a step is propSeries() or propSep()
+    double fast, fastD;  // sep: the fastest rate, the fastest of disposition
+    double gapA;      // sep: the smallest distance of -ka to another node
+    double gap, gap0;  // sep: the smallest distance between two nodes, without and with the node 0
     int close;        // 0, or 1 + the index c of the basis polynomial with x N_c = N_(c+1) + x_c N_c + def
     bool sgn;         // a negative micro constant: signedDisp()
     T def[3];         // the polynomial of the close nodes less that of A, in the basis N_0, N_1, N_2
@@ -442,28 +450,67 @@ namespace lck {
     d.n2[a][b] = mul(k1a, kb); d.n2[b][a] = mul(k1b, ka);
   }
 
+  // values: every node differs from every other one by a tenth of the larger of the two, so
+  // differences of exponentials keep their digits
+  inline bool apart(const double *const *x, int n) {
+    for (int i = 0; i < n; ++i)
+      for (int j = i + 1; j < n; ++j)
+        if (!(std::fabs(*x[i] - *x[j]) >
+              std::fmax(DBL_MIN, 0.1 * std::fmax(std::fabs(*x[i]), std::fabs(*x[j]))))) return false;
+    return true;
+  }
+
+  // the smallest distance between two of the n nodes (the rates, -ka, last 0), and the fastest rates
+  inline void gaps(Disp<double>& d, const double *const *x, int n) {
+    const int a = d.mc.oral ? d.mc.ncmt : -1;  // the index of -ka
+    d.fast = d.fastD = 0.0;
+    d.gap = d.gap0 = d.gapA = INFINITY;
+    for (int i = 0; i < n; ++i) {
+      d.fast = std::fmax(d.fast, std::fabs(*x[i]));
+      if (i < d.mc.ncmt) d.fastD = d.fast;
+      for (int j = i + 1; j < n; ++j) {
+        const double g = std::fabs(*x[i] - *x[j]);
+        d.gap0 = std::fmin(d.gap0, g);
+        if (j < n - 1) d.gap = std::fmin(d.gap, g);
+        if (i == a || j == a) d.gapA = std::fmin(d.gapA, g);
+      }
+    }
+  }
+
+  // Disp::ix, and Disp::sep for values
+  template <class T> void gapTable(Disp<T>& d) {
+    constexpr bool values = std::is_same<T, double>::value;
+    if constexpr (InvDiv<T>::v || values) {
+      if (d.sgn || (values && d.close)) return;
+      using stan::math::inv;
+      const T *x[5];
+      const T zero = 0.0;
+      int n = 0;
+      for (int i = 0; i < d.mc.ncmt; ++i) x[n++] = &d.x[i];
+      if (d.mc.oral) x[n++] = &d.xa;
+      x[n++] = &zero;
+      if constexpr (values) {
+        if (!apart(x, n)) return;
+        d.sep = true;
+        gaps(d, x, n);
+      }
+      for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
+    }
+  }
+
   // fix: treat all rates as close (shortStep())
   template <class T> void makeDisp(Disp<T>& d, const Micro<T>& mc, bool fix = false) {
     d.mc = mc;
     d.close = 0;
     d.sgn = false;
+    d.sep = false;
     if (mc.ncmt == 1) d.x[0] = -mc.k10;
     else if (anyNegative(mc)) signedDisp(d);
     else if (mc.ncmt == 2) disp2(d, fix);
     else disp3(d, fix);
     d.xa = mc.oral ? T(-mc.ka) : T(0.0);
-    if constexpr (InvDiv<T>::v) {
-      if (d.sgn) return;
-      using stan::math::inv;
-      const T *x[5];
-      const T zero = 0.0;
-      int n = 0;
-      for (int i = 0; i < mc.ncmt; ++i) x[n++] = &d.x[i];
-      if (mc.oral) x[n++] = &d.xa;
-      x[n++] = &zero;
-      for (int i = 0; i < n; ++i)
-        for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
-    }
+    gapTable(d);
   }
 
   // Divided differences of exp(x t).  Small spans (span * t < ZTH): exp(x_0 t) * t^k * sum_m g_m / (m+k)!,
@@ -874,12 +921,149 @@ namespace lck {
     else propOrd(p, o, need);
   }
 
+  // Disp::sep, gaps too small for the step but fast * t <= 1: the Taylor series of all differences at once, without any
+  // division by a gap.  With z = x t the difference over x_0 .. x_k is t^k sum_m h_m(z_0 .. z_k) / (m+k)!;
+  // the node -ka is one more input of h_m, the node 0 one more place in the factorial
+  constexpr int NFACT = 32;
+  struct InvFact {
+    double f[NFACT];
+    constexpr InvFact() : f() {
+      f[0] = 1.0;
+      for (int i = 1; i < NFACT; ++i) f[i] = f[i - 1] / i;
+    }
+  };
+  constexpr InvFact invFact{};
+
+  // O: with a depot; R: with rates
+  template <int n, bool O, bool R> struct SerSum {
+    double z[n], za, H[n], G[n], am;           // h_m over x_0 .. x_k, the same with -ka, za^m
+    double E[n], U[n], Gs[n], Hs[n], A;        // the sums
+    void add(int m) {
+      for (int k = 0; k < n; ++k) {
+        const double *f = invFact.f + m + k;
+        E[k] += H[k] * f[0];
+        if constexpr (R) U[k] += H[k] * f[1];
+        if constexpr (O) Gs[k] += G[k] * f[1];
+        if constexpr (O && R) Hs[k] += G[k] * f[2];
+      }
+      if constexpr (O && R) A += am * invFact.f[m + 1];
+    }
+    void next() {
+      H[0] *= z[0];
+      for (int k = 1; k < n; ++k) H[k] = H[k - 1] + z[k] * H[k];
+      if constexpr (O) for (int k = 0; k < n; ++k) G[k] = H[k] + za * G[k];
+      if constexpr (O && R) am *= za;
+    }
+  };
+
+  template <int n, bool O, bool R> void propSeriesN(Prop<double>& p, const Disp<double>& d, int need, double t) {
+    SerSum<n, O, R> s;
+    s.za = d.xa * t;
+    s.am = 1.0;
+    s.A = 0.0;
+    for (int k = 0; k < n; ++k) {
+      s.z[k] = d.x[k] * t;
+      s.H[k] = s.G[k] = 1.0;
+      s.E[k] = s.U[k] = s.Gs[k] = s.Hs[k] = 0.0;
+    }
+    const double zmax = (O ? d.fast : d.fastD) * t;
+    double q = 1.0;  // zmax^m / m!: what the terms of order m are of the first one, at most
+    for (int m = 0; ; ) {
+      s.add(m);
+      q *= zmax / ++m;
+      if (!(q > 1e-16)) break;
+      s.next();
+    }
+    double tk = 1.0;
+    for (int k = 0; k < n; ++k, tk *= t) {
+      p.e[k] = s.E[k] * tk;
+      if constexpr (O) p.g[k] = s.Gs[k] * tk * t;
+      if constexpr (R) p.u[k] = s.U[k] * tk * t;
+      if constexpr (O && R) p.h[k] = s.Hs[k] * tk * t * t;
+    }
+    if constexpr (O) p.ed = std::exp(s.za);
+    if constexpr (O && R) p.eu = s.A * t;
+  }
+  template <int n> void propSeries(Prop<double>& p, const Disp<double>& d, int need, double t, bool ka) {
+    if (ka) {
+      if (need) propSeriesN<n, true, true>(p, d, need, t);
+      else propSeriesN<n, true, false>(p, d, need, t);
+    } else if (need) {
+      propSeriesN<n, false, true>(p, d, need, t);
+    } else {
+      propSeriesN<n, false, false>(p, d, need, t);
+    }
+  }
+
+  // the differences with the node -ka from those without it (e, u), for -ka at least ZTH / t from every node
+  template <int n> void kaNodes(Prop<double>& p, const Disp<double>& d, int need, double t) {
+    const int a = n, z = n + 1;  // the indices of -ka and 0
+    const double ca = std::exp(d.xa * t);
+    p.ed = ca;
+    for (int k = 0; k < n; ++k) p.g[k] = (p.e[k] - (k > 0 ? p.g[k - 1] : ca)) * d.ix[5 * k + a];
+    if (need & RATE_D) {
+      p.eu = (ca - 1.0) * d.ix[5 * a + z];
+      for (int k = 0; k < n; ++k) p.h[k] = (p.g[k] - p.u[k]) * d.ix[5 * a + z];
+    }
+  }
+
+  // Disp::sep, every gap times t at least ZTH: the modal formulas, differences of the exponentials of the
+  // rates over the gaps of the rates
+  template <int n> void propSepN(Prop<double>& p, const Disp<double>& d, int need, double t) {
+    const int z = n + d.mc.oral;  // the index of 0
+    double c[n], u[n];
+    for (int i = 0; i < n; ++i) {
+      c[i] = std::exp(d.x[i] * t);
+      u[i] = (c[i] - 1.0) * d.ix[5 * i + z];
+    }
+    for (int k = 0; k < n; ++k) {
+      for (int i = 0; k > 0 && i + k < n; ++i) {
+        c[i] = (c[i] - c[i + 1]) * d.ix[5 * i + i + k];
+        u[i] = (u[i] - u[i + 1]) * d.ix[5 * i + i + k];
+      }
+      p.e[k] = c[0];
+      if (need) p.u[k] = u[0];
+    }
+    if (d.mc.oral) kaNodes<n>(p, d, need, t);
+  }
+
+  // the number of compartments fixed, so the loops unroll
+  template <int n> bool propModalN(Prop<double>& p, const Disp<double>& d, int need, double t) {
+    // a depot infusion is one difference more than the other inputs: wider gaps
+    const double lim = need & RATE_D ? 5.0 * ZTH : ZTH;
+    if (t > 0.0 && t * (need ? d.gap0 : d.gap) >= lim) {
+      propSepN<n>(p, d, need, t);  // cheaper than the series
+      return true;
+    }
+    if (!(t >= 0.0 && d.fastD * t <= 1.0)) return false;
+    // -ka far from the rates: the series over the rates only, so as short as they are slow
+    const bool far = d.mc.oral && d.gapA * t >= lim;
+    if (!far && d.mc.oral && !(d.fast * t <= 1.0)) return false;
+    propSeries<n>(p, d, need, t, d.mc.oral && !far);
+    if (far) kaNodes<n>(p, d, need, t);
+    return true;
+  }
+  // false: a long step with rates too close for it, left to the table
+  inline bool propModal(Prop<double>& p, const Disp<double>& d, int need, double t) {
+    if (d.mc.ncmt == 1) return propModalN<1>(p, d, need, t);
+    if (d.mc.ncmt == 2) return propModalN<2>(p, d, need, t);
+    return propModalN<3>(p, d, need, t);
+  }
+
   template <class T> void makeProp(Prop<T>& p, const Disp<T>& d, int need, double t) {
     if (d.sgn) propSigned(p, d, need, t);
     else if (d.close) propClose(p, d, need, t);
     else propOpen(p, d, need, t);
   }
   inline int needOf(const double rd, const double rc) { return (rc != 0.0 ? RATE_C : 0) | (rd != 0.0 ? RATE_D : 0); }
+
+  // the coefficients of a step, cached or not (the same numbers)
+  template <class T> void stepProp(Prop<T>& p, const Disp<T>& d, int need, double t) {
+    if constexpr (std::is_same<T, double>::value) {
+      if (d.sep && propModal(p, d, need, t)) return;
+    }
+    makeProp(p, d, need, t);
+  }
 
   // o = v[0] + N_1 v[1] + N_2 v[2]
   template <class T> void applyPow(const Disp<T>& d, const T (*v)[3], T *o) {
@@ -898,9 +1082,10 @@ namespace lck {
 
   // y = exp(A t) y0 with the input rates rd to the depot and rc to the central compartment:
   // sum_k N_k (e_k y0 + F_k e_central), F_k what the depot and the rates deliver
-  template <class T> void applyProp(const Prop<T>& p, const Disp<T>& d, const T *y0, double rd, double rc, T *y) {
+  template <int n, class T>
+  void applyPropN(const Prop<T>& p, const Disp<T>& d, const T *y0, double rd, double rc, T *y) {
     const Micro<T>& m = d.mc;
-    const int c = m.oral, n = m.ncmt;
+    const int c = m.oral;
     const T *z = y0 + c;
     T v[3][3], kd;
     if (m.oral) kd = m.ka * y0[0];
@@ -916,6 +1101,12 @@ namespace lck {
       if (rd != 0.0) y[0] += rd * p.eu;
     }
     applyPow(d, v, y + c);
+  }
+  // the number of compartments fixed, so the loops unroll
+  template <class T> void applyProp(const Prop<T>& p, const Disp<T>& d, const T *y0, double rd, double rc, T *y) {
+    if (d.mc.ncmt == 1) applyPropN<1>(p, d, y0, rd, rc, y);
+    else if (d.mc.ncmt == 2) applyPropN<2>(p, d, y0, rd, rc, y);
+    else applyPropN<3>(p, d, y0, rd, rc, y);
   }
 
   // A step in which not even the fastest rate gets anywhere: second derivatives of single rates (1 / gap) are
@@ -938,7 +1129,7 @@ namespace lck {
       return;
     }
     Prop<T> p;
-    makeProp(p, dp, needOf(rd, rc), t);
+    stepProp(p, dp, needOf(rd, rc), t);
     applyProp(p, dp, y0, rd, rc, y);
   }
 
@@ -961,6 +1152,27 @@ namespace lck {
     }
   };
 
+  // Values: the entries are small, so many are kept, two at the place the time step hashes to.  A step not
+  // seen before (irregular times) costs two comparisons, not a search of all entries
+  template <> struct PropCache<double> {
+    static constexpr int BITS = 5;  // 32 places
+    struct Ent { double t = NAN; int need = 0; Prop<double> p; };
+    Ent e[2 << BITS];
+    void clear() { for (Ent& s : e) s.t = NAN; }
+    const Prop<double>& get(const Disp<double>& dp, int need, double t) {
+      uint64_t b;
+      std::memcpy(&b, &t, sizeof(b));
+      Ent *s = e + 2 * ((b * 0x9E3779B97F4A7C15ULL) >> (64 - BITS));
+      if (s[0].t == t && s[0].need == need) return s[0].p;
+      if (s[1].t == t && s[1].need == need) return s[1].p;
+      s[1] = s[0];
+      s[0].t = t;
+      s[0].need = need;
+      stepProp(s[0].p, dp, need, t);
+      return s[0].p;
+    }
+  };
+
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc,
                                     double t, T *y, PropCache<T>& pc) {
     if (shortStep(dp, t)) propShort(dp, y0, rd, rc, t, y);
@@ -974,6 +1186,7 @@ namespace lck {
     v.xa = val(d.xa);
     v.close = 0;
     v.sgn = d.sgn;
+    v.sep = false;
     for (int i = 0; i < m.ncmt; ++i) {
       v.x[i] = val(d.x[i]);
       if (m.ncmt > 1) v.n1[i] = val(d.n1[i]);
