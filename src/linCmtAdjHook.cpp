@@ -38,7 +38,7 @@ namespace {
     const bool model = nc >= 1 && nc <= 3 && (o == 0 || o == 1) && transOk(nc, trans);
     const bool counts = nl >= 1 && nl <= lck::ADJ_MAXQ;
     const int nr = Rf_isMatrix(rec) ? Rf_ncols(rec) : 0;
-    const bool cols = nr == 8 || nr == 9 || nr == 13 || nr == 17;
+    const bool cols = nr == 8 || nr == 9 || nr == 13 || nr == 17 || nr == 18;
     return model && counts && cols && Rf_length(th) == 2 * nc + o;
   }
   bool hookLanesOk(SEXP lane, int nSlot) {
@@ -65,6 +65,7 @@ namespace {
     for (int k = 0; k < nr; ++k)
       h.rec.push_back(lck::Rec{m[k], m[nr + k], m[2 * nr + k], (int)m[3 * nr + k], m[4 * nr + k], m[5 * nr + k],
                                m[6 * nr + k], (int)m[7 * nr + k], nc > 8 ? (int)m[8 * nr + k] : 0});
+    for (int k = 0; k < nr && nc > 17; ++k) h.rec[k].tail = m[(size_t)17 * nr + k];
     for (int k = 0; k < nr && nc > 9; ++k)
       for (int i = 0; i < 4; ++i) {
         h.rec[k].drop[i] = m[(size_t)(9 + i) * nr + k];
@@ -136,12 +137,13 @@ namespace {
   // the dose that enters each interval: the amounts on entry minus the amounts the previous row ended with (a row
   // with a steady-state start keeps the dose of its own record); 0 ok, 1 a bad record index, 2 a dose into more
   // than one compartment
-  // false when row k is not a valid record in order (a record has one row, or its own row then its zero-length
-  // carried steady state)
+  // false when row k is not a valid record in order (a record has the rows of its interval, one for each piece between
+  // the doses rxode2 pushed into it, then the zero-length one of its carried steady state)
   bool tapeRowOrdered(const lck::TapeRow *tr, int k) {
     if (tr[k].idx < 0) return false;
     if (k > 0 && tr[k].idx < tr[k - 1].idx) return false;
-    if (k > 0 && tr[k].idx == tr[k - 1].idx && !(tr[k].rec.ss != 0 && tr[k].rec.carry && tr[k].rec.dt == 0.0))
+    if (k > 0 && tr[k].idx == tr[k - 1].idx && !(tr[k].rec.ss != 0 ? tr[k].rec.carry && tr[k].rec.dt == 0.0
+                                                                 : tr[k].rec.dt > 0.0))
       return false;
     return true;
   }

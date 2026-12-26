@@ -24,6 +24,9 @@
 - `linCmtAdjObs()` serves two more steady states: an infusion into the depot next to a central rate (the steady state
   of the depot's rate alone, as in the forward solve), and one that rxode2 iterates because the dose is zero or
   negative.  A steady state whose amounts are not those of its closed form is refused (`why = 4`) (#74).
+- `linCmtAdjObs()` serves a steady-state dose with a fixed lag, a bolus or an infusion, with `ss = 1` and `2` and a lag
+  shorter or longer than the interval (it was refused); capability `"adjSteadyStateLag"`.  The tape has a row for every
+  piece between the doses that rxode2 pushes into an interval; it kept only the last one (#74).
 
 - `linCmtAdjObs()` takes bioavailability, lag time, rate and duration of a dose as more parameters next to the slots
   (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).

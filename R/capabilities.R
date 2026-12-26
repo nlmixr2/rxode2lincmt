@@ -8,6 +8,7 @@
 #' * `"sameTimeObs"`: an observation at the time of a dose record (or at an infusion stop), with no tape row of its
 #'   own, is seeded on the last row at or before it.
 #' * `"adjSteadyState"`: the adjoint tape has rows for closed-form steady-state doses (`ss = 1`, `ss = 2`).
+#' * `"adjSteadyStateLag"`: ... also for one whose dose follows after a fixed lag (`alag()` on an `ss` record).
 #' * `"adjEvents"`: the adjoint tape and sweep take reset, replace and multiply records and doses into any
 #'   compartment.
 #' * `"doseSens"`: `linCmtB(which1 = -16)` gives the sensitivity to every modeled `alag()` and to the logarithm of
@@ -20,6 +21,12 @@
 #' @export
 #' @keywords internal
 .linCmtCapabilities <- function() {
-  c("etaOrder1", "sameTimeObs", "adjSteadyState", "adjEvents",
-    if (.Call(`_rxode2lincmt_hasDoseRec`)) "doseSens")
+  c(
+    "etaOrder1",
+    "sameTimeObs",
+    "adjSteadyState",
+    "adjSteadyStateLag",
+    "adjEvents",
+    if (.Call(`_rxode2lincmt_hasDoseRec`)) "doseSens"
+  )
 }
