@@ -11,7 +11,8 @@
 #'
 #' @param t record times (sorted)
 #' @param doseCmt linCmt state receiving the record's dose (0 = depot when
-#'   oral, else central), or -1 for an observation
+#'   oral, else central), -1 for an observation, -3 for a reset (EVID 3), or -9
+#'   for the start record rxode2 adds before data that begin after time 0
 #' @param doseAmt bolus amount (0 for none)
 #' @param doseRate infusion rate change at the record (0 for none)
 #' @param theta numeric matrix, one row of (p1, v1, p2, p3, p4, p5, ka) per
@@ -29,7 +30,8 @@
 #'   passes (`NA` for the record's own); a 0 x 0 matrix for none
 #' @param linH finite-difference steps (length 7) for the FD methods
 #' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
-#'   repeated infusion, 3 repeated bolus) evaluated at that record
+#'   repeated infusion, 3 repeated bolus; 12 and 13 the same added to the
+#'   solved state, `ss = 2`) evaluated at that record
 #' @param ssTau,ssVar steady-state interval and infusion duration or bolus
 #'   amount per record
 #' @param ssCmt steady-state bolus compartment per record
@@ -47,13 +49,43 @@
 #' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 #'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 #'   send it
+#' @param steps advances rxode2 takes at a record besides the one to it, in
+#'   order: the pieces before the doses it pushed into the interval, and the
+#'   passes of a lagged steady state.  One row each: the record, `ind->idx`,
+#'   `ind->doSS`, `ind->linSS`, `ssTau`, `ssVar`, start, end, then the event
+#'   that ends it: rate change, compartment (-1 none), bolus amount.  Record
+#'   and index are 0-based; a 0 x 11 matrix for none
+#' @param thetaBefore `theta` of a whole pass (solve and output) made first on
+#'   the same subject, as a fit's earlier evaluation, or `NULL` for none
+#' @param between `which1` of the sentinels (with `which2` 0) a model calls in
+#'   each solver step after its value call, each followed by the value call
+#'   again (`useB` only), or `NULL` for none
 #' @return list with `val` (solve pass value per record), `lhs` (output pass
 #'   value), `state` (solve buffer, one row per record) and `calls` (output
 #'   pass results of `calls`, one row per record)
 #' @keywords internal
 #' @export
-.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni) {
-    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni)
+.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, steps, thetaBefore = NULL, between = NULL) {
+    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, steps, thetaBefore, between)
+}
+
+#' Solve one synthetic subject again at other event times (test hook)
+#'
+#' As [.linCmtHostSim()] with linCmtB(), for boluses into a model that lags
+#' the depot and the central compartment: the subject is solved at the times
+#' `t0`, then again at `t`, as an estimator does when a lag changes.
+#'
+#' @param t0,t record times of the two solves (each sorted)
+#' @param doseCmt,doseAmt,theta,ncmt,calls as for [.linCmtHostSim()]
+#' @param resetAt record (from 1) that is an EVID 3 reset, 0 for none
+#' @param ssAt record (from 1) that is a steady-state depot bolus (interval
+#'   24), 0 for none: in closed form in the first solve, iterated in the second
+#' @return list of the results of `calls` in the second solve: `out` from the
+#'   output pass, `live` from the solve's own calc_lhs pass
+#' @keywords internal
+#' @export
+.linCmtHostResolve <- function(t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt, ssAt) {
+    .Call(`_rxode2lincmt_linCmtHostResolve`, t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt, ssAt)
 }
 
 #' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)
@@ -71,14 +103,23 @@
 #'   d2p_k/deta_a deta_b; only `a <= b` is read) and optionally `F` (4 * 16)
 #'   and `FF` (4 * 16 * 16), the same for each compartment's bioavailability.
 #'   Each may instead hold one such block per record, record-major.
+#'   `advances` (default 1) is how often an added steady state's record is
+#'   evaluated.
+#' @param ssIn,ssTauIn,ssVarIn per-record steady-state type, interval and
+#'   infusion duration or bolus amount as for `.linCmtHostSim()` (`NULL`:
+#'   none), into the record's dose compartment
+#' @param locf solve each record's interval with the previous record's
+#'   parameters, as rxode2 does with `covsInterpolation = "locf"` (needs
+#'   `trans` 1); `val` stays over the record's own volume
+#' @param between as for `.linCmtHostSim()`
 #' @return list with `val` (solve pass value per record) and `passes`, per
 #'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
 #'   column `a*16 + b` is d2C/deta_a deta_b); `inSolve` is the same list for
 #'   the first layout, driven by the solve's own calc_lhs pass
 #' @keywords internal
 #' @export
-.linCmtEtaCarrySim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes) {
-    .Call(`_rxode2lincmt_linCmtEtaCarrySim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes)
+.linCmtEtaCarrySim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes, ssIn = NULL, ssTauIn = NULL, ssVarIn = NULL, locf = FALSE, between = NULL) {
+    .Call(`_rxode2lincmt_linCmtEtaCarrySim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes, ssIn, ssTauIn, ssVarIn, locf, between)
 }
 
 #' Read (and optionally reset) the linCmt() row counters
@@ -234,6 +275,16 @@ linCmtModelHess <- function(dt, p1, v1, p2, p3, p4, p5, ka, alastNV, alastH, rat
 #' @export
 .linCmtCarryMaxPairs <- function() {
     .Call(`_rxode2lincmt_linCmtCarryMaxPairs`)
+}
+
+#' Whether linCmtB(which1 = -15) reads a steady state's part of the Jacobian
+#'
+#' nlmixr2est's first-order carry needs it at steady-state records.
+#' @return `TRUE`
+#' @keywords internal
+#' @export
+.linCmtCarrySsPart <- function() {
+    .Call(`_rxode2lincmt_linCmtCarrySsPart`)
 }
 
 #' Read (and optionally reset) the linCmt() carry-advance fast-path counters

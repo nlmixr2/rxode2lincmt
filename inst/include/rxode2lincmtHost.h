@@ -93,7 +93,8 @@
   X(ind, linCmtOriginSS, int, )                                              \
   X(ind, linCmtOriginHist, double*, )                                        \
   X(ind, linCmtOriginHistCap, int, )                                         \
-  X(ind, linCmtOriginHistW, int, )
+  X(ind, linCmtOriginHistW, int, ) \
+  X(ind, on, int*, ) /* 0: the compartment is turned off */
 
 /* X(name, returnType, (argTypes)) */
 #define RXLC_HOST_FNS(X)                                                     \
