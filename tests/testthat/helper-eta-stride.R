@@ -2,7 +2,8 @@
 # closed-form one compartment reference with finite-difference derivatives.
 
 # Per-record calls: the strides (each a -39), dCL/dV (and with z dF/deta of
-# the central compartment c = m - 1) first and second order sets, the
+# the central compartment c = m - 1) first and second order sets, the pair
+# selection sel (a list of c(a, b), each a -40), the
 # advance, then the dC and d2C reads and, with amounts, the d(amount) and
 # d2(amount) reads of every compartment.
 .etaCalls <- function(
@@ -14,7 +15,8 @@
   u,
   z = NULL,
   m = 1L,
-  amounts = FALSE
+  amounts = FALSE,
+  sel = NULL
 ) {
   .n <- length(cl)
   .acc <- new.env()
@@ -51,6 +53,9 @@
       .zz <- z[.p[1] + 1L] * z[.p[2] + 1L]
       .add(-38L, (.c * .e + .p[1]) * .e + .p[2], rep(.zz, .n))
     }
+  }
+  for (.p in sel) {
+    .add(-40L, .p[1] * .e + .p[2])
   }
   .add(-32L, 0L)
   .read1 <- vapply(.dir, function(a) .add(-33L, a), integer(1))
@@ -148,8 +153,8 @@
 .etaCl <- c(2, 2, 2.5, 2.5, 3, 3)
 .etaV <- 10
 
-.etaRun <- function(nDir, strides, w, u) {
-  .c <- .etaCalls(nDir, strides, .etaCl, .etaV, w, u)
+.etaRun <- function(nDir, strides, w, u, sel = NULL) {
+  .c <- .etaCalls(nDir, strides, .etaCl, .etaV, w, u, sel = sel)
   .th <- cbind(.etaCl, .etaV, 0, 0, 0, 0, 0)
   .r <- .hsRun(
     .etaEv,

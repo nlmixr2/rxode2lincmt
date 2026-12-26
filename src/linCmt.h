@@ -1413,6 +1413,12 @@ namespace stan {
       // stride; G is 7 x eMax (slot-major), GG 7 x eMax x eMax, S1 m x eMax,
       // S2 m x eMax x eMax.  Outputs the new S1/S2 and the concentration's
       // gradient C1 (eMax) and Hessian C2 (eMax x eMax).
+      //
+      // pairs (eMax x eMax, symmetric; NULL = all) selects the (a, b) pairs
+      // whose second order is computed; the others' S2out/C2 entries are left
+      // unwritten, and the caller masks their reads.  A selected pair's second
+      // order depends on no other pair, and the first order is computed for
+      // every direction.
       // A jet pass covers at most RX_LINCMT_DUAL_MAX directions: more than that
       // are split into chunks, and each pass takes the directions of two
       // chunks (all of them when nE fits).
@@ -1421,7 +1427,8 @@ namespace stan {
                          const double *G, const double *GG,
                          const double *S1, const double *S2,
                          double *S1out, double *S2out,
-                         double *C1, double *C2, double *val) const {
+                         double *C1, double *C2, double *val,
+                         const unsigned char *pairs = NULL) const {
         const int cs = nE <= RX_LINCMT_DUAL_MAX ? nE : RX_LINCMT_DUAL_MAX / 2;
         int dirs[RX_LINCMT_DUAL_MAX];
         for (int c0 = 0; c0 < nE; c0 += cs) {
@@ -1429,9 +1436,9 @@ namespace stan {
             int w = 0;
             for (int d = c0; d < std::min(nE, c0 + cs); d++) dirs[w++] = d;
             if (c1 != c0) for (int d = c1; d < std::min(nE, c1 + cs); d++) dirs[w++] = d;
-            if (w <= 3) linCmtEtaPass<3>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
-            else if (w <= 5) linCmtEtaPass<5>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
-            else linCmtEtaPass<7>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
+            if (w <= 3) linCmtEtaPass<3>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val, pairs);
+            else if (w <= 5) linCmtEtaPass<5>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val, pairs);
+            else linCmtEtaPass<7>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val, pairs);
           }
         }
       }
@@ -1456,7 +1463,8 @@ namespace stan {
                          const double *G, const double *GG,
                          const double *S1, const double *S2,
                          double *S1out, double *S2out,
-                         double *C1, double *C2, double *val) const {
+                         double *C1, double *C2, double *val,
+                         const unsigned char *pairs) const {
         typedef stan::math::jet2<NM> jet2t;
         int m = ncmt_ + oral0_;
         int n = ncmt_*2 + oral0_;
@@ -1477,6 +1485,7 @@ namespace stan {
           C1[dirs[a]] = cp.g_[a];
           for (int b = a; b < w; b++) {
             const int at = jet2t::at(a, b), da = dirs[a], db = dirs[b];
+            if (pairs != NULL && !pairs[da*eMax + db]) continue;
             for (int i = 0; i < m; i++)
               S2out[(i*eMax + da)*eMax + db] = S2out[(i*eMax + db)*eMax + da] = ret(i).h_[at];
             C2[da*eMax + db] = C2[db*eMax + da] = cp.h_[at];
