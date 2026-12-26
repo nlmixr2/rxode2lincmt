@@ -48,7 +48,8 @@ Optionally \code{pairs}, an integer matrix of rows \verb{(a, b, from)}: records
 list with \code{val} (solve pass value per record) and \code{passes}, per
 pass a list of \code{C1} (records x 16, dC/deta_a), \code{C2} (records x 256,
 column \code{a*16 + b} is d2C/deta_a deta_b) and \code{S2} (records x m*256,
-column \code{(r*16 + a)*16 + b} is d2(amount r)/deta_a deta_b)
+column \code{(r*16 + a)*16 + b} is d2(amount r)/deta_a deta_b); \code{inSolve} is
+the same list for the first layout, driven by the solve's own calc_lhs pass
 }
 \description{
 Solves the subject as \code{.linCmtHostSim()} does (linCmtB(), AD Jacobian),

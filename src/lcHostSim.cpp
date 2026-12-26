@@ -5,6 +5,7 @@
 // offsets and host functions are restored after.
 #define R_NO_REMAP
 #include <Rcpp.h>
+#include <functional>
 #include <vector>
 #include <cstring>
 #include "lcHost.h"
@@ -105,6 +106,10 @@ struct lcSim {
   lcSimInd ind;
   std::vector<double> solve, inits, ini0, opInits, opIni0, save, infRate, dose, h;
   bool hostIni = true;
+  // rxode2's calc_lhs pass at each row of the solve, after the row's event
+  bool lhsInSolve = false;
+  // what that pass runs at row i; empty for the value call alone
+  std::function<void(int)> lhsRow;
   std::vector<int> ix, evid, idose;
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
   int extraEvid = 0;
@@ -299,6 +304,15 @@ struct lcSim {
     bool ssInf = setupSs(i, yp);
     if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
     if (!ssInf) applyDose(i, yp, false);
+    if (lhsInSolve) {
+      ind._rxFlag = 11;
+      if (lhsRow) {
+        lhsRow(i);
+      } else {
+        call(i, -1, useB ? -1 : 0);
+      }
+      ind._rxFlag = 1;
+    }
     ind.doSS = 0;
     ind.linSS = 0;
     ind.solvedIdx = i;
@@ -451,6 +465,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.ini0.assign(inits.begin(), inits.end());
   sim.opIni0.assign(opInits.begin(), opInits.end());
   sim.hostIni = hostIni;
+  sim.lhsInSolve = true;
   sim.fillRecords();
   sim.setupStructs(sensType, ndiff, sensPhi, lagMask, originMask);
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
@@ -585,7 +600,8 @@ static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
 //' @return list with `val` (solve pass value per record) and `passes`, per
 //'   pass a list of `C1` (records x 16, dC/deta_a), `C2` (records x 256,
 //'   column `a*16 + b` is d2C/deta_a deta_b) and `S2` (records x m*256,
-//'   column `(r*16 + a)*16 + b` is d2(amount r)/deta_a deta_b)
+//'   column `(r*16 + a)*16 + b` is d2(amount r)/deta_a deta_b); `inSolve` is
+//'   the same list for the first layout, driven by the solve's own calc_lhs pass
 //' @keywords internal
 //' @export
 // [[Rcpp::export(.linCmtEtaCarrySim)]]
@@ -609,6 +625,7 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   sim.theta = theta; sim.ss = ss; sim.ssTau = ssTau; sim.ssVar = ssVar; sim.ssCmt = ssCmt;
   sim.n = n; sim.ncmt = ncmt; sim.oral0 = oral0; sim.trans = trans; sim.m = m;
   sim.useB = true; sim.hPar = -1; sim.hStep = 0.0;
+  sim.lhsInSolve = true;
   sim.forwardMax = 2;
   sim.neq = m + ncmt*(2*ncmt + oral0) + oral0;
   sim.h.assign(7, 0.0);
@@ -623,6 +640,12 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
     S2s.push_back(NumericMatrix(n, m*E*E));
     out[p] = List::create(_["C1"] = C1s[p], _["C2"] = C2s[p], _["S2"] = S2s[p]);
   }
+  // the solve's own calc_lhs pass drives the first layout (its reads are what
+  // rxode2's lhs store keeps)
+  NumericMatrix C1in(n, E), C2in(n, E*E), S2in(n, m*E*E);
+  if (!layouts.empty()) {
+    sim.lhsRow = [&](int i) { lcSimEtaRow(sim, i, layouts[0], C1in, C2in, S2in); };
+  }
   sim.bind();
   sim.solvePass(val);
   sim.ind._rxFlag = 11;
@@ -633,5 +656,6 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
     }
   }
   sim.unbind();
-  return List::create(_["val"] = val, _["passes"] = out);
+  return List::create(_["val"] = val, _["passes"] = out,
+                      _["inSolve"] = List::create(_["C1"] = C1in, _["C2"] = C2in, _["S2"] = S2in));
 }

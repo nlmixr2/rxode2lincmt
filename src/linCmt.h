@@ -190,6 +190,8 @@ namespace stan {
         else if constexpr (N == 5) return dualCtx5_;
         else return dualCtx7_;
       }
+      // the value rows' context (linCmtA): disposition and per-dt entries of the last theta
+      ThetaCtx<double> valCtx_;
       CtxKey ctxKey_;
 
       double c1_, c2_;
@@ -1678,7 +1680,16 @@ namespace stan {
       // without the return-value allocation.
       void evalTo(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta,
                   Eigen::Matrix<double, Eigen::Dynamic, 1>& fx) {
-        fdoubleTo(theta, g_, yp_, fx);
+        // g_ and ka follow from theta: rows at the same theta share the disposition
+        // and the coefficients of a repeated time step
+        ctxKeyBegin();
+        ctxKey_.append(theta.data(), (int)theta.size());
+        if (ctxStale(valCtx_)) {
+          valCtx_.pc.clear();
+          linCmtDisp<double>(g_, oral0_ ? theta[ncmt_*2] : 0.0, valCtx_.dp);
+        }
+        fx.resize(ncmt_ + oral0_);
+        linCmtKernel<double>(valCtx_.dp, yp_, fx, &valCtx_.pc);
         for (int i = 0; i < ncmt_ + oral0_; i++) {
           Asave_[i] = fx(i, 0);
         }

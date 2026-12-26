@@ -76,7 +76,8 @@
 #' @return list with `val` (solve pass value per record) and `passes`, per
 #'   pass a list of `C1` (records x 16, dC/deta_a), `C2` (records x 256,
 #'   column `a*16 + b` is d2C/deta_a deta_b) and `S2` (records x m*256,
-#'   column `(r*16 + a)*16 + b` is d2(amount r)/deta_a deta_b)
+#'   column `(r*16 + a)*16 + b` is d2(amount r)/deta_a deta_b); `inSolve` is
+#'   the same list for the first layout, driven by the solve's own calc_lhs pass
 #' @keywords internal
 #' @export
 .linCmtEtaCarrySim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes) {
