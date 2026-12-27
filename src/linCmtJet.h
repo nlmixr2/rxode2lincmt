@@ -58,8 +58,8 @@ namespace stan {
     template <int N> using dualN = jet<N, 1>;
     template <int NM> using jet2 = jet<NM, 2>;
 
-    // 2-wide gradient lanes (GCC/clang vector extension: the build is -O2, which does
-    // not auto-vectorize); the pointers alias the plain double arrays
+    // 2-wide gradient lanes (GCC/clang vector extension: not every build
+    // auto-vectorizes, as R compiles with -O2); the pointers alias the plain double arrays
     typedef double jv2 __attribute__((vector_size(16), may_alias, aligned(8)));
     template <typename P> inline jv2* jvp(P* g) { return reinterpret_cast<jv2*>(g); }
     template <typename P> inline const jv2* jvp(const P* g) { return reinterpret_cast<const jv2*>(g); }
