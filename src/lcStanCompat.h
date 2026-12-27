@@ -24,12 +24,14 @@
 #define STAN_MATH_REV_FUNCTOR_MAP_RECT_CONCURRENT_HPP
 /*
  * R puts its own -O2 after PKG_CXXFLAGS, which cancels the -O3 of
- * inst/tools/workaround.R; the pragma asks gcc for it again.  Not for -O0
- * (load_all(), covr) or -Os builds.  clang has no such pragma and gains little.
+ * inst/tools/workaround.R; the pragma asks gcc for it again (also raising -O1
+ * and -Og, but not -O0 or -Os).  Not where gcc has FMA (aarch64, -march=native):
+ * -O3 fuses differently there and moves results.  "no-math-errno" is repeated
+ * since older gcc may reset it.  clang has no such pragma and gains little.
  */
 #if defined(__GNUC__) && !defined(__clang__) && defined(__OPTIMIZE__) && \
-  !defined(__OPTIMIZE_SIZE__)
-#pragma GCC optimize("O3")
+  !defined(__OPTIMIZE_SIZE__) && !defined(__FP_FAST_FMA)
+#pragma GCC optimize("O3", "no-math-errno")
 #endif
 #endif
 
