@@ -11,33 +11,28 @@
   .par
 }
 
-# the largest difference of a row, relative to its sum, to the matrix exponential of the same step; rows in turn start
-# from the amounts of the row before
-.vtErr <- function(dt, par, ncmt, oral0, rate) {
-  .y0 <- c(100, 30, 20, 10)[seq_len(ncmt + oral0)]
-  .r <- .linCmtValueCacheCheck(dt, par, ncmt, oral0, 2L, .y0, rate)
-  expect_identical(.r$cached, .r$direct)
-  .from <- rbind(.y0, .r$cached)
-  .err <- vapply(
-    seq_along(dt),
-    function(i) {
-      .p <- par[i, ]
-      .k <- .lcRateMatrix(ncmt, oral0, .p[1], 1, .p[3], .p[3] / .p[4], .p[5], .p[5] / .p[6], .p[7])
-      .ref <- .lcAmounts(.k, dt[i], .from[i, ], c(rate, numeric(ncmt - 1)))
-      max(abs(.r$cached[i, ] - .ref)) / sum(.ref)
-    },
-    0
-  )
-  max(.err)
-}
-
 test_that("a new parameter set on every row gives the amounts of the matrix exponential", {
   .dt <- rep(c(0.02, 0.7, 1.9, 6, 0.2, 24), 20)
   for (.ncmt in 1:3) {
     for (.oral in 0:1) {
       .par <- .vtPar(length(.dt), .ncmt, .oral, 0.4)
+      .y0 <- c(100, 30, 20, 10)[seq_len(.ncmt + .oral)]
       for (.rate in list(numeric(1 + .oral), rep(25, 1 + .oral))) {
-        expect_lt(.vtErr(.dt, .par, .ncmt, .oral, .rate), 1e-9)
+        .r <- .linCmtValueCacheCheck(.dt, .par, .ncmt, .oral, 2L, .y0, .rate)
+        expect_identical(.r$cached, .r$direct)
+        # each row starts from the amounts of the row before; the difference is relative to their sum
+        .from <- rbind(.y0, .r$cached)
+        .err <- vapply(
+          seq_along(.dt),
+          function(i) {
+            .p <- .par[i, ]
+            .k <- .lcRateMatrix(.ncmt, .oral, .p[1], 1, .p[3], .p[3] / .p[4], .p[5], .p[5] / .p[6], .p[7])
+            .ref <- .lcAmounts(.k, .dt[i], .from[i, ], c(.rate, numeric(.ncmt - 1)))
+            max(abs(.r$cached[i, ] - .ref)) / sum(.ref)
+          },
+          0
+        )
+        expect_lt(max(.err), 1e-9)
       }
     }
   }
