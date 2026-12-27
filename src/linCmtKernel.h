@@ -720,7 +720,9 @@ namespace lck {
           T& e = o.e[i][len];
           if (len + na + nz == 1) { e = exp(node(lo) * t); continue; }
           const auto less = [&](int k, int r) -> const T& {  // without the node k
-            return k == nx ? noA->e[i][len] : (k < 0 ? noZ->e[i][len] : o.e[r][len - 1]);
+            // len == 0 has added nodes only; on its own so that gcc -O3 sees no e[r][-1]
+            if (len == 0 || k == nx || k < 0) return k < 0 ? noZ->e[i][len] : noA->e[i][len];
+            return o.e[r][len - 1];
           };
           e = step(less(lo, i + 1), less(hi, i), lo, hi, i, len, na, nz);
         }

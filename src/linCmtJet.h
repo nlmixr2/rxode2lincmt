@@ -31,12 +31,15 @@ namespace stan {
       // Left uninitialised: the kernel's work arrays are written before they are read
       // (a zeroing constructor cost more than the arithmetic on the short lanes).
       struct Raw {};
-      inline jet() = default;
-      inline jet(double v, Raw) : v_(v) {}
+      // a first-order jet's h_ is a dummy that copies read: set it, or gcc -O3 warns
+      inline void dummy() { if constexpr (NHP == 0) h_[0] = 0.0; }
+      inline jet() { dummy(); }
+      inline jet(double v, Raw) : v_(v) { dummy(); }
       // Non-explicit on purpose: the kernels write `T x = 0.0;` and mix
       // doubles into T expressions throughout.
       inline jet(double v) : v_(v) { clear(); }
       inline void clear() {
+        dummy();
         for (int i = 0; i < NP; ++i) g_[i] = 0.0;
         for (int i = 0; i < NHP; ++i) h_[i] = 0.0;
       }
