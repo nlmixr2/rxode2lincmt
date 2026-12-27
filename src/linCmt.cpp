@@ -2768,6 +2768,19 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
                        which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
 }
 
+// which1 = -3 dispatch: the dose time, read with the rate of the row.  An
+// already-solved idx reads the cached rate, since ind->InfusionRate has moved on.
+static inline double linCmtBdoseQuery(linB_t &lcb, rx_solving_options_ind *ind,
+                                      rx_solving_options *op, int idx,
+                                      int ncmt, int oral0, int which2, int trans,
+                                      double p1, double v1, double p2, double p3,
+                                      double p4, double p5, double ka) {
+  const bool solved = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
+  const double *rate = solved ? linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
+  return linCmtBdoseTime(lcb.lc, lcb.fx, ind, op, rate, ncmt, oral0, which2,
+                         trans, p1, v1, p2, p3, p4, p5, ka);
+}
+
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
 // the -1,-1 solve for this row has already run.  Returns false for a
 // combination no sentinel handles, in which case linCmtB() falls through
@@ -2784,12 +2797,8 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // correctness over a lost short-circuit.
   wsp.memoIdx = -1;
   if (which1 == -3) {
-    // idx already solved -> a re-query (e.g. the output pass) where
-    // ind->InfusionRate has since been cleared/moved on; use the cached rate.
-    const double *rate = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) ?
-      linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
-    *out = linCmtBdoseTime(lcb.lc, lcb.fx, ind, op, rate, ncmt, oral0, which2,
-                           trans, p1, v1, p2, p3, p4, p5, ka);
+    *out = linCmtBdoseQuery(lcb, ind, op, idx, ncmt, oral0, which2, trans,
+                            p1, v1, p2, p3, p4, p5, ka);
   } else if (which1 == -4) {
     *out = linCmtBtransition(lcb, rx, ind, op, idx, _t, ncmt, oral0, which2, trans,
                              p1, v1, p2, p3, p4, p5, ka);
