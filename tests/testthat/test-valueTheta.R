@@ -37,3 +37,51 @@ test_that("a new parameter set on every row gives the amounts of the matrix expo
     }
   }
 })
+
+test_that("the rates of 3 compartments are right where they are close, 0 or far apart", {
+  # k10, k12, k21, k13, k31
+  .k <- rbind(
+    c(0.1, 0.3, 0.2, 0.1, 0.2 * (1 + 1e-9)), # the peripheral compartments alike
+    c(0.1, 0.3, 0.2, 0.1, 0.2),
+    c(0.2, 1e-7, 0.2, 1e-7, 0.2 * (1 + 1e-6)), # all three rates close
+    c(0, 0.3, 0.2, 0.1, 0.05), # a rate of 0
+    c(1e-9, 0.3, 0.2, 0.1, 0.05),
+    c(50, 0.3, 0.2, 0.1, 1e-3),
+    c(0.1, 40, 1e-4, 0.1, 30),
+    c(0.1, 1e-3, 3, 2, 1e-5)
+  )
+  .par <- cbind(.k[, 1], 1, .k[, 2:5], 0)
+  .r <- function(dt, scale) {
+    .p <- .par
+    .p[, 3:6] <- .p[, 3:6] * scale
+    .p[, 1] <- .p[, 1] * scale
+    vapply(
+      seq_len(nrow(.p)),
+      function(i) {
+        .linCmtValueCacheCheck(dt / scale, .p[i, , drop = FALSE], 3L, 0L, 2L, c(100, 30, 20), 0)$cached
+      },
+      numeric(3)
+    )
+  }
+  for (.dt in c(0.01, 0.7, 6, 90)) {
+    .a <- .r(.dt, 1)
+    .ref <- vapply(
+      seq_len(nrow(.k)),
+      function(i) {
+        # symmetric after scaling the peripheral amounts, so exact also where rates coincide
+        .x <- .k[i, ]
+        .s <- c(1, sqrt(.x[2] / .x[3]), sqrt(.x[4] / .x[5]))
+        .m <- diag(-c(.x[1] + .x[2] + .x[4], .x[3], .x[5]))
+        .m[1, 2] <- .m[2, 1] <- sqrt(.x[2] * .x[3])
+        .m[1, 3] <- .m[3, 1] <- sqrt(.x[4] * .x[5])
+        .e <- eigen(.m, symmetric = TRUE)
+        drop(.e$vectors %*% (exp(.e$values * .dt) * crossprod(.e$vectors, c(100, 30, 20) / .s))) * .s
+      },
+      numeric(3)
+    )
+    expect_lt(max(abs(.a - .ref) / rep(colSums(.ref), each = 3)), 1e-10)
+    # the same in any time unit
+    expect_equal(.r(.dt, 2^30), .a, tolerance = 1e-14)
+    expect_equal(.r(.dt, 2^-30), .a, tolerance = 1e-14)
+  }
+})
