@@ -1,6 +1,8 @@
 #ifndef RXODE2LINCMT_STAN_COMPAT_H
 #define RXODE2LINCMT_STAN_COMPAT_H
 /*
+ * Force-included into every C++ file (src/Makevars.in).
+ *
  * Keep stan-math's TBB ad_tape_observer (stan/math/rev/core/
  * init_chainablestack.hpp) out of the build: it is the only code here that
  * needs the TBB library, and loading TBB is what CRAN's gcc-UBSAN check
@@ -20,6 +22,15 @@
 #define STAN_MATH_PRIM_FUNCTOR_REDUCE_SUM_STATIC_HPP
 #define STAN_MATH_REV_FUNCTOR_REDUCE_SUM_HPP
 #define STAN_MATH_REV_FUNCTOR_MAP_RECT_CONCURRENT_HPP
+/*
+ * R puts its own -O2 after PKG_CXXFLAGS, which cancels the -O3 of
+ * inst/tools/workaround.R; the pragma asks gcc for it again.  Not for -O0
+ * (load_all(), covr) or -Os builds.  clang has no such pragma and gains little.
+ */
+#if defined(__GNUC__) && !defined(__clang__) && defined(__OPTIMIZE__) && \
+  !defined(__OPTIMIZE_SIZE__)
+#pragma GCC optimize("O3")
+#endif
 #endif
 
 #endif

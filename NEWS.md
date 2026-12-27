@@ -4,6 +4,9 @@
   rows keep the model's rates and coefficients per parameter set, and use direct formulas in the exponentials
   where the rates are well apart.
 
+* Builds with gcc now get the `-O3` the package asks for, which R's trailing `-O2` used to cancel; gradient
+  solves of `linCmt()` take up to about 18% fewer instructions, with bitwise identical results (#103).
+
 ## Performance
 
 - One templated modal-form kernel with divided differences now solves every
