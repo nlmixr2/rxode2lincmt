@@ -1,7 +1,7 @@
 # Value rows with a new parameter set on every row (rxode2lincmt#102): what the kernel keeps per parameter set
 # is built again at each of them.
 
-# n rows of (p1, v1, p2, p3, p4, p5, ka), log-normal around rates of 1 / 12 to 1 / 70, in micro constants
+# n rows of (p1, v1, p2, p3, p4, p5, ka), log-normal, in micro constants
 .vtPar <- function(n, ncmt, oral0, sd) {
   set.seed(102)
   .p <- c(0.13, 1, 0.27, 0.13, 0.1, 0.015, 1.2)
