@@ -9,7 +9,8 @@
 #
 # The counts do not depend on the load of the machine, so the cells of a build
 # run at the same time (CORES, default 4), and so can builds.  CELLS is a
-# regular expression that selects cells, as "new$"; N is the number of records.
+# regular expression that selects cells: "new$" by default, "." for all of them;
+# N is the number of records.
 #
 # Builds from #53 on make one linCmtA() call more per record (the simulator's
 # calc_lhs() pass).  To compare with an older build, set `sim.lhsInSolve` to
@@ -89,7 +90,7 @@
 
 .run <- function() {
   .script <- normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1]))
-  .cell <- grep(Sys.getenv("CELLS", "."), .cells$cell, value = TRUE)
+  .cell <- grep(Sys.getenv("CELLS", "new$"), .cells$cell, value = TRUE)
   .value <- parallel::mclapply(
     .cell,
     .count,
