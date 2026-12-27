@@ -4,6 +4,9 @@
   rows keep the model's rates and coefficients per parameter set, and use direct formulas in the exponentials
   where the rates are well apart.
 
+* Solves of `linCmt()` without sensitivities take fewer instructions for each new parameter set: the distances
+  between the rates are found in one pass (#102).
+
 ## Performance
 
 - One templated modal-form kernel with divided differences now solves every

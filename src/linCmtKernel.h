@@ -450,38 +450,10 @@ namespace lck {
     d.n2[a][b] = mul(k1a, kb); d.n2[b][a] = mul(k1b, ka);
   }
 
-  // values: every node differs from every other one by a tenth of the larger of the two, so
-  // differences of exponentials keep their digits
-  inline bool apart(const double *const *x, int n) {
-    for (int i = 0; i < n; ++i)
-      for (int j = i + 1; j < n; ++j)
-        if (!(std::fabs(*x[i] - *x[j]) >
-              std::fmax(DBL_MIN, 0.1 * std::fmax(std::fabs(*x[i]), std::fabs(*x[j]))))) return false;
-    return true;
-  }
-
-  // the smallest distance between two of the n nodes (the rates, -ka, last 0), and the fastest rates
-  inline void gaps(Disp<double>& d, const double *const *x, int n) {
-    const int a = d.mc.oral ? d.mc.ncmt : -1;  // the index of -ka
-    d.fast = d.fastD = 0.0;
-    d.gap = d.gap0 = d.gapA = INFINITY;
-    for (int i = 0; i < n; ++i) {
-      d.fast = std::fmax(d.fast, std::fabs(*x[i]));
-      if (i < d.mc.ncmt) d.fastD = d.fast;
-      for (int j = i + 1; j < n; ++j) {
-        const double g = std::fabs(*x[i] - *x[j]);
-        d.gap0 = std::fmin(d.gap0, g);
-        if (j < n - 1) d.gap = std::fmin(d.gap, g);
-        if (i == a || j == a) d.gapA = std::fmin(d.gapA, g);
-      }
-    }
-  }
-
-  // Disp::ix, and Disp::sep for values
+  // Disp::ix for the types that divide by it
   template <class T> void gapTable(Disp<T>& d) {
-    constexpr bool values = std::is_same<T, double>::value;
-    if constexpr (InvDiv<T>::v || values) {
-      if (d.sgn || (values && d.close)) return;
+    if constexpr (InvDiv<T>::v) {
+      if (d.sgn) return;
       using stan::math::inv;
       const T *x[5];
       const T zero = 0.0;
@@ -489,14 +461,43 @@ namespace lck {
       for (int i = 0; i < d.mc.ncmt; ++i) x[n++] = &d.x[i];
       if (d.mc.oral) x[n++] = &d.xa;
       x[n++] = &zero;
-      if constexpr (values) {
-        if (!apart(x, n)) return;
-        d.sep = true;
-        gaps(d, x, n);
-      }
       for (int i = 0; i < n; ++i)
         for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
     }
+  }
+  // Values, in one pass over the pairs of nodes (the rates, -ka, last 0): Disp::ix, the smallest distances and
+  // the fastest rates.  Disp::sep: every node differs from every other one by a tenth of the larger of the two,
+  // so differences of exponentials keep their digits.  Plain comparisons: fmin() and fmax() are calls
+  inline void gapTable(Disp<double>& d) {
+    if (d.sgn || d.close) return;
+    const int nc = d.mc.ncmt, a = d.mc.oral ? nc : -1, z = nc + d.mc.oral;  // the indices of -ka and 0
+    double x[5];
+    for (int i = 0; i < nc; ++i) x[i] = d.x[i];
+    if (a > 0) x[a] = d.xa;
+    x[z] = 0.0;
+    double fast = 0.0, fastD = 0.0, gap = INFINITY, gapA = INFINITY, gapZ = INFINITY;  // gapZ: to the node 0
+    for (int i = 0; i < z; ++i) {
+      const double xi = x[i], ai = std::fabs(xi);
+      if (!(ai > DBL_MIN && ai <= DBL_MAX)) return;
+      if (ai > fast) fast = ai;
+      if (i < nc) fastD = fast;
+      if (ai < gapZ) gapZ = ai;
+      if (i == a && ai < gapA) gapA = ai;
+      d.ix[5 * i + z] = 1.0 / xi;
+      for (int j = i + 1; j < z; ++j) {
+        const double df = xi - x[j], g = std::fabs(df);
+        if (!(g > DBL_MIN && g > 0.1 * ai && g > 0.1 * std::fabs(x[j]))) return;
+        if (g < gap) gap = g;
+        if (j == a && g < gapA) gapA = g;
+        d.ix[5 * i + j] = 1.0 / df;
+      }
+    }
+    d.sep = true;
+    d.fast = fast;
+    d.fastD = fastD;
+    d.gapA = gapA;
+    d.gap = gap;
+    d.gap0 = gapZ < gap ? gapZ : gap;
   }
 
   // fix: treat all rates as close (shortStep())
