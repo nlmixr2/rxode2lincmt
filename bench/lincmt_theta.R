@@ -15,6 +15,20 @@
 # Builds from #53 on make one linCmtA() call more per record (the simulator's
 # calc_lhs() pass).  To compare with an older build, set `sim.lhsInSolve` to
 # false in linCmtHostSim() (src/lcHostSim.cpp) of the newer one.
+#
+# So counted, before #57 (one kernel for all models) and before #102, with a new
+# theta on every row (gcc 14, -O2, N = 3000):
+#
+#                 before #57   before #102
+#   1-iv-new             836          1397
+#   1-oral-new          1005          1762
+#   1-infusion-new       842          1429
+#   2-iv-new             917          1840
+#   2-oral-new          1047          2341
+#   2-infusion-new       934          2047
+#   3-iv-new            1770          5020
+#   3-oral-new          1943          5696
+#   3-infusion-new      1826          5489
 .n <- as.integer(Sys.getenv("N", "3000"))
 
 .cells <- expand.grid(input = c("iv", "oral", "infusion"), ncmt = 1:3, theta = c("one", "new"))
