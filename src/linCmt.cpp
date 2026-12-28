@@ -2725,6 +2725,14 @@ static inline void linCmtBoriginReseed(rx_solving_options_ind *ind, rx_solving_o
 // own seeded state because the live flag is gone by then.  The cache width
 // must match what linCmtOriginAdvance() wrote, so it comes from the CALL's
 // shape (ncmt + oral0), not from op->numLin.
+// The solve's own calc_lhs pass at a record it did not advance (one at the
+// time of the record before it): the live state is that record's.
+static inline bool linCmtBoriginTied(rx_solving_options_ind *ind, int which1,
+                                     int idx, bool solved) {
+  return (which1 == -17 || which1 == -18) && !solved &&
+    IND(ind, _rxFlag) == 11 && IND(ind, linCmtOriginIdx) != idx;
+}
+
 static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind,
                                         rx_solving_options *op, int ndiff, int idx,
                                         int ncmt, int oral0, int which1, int which2,
@@ -2732,10 +2740,7 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
                                         double p1, double v1, double p2, double p3,
                                         double p4, double p5, double ka) {
   const bool solved = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
-  // the solve's own calc_lhs pass at a record it did not advance (one at the
-  // time of the record before it): the live state is that record's
-  const bool tied = (which1 == -17 || which1 == -18) && !solved &&
-    IND(ind, _rxFlag) == 11 && IND(ind, linCmtOriginIdx) != idx;
+  const bool tied = linCmtBoriginTied(ind, which1, idx, solved);
   int reQuery = solved || tied;
   int mOrig = ncmt + oral0;
   const double *rate = solved ? linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
