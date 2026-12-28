@@ -3929,6 +3929,24 @@ static inline int linCmtTapeRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   return p.idx;
 }
 
+// The closed-form solve of a steady-state dose (k): the pending steady state, kept until its row is written.
+static inline void linCmtTapeSsStart(linCmtBind &wsp, int idx, const double *r, const LinCmtTapeModel &m,
+                                     const lck::Rec &k, bool lagged) {
+  // behind another record's iterated steady state, which has no row (iterations of its own may come first)
+  if (wsp.tapeIter != 0 && wsp.tapeIter != idx + 1) wsp.tapeBad = 1;
+  lck::TapeSs &p = wsp.tapeSs;
+  p = lck::TapeSs();
+  p.on = 1; p.idx = idx; p.trans = m.trans; p.rec = k;
+  std::copy(m.th, m.th + 2*m.ncmt + m.oral0, p.th);
+  std::copy(m.a, m.a + m.ncmt + m.oral0, p.from);
+  // the rates the closed form used (rxode2 may switch an infinite infusion off after it): one into the depot wins
+  // over one into central (linCmtSteadyInf())
+  p.rec.rd = m.oral0 && r[0] > 0.0 ? r[0] : 0.0;
+  p.rec.rc = !m.oral0 ? r[0] : (p.rec.rd > 0.0 ? 0.0 : r[1]);
+  p.none = k.ss == 1 ? k.amt <= 0.0 : !(p.rec.rd > 0.0 || p.rec.rc > 0.0);
+  wsp.tapeIter = lagged ? idx + 1 : 0;  // a steady state whose dose follows after a lag (alag) is not followed
+}
+
 // A solve inside a steady-state dose (doSS) has no row of its own.  The closed-form solve (the kind) is kept for the
 // record's zero-length row, written when the next solve starts from the dose's amounts (linCmtTapeSsRow).  rxode2
 // makes up to three more advances after it (the trough, same record), and iterates to the same steady state when the
@@ -3940,18 +3958,7 @@ static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *in
   const lck::Rec k = linCmtTapeSsKind(ind, idx, &lagged);
   lck::TapeSs &p = wsp.tapeSs;
   if (k.ss != 0) {
-    // behind another record's iterated steady state, which has no row (iterations of its own may come first)
-    if (wsp.tapeIter != 0 && wsp.tapeIter != idx + 1) wsp.tapeBad = 1;
-    p = lck::TapeSs();
-    p.on = 1; p.idx = idx; p.trans = m.trans; p.rec = k;
-    std::copy(m.th, m.th + 2*m.ncmt + m.oral0, p.th);
-    std::copy(m.a, m.a + m.ncmt + m.oral0, p.from);
-    // the rates the closed form used (rxode2 may switch an infinite infusion off after it): one into the depot wins
-    // over one into central (linCmtSteadyInf())
-    p.rec.rd = m.oral0 && r[0] > 0.0 ? r[0] : 0.0;
-    p.rec.rc = !m.oral0 ? r[0] : (p.rec.rd > 0.0 ? 0.0 : r[1]);
-    p.none = k.ss == 1 ? k.amt <= 0.0 : !(p.rec.rd > 0.0 || p.rec.rc > 0.0);
-    wsp.tapeIter = lagged ? idx + 1 : 0;  // a steady state whose dose follows after a lag (alag) is not followed
+    linCmtTapeSsStart(wsp, idx, r, m, k, lagged);
   } else if (p.on && p.idx == idx && (p.none || p.trough < 3)) {
     p.trough++;
   } else {
@@ -4082,6 +4089,20 @@ extern "C" void linCmtAdjValueOnly(int on) {
   linCmtTapeValue = on;
 }
 
+// Keep the parameters (theta) the row idx is advanced with.
+static inline void linCmtSolveThSave(linCmtBind &wsp, int idx,
+                                     const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
+  if ((int)wsp.solveThHave.size() <= idx) {
+    wsp.solveTh.resize((size_t)(idx + 1)*7, 0.0);
+    wsp.solveThHave.resize(idx + 1, 0);
+  }
+  double *st = &wsp.solveTh[(size_t)idx*7];
+  const int nth = (int)theta.size();
+  memcpy(st, theta.data(), (size_t)nth*sizeof(double));
+  for (int i = nth; i < 7; i++) st[i] = 0.0;
+  wsp.solveThHave[idx] = 1;
+}
+
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
 // the Jacobian.  ind->tprior is the prior solved time, ind->tout the time
@@ -4106,15 +4127,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   if (IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
     // the parameters this record is advanced with (the eta-space carry
     // matches its interval's parameters against them)
-    if ((int)wsp.solveThHave.size() <= idx) {
-      wsp.solveTh.resize((size_t)(idx + 1)*7, 0.0);
-      wsp.solveThHave.resize(idx + 1, 0);
-    }
-    double *st = &wsp.solveTh[(size_t)idx*7];
-    const int nth = (int)theta.size();
-    memcpy(st, theta.data(), (size_t)nth*sizeof(double));
-    for (int i = nth; i < 7; i++) st[i] = 0.0;
-    wsp.solveThHave[idx] = 1;
+    linCmtSolveThSave(wsp, idx, theta);
   }
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
   const bool hessDone = linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);

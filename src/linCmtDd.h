@@ -94,6 +94,26 @@ namespace lck {
     return false;
   }
 
+  // Jacobi rotations of the symmetric n x n matrix A (n <= 3) in double-double; Q collects them
+  inline void jacobi2(D2 (&A)[3][3], D2 (&Q)[3][3], int n) {
+    for (int it = 0; it < 12; ++it) for (int p = 0; p < n; ++p) for (int q = p + 1; q < n; ++q) {
+      if (!(std::fabs(A[p][q].h) > -1e-40 * A[0][0].h)) continue;
+      const D2 th = (A[q][q] - A[p][p]) / (A[p][q] + A[p][q]);
+      const D2 rt = ddSqrt(th * th + D2(1.0));
+      const D2 t = th.h >= 0.0 ? D2(1.0) / (th + rt) : D2(-1.0) / (rt - th);
+      const D2 c = D2(1.0) / ddSqrt(t * t + D2(1.0)), sn = t * c;
+      const auto turn = [&](D2& x, D2& y) {
+        const D2 z = c * x - sn * y;
+        y = sn * x + c * y;
+        x = z;
+      };
+      for (int k = 0; k < n; ++k) turn(A[k][p], A[k][q]);
+      for (int k = 0; k < n; ++k) turn(A[p][k], A[q][k]);
+      for (int k = 0; k < n; ++k) turn(Q[k][p], Q[k][q]);
+      A[p][q] = A[q][p] = 0.0;
+    }
+  }
+
   // The eigenbasis in double-double.  With d = diag(1, sqrt(k12 / k21), sqrt(k13 / k31)) the matrix d^-1 K d is
   // symmetric: K = V diag(mu) L with V = d Q, L = Q' d^-1 and Q orthogonal, found by Jacobi rotations.  Rates meet
   // only where an exchange vanishes, so d is all there is to the condition of V; of k12 and k21 (k13 and k31) the
@@ -113,22 +133,7 @@ namespace lck {
       A[0][i] = A[i][0] = ddSqrt(D2(out[i]) * D2(in[i]));
       d[i] = out[i] > 0.0 ? ddSqrt(D2(out[i]) / D2(in[i])) : D2(1.0);
     }
-    for (int it = 0; it < 12; ++it) for (int p = 0; p < n; ++p) for (int q = p + 1; q < n; ++q) {
-      if (!(std::fabs(A[p][q].h) > -1e-40 * A[0][0].h)) continue;
-      const D2 th = (A[q][q] - A[p][p]) / (A[p][q] + A[p][q]);
-      const D2 rt = ddSqrt(th * th + D2(1.0));
-      const D2 t = th.h >= 0.0 ? D2(1.0) / (th + rt) : D2(-1.0) / (rt - th);
-      const D2 c = D2(1.0) / ddSqrt(t * t + D2(1.0)), sn = t * c;
-      const auto turn = [&](D2& x, D2& y) {
-        const D2 z = c * x - sn * y;
-        y = sn * x + c * y;
-        x = z;
-      };
-      for (int k = 0; k < n; ++k) turn(A[k][p], A[k][q]);
-      for (int k = 0; k < n; ++k) turn(A[p][k], A[q][k]);
-      for (int k = 0; k < n; ++k) turn(Q[k][p], Q[k][q]);
-      A[p][q] = A[q][p] = 0.0;
-    }
+    jacobi2(A, Q, n);
     s.nc = n;
     s.oral = a.oral;
     s.ka = a.ka;
