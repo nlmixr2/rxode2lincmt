@@ -305,9 +305,9 @@ struct lcSim {
   }
 
   // the value call and pushedCall at record i as at a dose rxode2 pushed
-  // itself; NA at a steady state, which is no such dose
+  // itself; NA at a steady state and at the first record, where rxode2 has none
   void pushedRow(int i) {
-    const bool skip = ss[i] != 0;
+    const bool skip = ss[i] != 0 || i == 0;
     ind.idx = -1;
     pushedOut(i, 0) = skip ? NA_REAL : call(i, -1, useB ? -1 : 0);
     for (int k = 0; k < pushedCall.nrow(); k++) {
@@ -452,8 +452,8 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 //'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 //'   send it
-//' @param pushed `TRUE` to also evaluate the model at each record without a
-//'   steady state as rxode2 does for a dose it pushed itself (`ind->idx` = -1),
+//' @param pushed `TRUE` to also evaluate the model at each record after the
+//'   first without a steady state as rxode2 does for a dose it pushed itself (`ind->idx` = -1),
 //'   between the advance to the record and the record's dose
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
 //'   value), `state` (solve buffer, one row per record), `calls` (output

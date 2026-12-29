@@ -53,17 +53,47 @@ for (.ncmt in 1:3) {
   }
 }
 
-test_that("a pushed dose before the first advance reads the initial amounts", {
-  .ev <- data.frame(time = c(0, 1), cmt = -1L, amt = 0, rate = 0)
+test_that("a pushed dose sees the doses given at its time", {
+  # records 2 and 5 are at the time of the bolus before them: no advance between
+  .ev <- data.frame(
+    time = c(0, 0, 1, 2, 2, 3),
+    cmt = c(1L, -1L, -1L, 1L, -1L, -1L),
+    amt = c(100, 0, 0, 40, 0, 0),
+    rate = 0
+  )
   .p <- .hsPar(2L, 1L)
-  for (.useB in c(FALSE, TRUE)) {
-    .r <- .hsRun(.ev, .p, 2L, 1L, useB = .useB, inits = c(5, 30, 7), pushed = TRUE)
-    expect_equal(.r$pushed[1, 1], 30 / .p[2])
+  .ini <- c(5, 30, 7)
+  .calls <- .pdCalls(2L, 1L)
+  .b <- .hsRun(.ev, .p, 2L, 1L, useB = TRUE, ndiff = 255L, calls = .calls, inits = .ini, pushed = TRUE)
+  .a <- .hsRun(.ev, .p, 2L, 1L, inits = .ini, pushed = TRUE)
+  expect_equal(.b$pushed[2, 1], 130 / .p[2])
+  for (.i in c(2L, 5L)) {
+    expect_equal(.b$pushed[.i, 1], .b$lhs[.i], tolerance = 1e-14)
+    expect_equal(.a$pushed[.i, 1], .a$lhs[.i], tolerance = 1e-14)
   }
+  # the Hessian's amounts have the later bolus too, which adds none to the amounts' own
+  .jac <- .calls[, 1] >= 0L
+  expect_equal(.b$pushed[5, -1][.jac], .b$calls[5, .jac], tolerance = 1e-12)
+})
+
+test_that("a pushed dose before the first advance has the initial conditions' Hessians", {
+  .ev <- data.frame(time = c(0, 0, 1), cmt = c(0L, -1L, -1L), amt = c(100, 0, 0), rate = 0)
+  .h <- .hsRun(
+    .ev,
+    .hsPar(1L, 0L),
+    1L,
+    0L,
+    useB = TRUE,
+    ndiff = 255L,
+    calls = cbind(-21L, c(0L, 1L, 8L)),
+    pushed = TRUE
+  )
+  expect_equal(.h$pushed[2, 2:3], c(0, 0))
 })
 
 test_that("a pushed dose steps no carry", {
   .ev <- .hsEv(1L)
   .r <- .hsRun(.ev, .hsPar(2L, 1L), 2L, 1L, useB = TRUE, calls = cbind(c(-4L, -5L, -7L, -32L), 0L), pushed = TRUE)
   expect_true(all(is.na(.r$pushed[, -1])))
+  expect_false(anyNA(.r$pushed[-1, 1]))
 })

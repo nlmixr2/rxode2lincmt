@@ -1153,15 +1153,16 @@ static inline bool linCmtIsPushed(rx_solving_options_ind *ind, int idx) {
   return idx < 0 && !IND(ind, doSS);
 }
 
-// The solved amounts of record idx.  For a pushed dose, those the last advance
-// ended with (rxode2 has just solved up to the dose's time), and before any
-// advance the initial ones.
-static inline const double *linCmtSolvedAmt(rx_solving_options_ind *ind, rx_solving_options *op,
-                                            int idx) {
+// The solved amounts of record idx.  For a pushed dose, those of the record rxode2 is
+// on its way to: its row holds the state as it is now, the doses given at this time
+// included (ind->linCmtSave does not have them, and ind->linCmtAlast can point into
+// a buffer rxode2 has reallocated).
+static inline double *linCmtSolvedAmt(rx_solving_options_ind *ind, rx_solving_options *op,
+                                      int idx) {
   if (idx >= 0) return getAdvan(idx);
-  if (IND(ind, linCmtAlast) != NULL) return IND(ind, linCmtSave);
-  if (_lcIndLinCmtIni != NULL) return _lcIndLinCmtIni(ind);
-  return OPT(op, inits) != NULL ? OPT(op, inits) + OPT(op, linOffset) : IND(ind, linCmtSave);
+  const int row = IND(ind, solvedIdx) + 1;
+  if (_lcIndNAllTimes != NULL && row >= _lcIndNAllTimes(ind)) return IND(ind, linCmtSave);
+  return getAdvan(row);
 }
 
 /*
@@ -2937,6 +2938,11 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                    int ncmt, int oral0, bool ad,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   if (!linCmtHessOn(lcb, rx)) return false;
+  if (idx < 0) { // no record to keep it for: the subject's are NA from here on
+    wsp.hessUnsupported = 1;
+    wsp.hessCur = -1;
+    return false;
+  }
   linCmtBhessNewSolve(wsp, ind, op, idx);
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   linCmtBhessTheta(wsp, theta);
@@ -3227,11 +3233,24 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
                     p1, v1, p2, p3, p4, p5, ka);
 }
 
+// The Hessians at a pushed dose are those of the last step.  Before the solve's
+// first advance that is the solve before's: start over, at the initial
+// conditions' zeros.
+static inline void linCmtBpushedHess(const linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
+                                     rx_solving_options_ind *ind, int ncmt, int oral0) {
+  if (IND(ind, linCmtAlast) != NULL || !linCmtHessOn(lcb, rx)) return;
+  std::fill(wsp.hessHave.begin(), wsp.hessHave.end(), (unsigned char)0);
+  wsp.hessLast = -1;
+  wsp.hessUnsupported = -1;
+  linCmtBhessRestore(lcb, rx, wsp, 0, ncmt, oral0);
+  linCmtBpubHess(wsp);
+}
+
 // linCmtB() for a pushed dose (linCmtIsPushed()): rxode2 evaluates the model's
 // right-hand side there for the jumps of its event sensitivities.  It is no step
 // of the solve, so it advances and keeps nothing: the value and the reads come
-// from the amounts and the Jacobian just solved (the per-origin and dose-time
-// reads from the live state), and a call that would step a carry is NA.
+// from the state as it is now (the per-origin reads from the last advance's
+// decomposition), and a call that would step a carry is NA.
 static LINCMT_NOINLINE double linCmtBpushed(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                             rx_solving_options_ind *ind, int idx,
                                             double _t, int ncmt, int oral0,
@@ -3247,11 +3266,13 @@ static LINCMT_NOINLINE double linCmtBpushed(linB_t &lcb, linCmtBind &wsp, rx_sol
   Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> >
     theta(getLinCmtDoubleAddr(lcb, linCmtBaddrTheta), lcb.lc.getNpars());
   linCmtFillTheta(theta, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
-  lcb.lc.restoreFxTo(linCmtSolvedAmt(ind, op, idx), lcb.fx);
+  const double *cur = linCmtSolvedAmt(ind, op, idx);
+  lcb.lc.restoreFxTo(cur, lcb.fx);
   if (which1 == -1 && which2 == -1) {
+    linCmtBpushedHess(lcb, wsp, rx, ind, ncmt, oral0);
     return lcb.lc.adjustF(lcb.fx, theta, IND(ind, linCmtHV));
   }
-  lcb.lc.restoreJacTo(IND(ind, linCmtSave), lcb.J);
+  lcb.lc.restoreJacTo(cur, lcb.J);
   lcb.jgStale = true;
   double out = NA_REAL;
   if (linCmtBread(lcb, which1, which2, &out)) return out;

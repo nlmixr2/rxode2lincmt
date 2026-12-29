@@ -47,8 +47,8 @@
 #' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 #'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 #'   send it
-#' @param pushed `TRUE` to also evaluate the model at each record without a
-#'   steady state as rxode2 does for a dose it pushed itself (`ind->idx` = -1),
+#' @param pushed `TRUE` to also evaluate the model at each record after the
+#'   first without a steady state as rxode2 does for a dose it pushed itself (`ind->idx` = -1),
 #'   between the advance to the record and the record's dose
 #' @return list with `val` (solve pass value per record), `lhs` (output pass
 #'   value), `state` (solve buffer, one row per record), `calls` (output
