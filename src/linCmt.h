@@ -45,7 +45,6 @@
 
 namespace stan {
   namespace math {
-
     using std::exp;
     using stan::math::exp;
     using std::sqrt;
@@ -100,6 +99,7 @@ namespace stan {
 
     struct linCmtStan {
       int ncmt_, oral0_, trans_, id_;
+      int off_ = 0;  // turned-off compartments of the row being solved (lck::Micro::off)
       double *rate_; // This comes from the ode system
       double *A_;    // This comes from the ode system
       double *Asave_; // This comes from the ode system
@@ -177,6 +177,7 @@ namespace stan {
       ThetaCtx<stan::math::jet2<3> > hessCtx3_;
       ThetaCtx<stan::math::jet2<5> > hessCtx5_;
       ThetaCtx<stan::math::jet2<7> > hessCtx7_;
+      ThetaCtx<double> valueCtx_;  // valuePass
       template <int NM> ThetaCtx<stan::math::jet2<NM> >& hessCtx() {
         if constexpr (NM == 3) return hessCtx3_;
         else if constexpr (NM == 5) return hessCtx5_;
@@ -823,16 +824,11 @@ namespace stan {
       // function family on the scalar type T; coinciding rates are exact there.
       template <typename T>
       lck::Micro<T> linCmtMicro(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka) const {
-        lck::Micro<T> mc;
-        mc.ncmt = ncmt_;
-        mc.oral = oral0_;
-        mc.ka = ka;
-        mc.k10 = g(0, 1);
-        mc.k12 = ncmt_ > 1 ? g(1, 0) : T(0.0);
-        mc.k21 = ncmt_ > 1 ? g(1, 1) : T(0.0);
-        mc.k13 = ncmt_ > 2 ? g(2, 0) : T(0.0);
-        mc.k31 = ncmt_ > 2 ? g(2, 1) : T(0.0);
-        return mc;
+        return linCmtMicro<T>(g, ka, off_);
+      }
+      template <typename T>
+      lck::Micro<T> linCmtMicro(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka, int off) const {
+        return lck::microOf<T>(ncmt_, oral0_, g, ka, off);
       }
 
       // Everything the kernel needs of theta, built once per subject and theta.
@@ -896,7 +892,8 @@ namespace stan {
         T y[lck::MS];
         const bool ok = type_ == linCmtSsBolus ? linCmtSteadyBolus<T>(dp, y)
                                                : linCmtSteadyInf<T>(dp, y);
-        for (int i = 0; i < ncmt_ + oral0_; i++) ret(i) = ok ? y[i] : T(NA_REAL);
+        for (int i = 0; i < ncmt_ + oral0_; i++)
+          ret(i) = !ok ? T(NA_REAL) : (off_ == lck::OFF_SS && i >= oral0_) ? T(0.0) : y[i];
       }
 
       // The state a solve of type_ ends in, whatever the number type.
@@ -1331,7 +1328,7 @@ namespace stan {
 
       void ctxKeyBegin() {
         ctxKey_.clear();
-        ctxKey_.push_back(ncmt_*1000 + oral0_*100 + trans_);
+        ctxKey_.push_back(off_*10000 + ncmt_*1000 + oral0_*100 + trans_);
         ctxKey_.push_back(numDiff_);
       }
 
@@ -1411,8 +1408,7 @@ namespace stan {
       // when the parameters change between records (a time-varying covariate):
       // each row brings its own p(eta).  nE directions, eMax the storage
       // stride; G is 7 x eMax (slot-major), GG 7 x eMax x eMax, S1 m x eMax,
-      // S2 m x eMax x eMax.  Outputs the new S1/S2 and the concentration's
-      // gradient C1 (eMax) and Hessian C2 (eMax x eMax).
+      // S2 m x eMax x eMax.  Outputs the amounts Aout and the new S1/S2.
       // A jet pass covers at most RX_LINCMT_DUAL_MAX directions: more than that
       // are split into chunks, and each pass takes the directions of two
       // chunks (all of them when nE fits).
@@ -1420,69 +1416,226 @@ namespace stan {
                          const double *A, int nE, int eMax,
                          const double *G, const double *GG,
                          const double *S1, const double *S2,
-                         double *S1out, double *S2out,
-                         double *C1, double *C2, double *val) const {
-        const int cs = nE <= RX_LINCMT_DUAL_MAX ? nE : RX_LINCMT_DUAL_MAX / 2;
+                         double *Aout, double *S1out, double *S2out, int order = 2) const {
+        etaChunks(nE, order, [&](auto nm, auto ord, const int *dirs, int w) {
+          typedef stan::math::jet<decltype(nm)::value, decltype(ord)::value> jet2t;
+          etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
+                         [&](const lck::Disp<jet2t>& dp, Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret) {
+            Eigen::Matrix<jet2t, Eigen::Dynamic, 1> yp(ret.size());
+            for (int i = 0; i < yp.size(); i++)
+              etaJet(A[i], S1 + (size_t)i*eMax, S2 + (size_t)i*eMax*eMax, dirs, w, eMax, yp(i));
+            linCmtStep<jet2t>(dp, yp, ret);
+          });
+        });
+      }
+
+      // One kernel call of a steady-state record as linCmtB() solved it: the
+      // closed form (type linCmtSsInf8/SsInf/SsBolus, with var the infusion
+      // duration or bolus amount and tau), or an advance over dt (type
+      // linCmtNormal), from the parameters th with the 1 + oral0 rates in force.
+      struct etaSsStage {
+        int type, off;       // off: off_ of the call
+        double var, tau, from, dt;  // from: where dt starts on the solve's clock
+        double rate[2];
+        double th[7];
+        bool dose;           // it starts with the steady state's bolus (etaSs)
+      };
+      // A steady state: the calls seq (an infusion's closed form and what followed it), with a cycle from the periodic
+      // state of that on; its bolus is amt into cmt (-1: none).
+      struct etaSs {
+        std::vector<etaSsStage> cycle, seq, lead;  // lead: before the cycles that are made (reps)
+        int cmt = -1;
+        double amt = 0.0;
+        int reps = 0;  // > 0: not the periodic state but the amounts that many cycles end in, from nothing or
+        // from the amounts A0 with the derivatives S0 and H0 (linCmtEtaStep's S1, S2)
+        const double *A0 = NULL, *S0 = NULL, *H0 = NULL;
+      };
+
+      // the calls s from the amounts ret on, with the bolus d into cmt (-1: none)
+      template <typename J>
+      void etaStages(const lck::Disp<J>& dp, const std::vector<etaSsStage>& s, int cmt, const J& d,
+                     Eigen::Matrix<J, Eigen::Dynamic, 1>& ret) {
+        for (const etaSsStage& st : s) {
+          double rate[2] = {st.rate[0], st.rate[1]};
+          rate_ = rate;
+          dt_ = st.dt;
+          setSsInf(st.var, st.tau);
+          type_ = st.type;
+          if (st.dose && cmt >= 0) ret(cmt) += d;
+          const Eigen::Matrix<J, Eigen::Dynamic, 1> yp = ret;
+          linCmtKernel<J>(dp, yp, ret);
+        }
+      }
+
+      // The periodic state x = cycle(x) with the bolus d.  The cycle is affine in x, so each correction by the inverse
+      // of its double part is right one derivative further: three give the value, gradient and Hessian.
+      template <typename J>
+      void etaPeriodic(const lck::Disp<J>& dp, const etaSs& ss, const J& d, Eigen::Matrix<J, Eigen::Dynamic, 1>& x) {
+        const int m = (int)x.size();
+        Eigen::Matrix<J, Eigen::Dynamic, 1> y(m);
+        const auto turn = [&](const Eigen::Matrix<J, Eigen::Dynamic, 1>& from) {
+          y = from;
+          etaStages<J>(dp, ss.cycle, ss.cmt, d, y);
+        };
+        Eigen::MatrixXd P(m, m);
+        for (int i = 0; i < m; i++) x(i) = J(0.0);
+        turn(x);
+        const Eigen::Matrix<J, Eigen::Dynamic, 1> y0 = y;
+        for (int c = 0; c < m; c++) {
+          x(c) = J(1.0);
+          turn(x);
+          x(c) = J(0.0);
+          for (int i = 0; i < m; i++) P(i, c) = (i == c) - (y(i) - y0(i)).v_;
+        }
+        // a compartment nothing leaves or enters (q = 0) stays as it is
+        for (int c = 0; c < m; c++) if (P.row(c).cwiseAbs().maxCoeff() == 0.0) P(c, c) = 1.0;
+        P = P.inverse().eval();
+        for (int k = 0; k < 3; k++) {
+          turn(x);
+          const Eigen::Matrix<J, Eigen::Dynamic, 1> x0 = x;
+          for (int i = 0; i < m; i++) for (int j = 0; j < m; j++) x(i) += P(i, j) * (y(j) - x0(j));
+        }
+      }
+
+      // The eta-space step of a steady-state record with p(eta)
+      // (linCmtEtaStep's G, GG).  No prior amounts enter.  R1/R2 (NULL for none)
+      // are the eta gradient and Hessian of the dose's amount relative to the
+      // solved one (a modeled bioavailability).  With central off only the depot
+      // fills.  Leaves the kernel set up for a normal step.
+      void linCmtEtaSsStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                           int nE, int eMax, const double *G, const double *GG,
+                           const etaSs& ss, const double *R1, const double *R2,
+                           double *Aout, double *S1out, double *S2out, int order = 2) {
+        off_ = 0;
+        etaChunks(nE, order, [&](auto nm, auto ord, const int *dirs, int w) {
+          typedef stan::math::jet<decltype(nm)::value, decltype(ord)::value> jet2t;
+          etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
+                         [&](const lck::Disp<jet2t>& dp, Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret) {
+            jet2t d = 1.0;
+            if (R1 != NULL) etaJet(1.0, R1, R2, dirs, w, eMax, d);
+            d = d * ss.amt;
+            if (ss.reps > 0) {
+              for (int i = 0; i < ret.size(); i++) {
+                if (ss.A0 == NULL) ret(i) = jet2t(0.0);
+                else etaJet(ss.A0[i], ss.S0 + (size_t)i*eMax, ss.H0 + (size_t)i*eMax*eMax, dirs, w, eMax, ret(i));
+              }
+              etaStages<jet2t>(dp, ss.lead, ss.cmt, d, ret);
+              for (int k = 0; k < ss.reps; k++) etaStages<jet2t>(dp, ss.cycle, ss.cmt, d, ret);
+            } else if (!ss.cycle.empty()) {
+              etaPeriodic<jet2t>(dp, ss, d, ret);
+            }
+            etaStages<jet2t>(dp, ss.seq, ss.cmt, d, ret);
+            const bool depot = (ss.cycle.empty() ? ss.seq : ss.cycle)[0].off == lck::OFF_SS;
+            for (int i = oral0_; depot && i < ret.size(); i++) ret(i) = jet2t(0.0);
+          });
+        });
+        type_ = linCmtNormal;
+        rate_ = NULL;
+      }
+
+      // d/deta and d2/deta2 of a row's concentration Ac/Vc from its carried
+      // amounts after the step, before the row's dose.  p0, G and GG are the row's
+      // own parameters and local model: under locf the step ran with the
+      // previous row's, but the concentration divides by the row's own volume.
+      void linCmtEtaConc(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                         double Ac, int nE, int eMax,
+                         const double *G, const double *GG,
+                         const double *S1, const double *S2,
+                         double *C1, double *C2, int order = 2) const {
+        const size_t c = oral0_;
+        etaChunks(nE, order, [&](auto nm, auto ord, const int *dirs, int w) {
+          typedef stan::math::jet<decltype(nm)::value, decltype(ord)::value> jet2t;
+          Eigen::Matrix<jet2t, Eigen::Dynamic, 1> th(p0.size());
+          etaTheta(p0, G, GG, dirs, w, eMax, th);
+          jet2t y;
+          etaJet(Ac, S1 + c*eMax, S2 + c*eMax*eMax, dirs, w, eMax, y);
+          jet2t cp = y / getVcT<jet2t>(th);
+          etaOut(cp, dirs, w, eMax, C1, C2);
+        });
+      }
+
+      // pass(integral_constant NM, integral_constant order, dirs, w) over the chunks of nE directions (see
+      // linCmtEtaStep).  order 1: the first-order jet over the directions, no pairs of chunks; S2, C2 and GG are
+      // neither read nor written.  The caller declares it by the model's layout (which1 = -29), never per call.
+      template <typename Pass>
+      static void etaChunks(int nE, int order, Pass pass) {
+        const int cs = (nE <= RX_LINCMT_DUAL_MAX || order == 1) ? std::min(nE, RX_LINCMT_DUAL_MAX)
+                                                                 : RX_LINCMT_DUAL_MAX / 2;
         int dirs[RX_LINCMT_DUAL_MAX];
         for (int c0 = 0; c0 < nE; c0 += cs) {
           for (int c1 = c0; c1 < nE; c1 += cs) {
             int w = 0;
             for (int d = c0; d < std::min(nE, c0 + cs); d++) dirs[w++] = d;
-            if (c1 != c0) for (int d = c1; d < std::min(nE, c1 + cs); d++) dirs[w++] = d;
-            if (w <= 3) linCmtEtaPass<3>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
-            else if (w <= 5) linCmtEtaPass<5>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
-            else linCmtEtaPass<7>(p0, A, dirs, w, eMax, G, GG, S1, S2, S1out, S2out, C1, C2, val);
+            if (c1 != c0 && order > 1) for (int d = c1; d < std::min(nE, c1 + cs); d++) dirs[w++] = d;
+            if (order == 1) etaWidth<1>(pass, dirs, w);
+            else etaWidth<2>(pass, dirs, w);
+            if (order == 1) break;
           }
         }
+      }
+
+      template <int ORD, typename Pass>
+      static void etaWidth(Pass& pass, const int *dirs, int w) {
+        const std::integral_constant<int, ORD> ord{};
+        if (w <= 3) pass(std::integral_constant<int, 3>(), ord, dirs, w);
+        else if (w <= 5) pass(std::integral_constant<int, 5>(), ord, dirs, w);
+        else pass(std::integral_constant<int, 7>(), ord, dirs, w);
       }
 
       // x = x0 + G.d + 1/2 d'GG d over the directions dirs as a jet: gradient
       // G, Hessian (GG_ab + GG_ba) / 2 (stride eMax, row base).
-      template <int NM>
+      template <int NM, int ORD>
       void etaJet(double x0, const double *Gr, const double *GGr, const int *dirs,
-                  int w, int eMax, stan::math::jet2<NM>& x) const {
-        typedef stan::math::jet2<NM> jet2t;
+                  int w, int eMax, stan::math::jet<NM, ORD>& x) const {
+        typedef stan::math::jet<NM, ORD> jet2t;
         x = jet2t(x0);
         for (int a = 0; a < w; a++) {
           x.g_[a] = Gr[dirs[a]];
-          for (int b = a; b < w; b++)
-            x.h_[jet2t::at(a, b)] = 0.5*(GGr[dirs[a]*eMax + dirs[b]] + GGr[dirs[b]*eMax + dirs[a]]);
+          if constexpr (ORD > 1) {
+            for (int b = a; b < w; b++)
+              x.h_[jet2t::at(a, b)] = 0.5*(GGr[dirs[a]*eMax + dirs[b]] + GGr[dirs[b]*eMax + dirs[a]]);
+          }
         }
       }
 
-      template <int NM>
-      void linCmtEtaPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
-                         const double *A, const int *dirs, int w, int eMax,
-                         const double *G, const double *GG,
-                         const double *S1, const double *S2,
-                         double *S1out, double *S2out,
-                         double *C1, double *C2, double *val) const {
-        typedef stan::math::jet2<NM> jet2t;
-        int m = ncmt_ + oral0_;
-        int n = ncmt_*2 + oral0_;
-        Eigen::Matrix<jet2t, Eigen::Dynamic, 1> th(n), yp(m), ret(m);
-        for (int k = 0; k < n; k++)
+      // the row's parameters as jets (etaJet per slot)
+      template <typename J>
+      void etaTheta(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                    const double *G, const double *GG, const int *dirs, int w, int eMax,
+                    Eigen::Matrix<J, Eigen::Dynamic, 1>& th) const {
+        for (int k = 0; k < th.size(); k++)
           etaJet(p0(k), G + (size_t)k*eMax, GG + (size_t)k*eMax*eMax, dirs, w, eMax, th(k));
-        for (int i = 0; i < m; i++)
-          etaJet(A[i], S1 + (size_t)i*eMax, S2 + (size_t)i*eMax*eMax, dirs, w, eMax, yp(i));
-        Eigen::Matrix<jet2t, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt_, trans_);
-        jet2t ka = 0.0;
-        if (oral0_) ka = th(ncmt_*2);
-        lck::Disp<jet2t> dp;
-        linCmtDisp<jet2t>(g, ka, dp);
-        linCmtStep<jet2t>(dp, yp, ret);
-        jet2t cp = ret(oral0_) / getVcT<jet2t>(th);
+      }
+
+      // a jet's gradient and Hessian into the eta-space blocks (stride eMax)
+      template <int NM, int ORD>
+      static void etaOut(const stan::math::jet<NM, ORD>& x, const int *dirs, int w, int eMax, double *o1, double *o2) {
         for (int a = 0; a < w; a++) {
-          for (int i = 0; i < m; i++) S1out[i*eMax + dirs[a]] = ret(i).g_[a];
-          C1[dirs[a]] = cp.g_[a];
-          for (int b = a; b < w; b++) {
-            const int at = jet2t::at(a, b), da = dirs[a], db = dirs[b];
-            for (int i = 0; i < m; i++)
-              S2out[(i*eMax + da)*eMax + db] = S2out[(i*eMax + db)*eMax + da] = ret(i).h_[at];
-            C2[da*eMax + db] = C2[db*eMax + da] = cp.h_[at];
-          }
+          o1[dirs[a]] = x.g_[a];
+          if constexpr (ORD > 1) for (int b = a; b < w; b++)
+            o2[dirs[a]*eMax + dirs[b]] = o2[dirs[b]*eMax + dirs[a]] = x.h_[stan::math::jet<NM, ORD>::at(a, b)];
         }
-        *val = cp.v_;
+      }
+
+      // One pass of an eta-space step: body(dp, ret) fills the amounts from the
+      // disposition of the row's p(eta).
+      template <typename J, typename Body>
+      void etaPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                   const int *dirs, int w, int eMax, const double *G, const double *GG,
+                   double *Aout, double *S1out, double *S2out, Body body) const {
+        const int m = ncmt_ + oral0_;
+        Eigen::Matrix<J, Eigen::Dynamic, 1> th(ncmt_*2 + oral0_), ret(m);
+        etaTheta(p0, G, GG, dirs, w, eMax, th);
+        Eigen::Matrix<J, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt_, trans_);
+        J ka = 0.0;
+        if (oral0_) ka = th(ncmt_*2);
+        lck::Disp<J> dp;
+        linCmtDisp<J>(g, ka, dp);
+        body(dp, ret);
+        for (int i = 0; i < m; i++) {
+          Aout[i] = ret(i).v_;
+          etaOut(ret(i), dirs, w, eMax, S1out + (size_t)i*eMax, S2out + (size_t)i*eMax*eMax);
+        }
       }
 
       // Full-theta indices differentiated under the ndiff mask (0 = all).
@@ -1643,6 +1796,32 @@ namespace stan {
           for (int j = 0; j < p; j++) Js(k, j) = cx.ret(k, 0).g_[j];
         }
         for (int i = 0; i < m; i++) Asave_[i] = fx(i, 0);
+      }
+
+      // The dual pass without directions: the same kernel with the scalar double, its own context.  The saved
+      // Jacobian is zero.
+      void valuePass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn,
+                     Eigen::Matrix<double, Eigen::Dynamic, 1>& fx) {
+        const int m = ncmt_ + oral0_;
+        ThetaCtx<double>& cx = valueCtx_;
+        cx.yp.resize(m);
+        cx.ret.resize(m);
+        fx.resize(m);
+        ctxKeyBegin();
+        ctxKey_.append(thetaIn.data(), (int)thetaIn.size());
+        ctxKey_.append(trueTheta_.data(), (int)trueTheta_.size());
+        if (ctxStale(cx)) {
+          cx.pc.clear();
+          cx.th.resize(ncmt_*2 + oral0_);
+          trueThetaInplace<double>(thetaIn, cx.th);
+          Eigen::Matrix<double, Eigen::Dynamic, 2> g(ncmt_, 2);
+          stan::math::macros2microsInplace(cx.th, ncmt_, trans_, g);
+          linCmtDisp<double>(g, oral0_ ? cx.th[ncmt_*2] : 0.0, cx.dp);
+        }
+        for (int i = 0; i < m; i++) cx.yp(i) = A_[i];
+        linCmtKernel<double>(cx.dp, cx.yp, cx.ret, &cx.pc);
+        for (int i = 0; i < m; i++) Asave_[i] = fx(i) = cx.ret(i);
+        std::fill(Asave_ + m, Asave_ + m + ncmt_*(2*ncmt_ + oral0_) + oral0_, 0.0);
       }
 
       Eigen::Matrix<double, Eigen::Dynamic, 1>
@@ -2005,6 +2184,9 @@ namespace stan {
       //' any dosing regimen (bolus, infusion or steady state).  It holds only
       //' while every dose feeding the system carries that same L.
       //'
+      //' Templated on the scalar: a jet (see linCmtJet.h) carries d(dA/dt)/d(theta) when the
+      //' amounts and the micro constants are jets.
+      //'
       //' @param A Current amounts.
       //' @param g Micro-constant matrix from `macros2micros()`.
       //' @param ka Absorption rate (ignored when not oral).
@@ -2012,10 +2194,11 @@ namespace stan {
       //' @param out Filled with dA/dt; resized by the caller.
       //'
       //' @return nothing, updates `out` instead
-      void dAdt(const Eigen::Matrix<double, Eigen::Dynamic, 1>& A,
-                const Eigen::Matrix<double, Eigen::Dynamic, 2>& g,
-                double ka, const double *rate,
-                Eigen::Matrix<double, Eigen::Dynamic, 1>& out) const {
+      template <typename T>
+      void dAdt(const Eigen::Matrix<T, Eigen::Dynamic, 1>& A,
+                const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+                const T& ka, const double *rate,
+                Eigen::Matrix<T, Eigen::Dynamic, 1>& out) const {
         const int c = oral0_;  // central compartment index
         out.setZero();
         if (oral0_) {
@@ -2053,15 +2236,16 @@ namespace stan {
       //' @param out Filled with the advanced vector.
       //'
       //' @return nothing, updates `out` instead
-      void advanceWithRate(const Eigen::Matrix<double, Eigen::Dynamic, 1>& in,
-                           const Eigen::Matrix<double, Eigen::Dynamic, 2>& g,
-                           double ka, const double *rate,
-                           Eigen::Matrix<double, Eigen::Dynamic, 1>& out) {
+      template <typename T>
+      void advanceWithRate(const Eigen::Matrix<T, Eigen::Dynamic, 1>& in,
+                           const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+                           T ka, const double *rate,
+                           Eigen::Matrix<T, Eigen::Dynamic, 1>& out) {
         double *saveRate = rate_;
         rate_ = const_cast<double*>(rate);
         out.resize(ncmt_ + oral0_);
         out.setZero();
-        linCmtStep<double>(g, in, ka, out);
+        linCmtStep<T>(g, in, ka, out);
         rate_ = saveRate;
       }
 
@@ -2077,7 +2261,6 @@ namespace stan {
         double vc=0;
         return adjustF(ret0, theta, vc);
       }
-
     };
 
     // Double initialization need to be outside of the linCmtStan struct

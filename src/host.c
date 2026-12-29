@@ -9,6 +9,7 @@
 #define USE_FC_LEN_T
 #include <R.h>
 #include <Rinternals.h>
+#include <string.h>
 #include "lcHost.h"
 
 #define LC_MINUS1_(s, f, t, d) -1,
@@ -72,11 +73,24 @@ lcIndInt_t _lcIndNAllTimes = NULL;
 lcOpInt_t _lcOpNumLinCarry = NULL;
 lcIndIntP_t _lcIndLinCmtCarryRow = NULL;
 lcIndDblP_t _lcIndLinCmtIni = NULL;
+lcDoseRec_t _lcDoseRec = NULL;
+lcDoseCov_t _lcDoseCovMoves = NULL;
+lcIndIi_t _lcIndIi = NULL;
+lcOpInt_t _lcOpLocf = NULL;
+lcIndCount_t _lcIndSolveNo = NULL;
 
 static DL_FUNC lcRxode2Ptr(SEXP p, int i) {
   if (TYPEOF(p) != VECSXP || Rf_length(p) <= i) return NULL;
   SEXP e = VECTOR_ELT(p, i);
   return TYPEOF(e) == EXTPTRSXP ? R_ExternalPtrAddrFn(e) : NULL;
+}
+
+static DL_FUNC lcRxode2PtrNamed(SEXP p, const char *name) {
+  SEXP nm = Rf_getAttrib(p, R_NamesSymbol);
+  for (int i = 0; TYPEOF(nm) == STRSXP && i < Rf_length(nm); ++i) {
+    if (strcmp(CHAR(STRING_ELT(nm, i)), name) == 0) return lcRxode2Ptr(p, i);
+  }
+  return NULL;
 }
 
 SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
@@ -90,6 +104,11 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
   _lcOpNumLinCarry = all ? nCarry : NULL;
   _lcIndLinCmtCarryRow = all ? row : NULL;
   _lcIndLinCmtIni = (lcIndDblP_t) lcRxode2Ptr(p, LC_RXODE2_PTR_IND_LIN_CMT_INI);
+  _lcDoseRec = (lcDoseRec_t) lcRxode2PtrNamed(p, "rxode2LinCmtDoseRec");
+  _lcIndIi = (lcIndIi_t) lcRxode2PtrNamed(p, "rxode2IndIi");
+  _lcOpLocf = (lcOpInt_t) lcRxode2PtrNamed(p, "rxode2LinCmtLocf");
+  _lcDoseCovMoves = (lcDoseCov_t) lcRxode2PtrNamed(p, "rxode2LinCmtDoseCovMoves");
+  _lcIndSolveNo = (lcIndCount_t) lcRxode2PtrNamed(p, "rxode2IndSolveNo");
   return R_NilValue;
 }
 
@@ -107,6 +126,17 @@ SEXP _rxode2lincmt_hasCarryAccessors(void) {
 // Test hook: whether rxode2's initial-amounts accessor is bound
 SEXP _rxode2lincmt_hasLinCmtIni(void) {
   return Rf_ScalarLogical(_lcIndLinCmtIni != NULL);
+}
+
+// Whether rxode2 tells the f() and the interval of a dosing record and numbers the solves (.linCmtCapabilities())
+SEXP _rxode2lincmt_hasDoseRec(void) {
+  const int rec = _lcDoseRec != NULL && _lcIndIi != NULL && _lcIndSolveNo != NULL;
+  return Rf_ScalarInteger(rec ? 1 + (_lcDoseCovMoves != NULL) : 0);  // 2: with weighted directions too
+}
+
+// Whether rxode2's table says which compartments are turned off: one built against an older header of ours does not
+SEXP _rxode2lincmt_hasIndOn(void) {
+  return Rf_ScalarLogical(LC_HAS(ind, on));
 }
 
 // Test hook: the offsets currently held and which host functions are bound
