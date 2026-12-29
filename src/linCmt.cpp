@@ -3344,6 +3344,7 @@ extern "C" double linCmtB(rx_solve *rx, int id,
     // hold this individual's row.
     if (linCmtBmemoHit(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
       lcBump(linCmtMemoHitN);
+      wsp.memoFlag = IND(ind, _rxFlag); // this pass's reads use the row as it stands
       return wsp.memoVal;
     }
   }

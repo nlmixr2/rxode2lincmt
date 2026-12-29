@@ -80,6 +80,15 @@ test_that("after a sentinel the calc_lhs pass reads the amounts its record's dos
   }
 })
 
+test_that("a sentinel between the value and a read leaves the read on the value's row", {
+  .ev <- data.frame(time = 0:2, cmt = c(-1L, 0L, -1L), amt = c(0, 100, 0), rate = 0)
+  for (.sentinel in c(-3L, -4L)) {
+    .calls <- rbind(c(-1L, -1L), c(.sentinel, 0L), c(0L, -2L))
+    .b <- .hsRun(.ev, .hsPar(1L, 0L), 1L, 0L, useB = TRUE, calls = .calls, readFirst = TRUE)
+    expect_equal(.b$solveCalls[, 3], 20 * .b$solveCalls[, 1])
+  }
+})
+
 test_that("a carry sentinel between the value and a read does not solve the row again", {
   .solves <- function(calls) {
     .linCmtSeqStats(TRUE)

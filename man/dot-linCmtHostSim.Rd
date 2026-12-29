@@ -105,7 +105,8 @@ takes no \code{callVal}}
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass
 value), \code{state} (solve buffer, one row per record) and \code{calls} (output
-pass results of \code{calls}, one row per record)
+pass results of \code{calls}, one row per record); with \code{readFirst} also
+\code{solveCalls}, those of the solve's own calc_lhs pass
 }
 \description{
 Replays rxode2's linear-only solve loop on local stand-ins for its solver
