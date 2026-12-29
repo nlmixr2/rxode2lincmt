@@ -5,7 +5,8 @@
   where the rates are well apart.
 
 * Solves of `linCmt()` without sensitivities take fewer instructions for each new parameter set: the distances
-  between the rates are found in one pass (#102).
+  between the rates are found in one pass, and the search for each rate of a 3 compartment model starts next to
+  it (#102).
 
 ## Performance
 

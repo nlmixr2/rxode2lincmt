@@ -84,25 +84,39 @@ namespace lck {
     const double s = h + e;
     return DD{s, e - (s - h)};
   }
+  // the same with b.l = 0 (and a.l = 0)
+  inline DD ddSum(DD a, double b) {
+    const double s = a.h + b, v = s - a.h;
+    const double e = (a.h - (s - v)) + (b - v) + a.l;
+    const double h = s + e;
+    return DD{h, e - (h - s)};
+  }
+  inline DD ddMul(DD a, double b) {
+    const double h = a.h * b;
+    const double e = std::fma(a.h, b, -h) + a.l * b;
+    const double s = h + e;
+    return DD{s, e - (s - h)};
+  }
   inline DD ddOf(double x) { return DD{x, 0.0}; }
 
   // p(x) = x^3 - a2 x^2 + a1 x - a0 in double-double (x a double)
   struct Cubic { DD a2, a1, a0; };
   inline double cubicAt(const Cubic& c, double x) {
-    DD r = ddSum(ddOf(x), ddNeg(c.a2));
-    r = ddSum(ddMul(r, ddOf(x)), c.a1);
-    r = ddSum(ddMul(r, ddOf(x)), ddNeg(c.a0));
+    DD r = ddSum(ddNeg(c.a2), x);
+    r = ddSum(ddMul(r, x), c.a1);
+    r = ddSum(ddMul(r, x), ddNeg(c.a0));
     return r.h;
   }
 
   // characteristic polynomial of the mammillary part from the micro constants
   inline Cubic cubicOf(double k10, double k12, double k13, double k21, double k31) {
     Cubic c;
-    c.a2 = ddSum(ddSum(ddSum(ddOf(k10), ddOf(k12)), ddSum(ddOf(k13), ddOf(k21))), ddOf(k31));
-    const DD t1 = ddMul(ddOf(k21), ddSum(ddOf(k10), ddOf(k13)));
-    const DD t2 = ddMul(ddOf(k31), ddSum(ddOf(k10), ddOf(k12)));
-    c.a1 = ddSum(ddSum(t1, t2), ddMul(ddOf(k21), ddOf(k31)));
-    c.a0 = ddMul(ddMul(ddOf(k10), ddOf(k21)), ddOf(k31));
+    const DD s2 = ddSum(ddOf(k10), k12);
+    c.a2 = ddSum(ddSum(s2, ddSum(ddOf(k13), k21)), k31);
+    const DD t1 = ddMul(ddSum(ddOf(k10), k13), k21);
+    const DD t2 = ddMul(s2, k31);
+    c.a1 = ddSum(ddSum(t1, t2), ddMul(ddOf(k21), k31));
+    c.a0 = ddMul(ddMul(ddOf(k10), k21), k31);
     return c;
   }
 
@@ -116,10 +130,10 @@ namespace lck {
   // root and with one double-double value of p near it.  pos: p(hi) > 0 (the roots
   // interlace the rates, so the sign at the bracket end is known).  A double-double Newton
   // step whose successor would be below 1e-19 x ends the search without a second
-  // evaluation to confirm it.
-  inline double polish(const Cubic& c, double lo, double hi, bool pos) {
+  // evaluation to confirm it.  start: a guess of the root; the middle of the bracket if it is not in it.
+  inline double polish(const Cubic& c, double lo, double hi, bool pos, double start) {
     const double a2 = c.a2.h, a1 = c.a1.h, a0 = c.a0.h;
-    double x = 0.5 * (lo + hi);
+    double x = start > lo && start < hi ? start : 0.5 * (lo + hi);
     for (int it = 0; it < 200; ++it) {
       // far from the root p(x) in plain doubles (coefficients all positive: mag bounds
       // its rounding error by about 1e-15 mag); the double-double value only near it
@@ -139,12 +153,21 @@ namespace lck {
     return x;
   }
 
-  // the roots interlace the peripheral rates: l1 <= kmin <= l2 <= kmax <= l3
+  // the largest root by the cosine formula, to rounding unless the two larger ones are close (NaN: no guess)
+  inline double cubicTop(const Cubic& c) {
+    const double m = c.a2.h / 3.0, q = m * m - c.a1.h / 3.0, s = std::sqrt(q);
+    const double w = (m * (m * m - 0.5 * c.a1.h) + 0.5 * c.a0.h) / (q * s);
+    return m + 2.0 * s * std::cos(std::acos(w > 1.0 ? 1.0 : (w < -1.0 ? -1.0 : w)) / 3.0);
+  }
+
+  // the roots interlace the peripheral rates: l1 <= kmin <= l2 <= kmax <= l3.  The largest one leaves the sum
+  // and the product of the others, positive terms again, so every search starts next to its root
   inline void cubicRoots(const Cubic& c, double k21, double k31, double *r) {
     double lo = std::fmin(k21, k31), hi = std::fmax(k21, k31);
-    r[0] = polish(c, 0.0, lo, true);
-    r[1] = polish(c, lo, hi, false);
-    r[2] = polish(c, hi, c.a2.h, true);
+    r[2] = polish(c, hi, c.a2.h, true, cubicTop(c));
+    const double p = c.a0.h / r[2], s = (c.a1.h - p) / r[2], d = s * s - 4.0 * p;
+    r[1] = polish(c, lo, hi, false, 0.5 * (s + (d > 0.0 ? std::sqrt(d) : 0.0)));
+    r[0] = polish(c, 0.0, lo, true, p / r[1]);
     if (r[2] - r[0] < 1e-6 * r[2]) {  // three nearly equal roots are only right in their sum: keep that exact
       const DD e = ddSum(c.a2, ddNeg(ddSum(ddSum(ddOf(r[0]), ddOf(r[1])), ddOf(r[2]))));
       for (int i = 0; i < 3; ++i) r[i] += e.h / 3.0;
