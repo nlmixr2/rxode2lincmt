@@ -110,8 +110,9 @@ struct lcSim {
   bool lhsInSolve = false;
   // what that pass runs at row i; empty for the value call alone
   std::function<void(int)> lhsRow;
-  // calls between the advance to row i and its dose; empty for none
-  std::function<void(int)> pushedRow;
+  // the calls between the advance to a row and its dose, and their results; no rows for none
+  IntegerMatrix pushedCall;
+  NumericMatrix pushedOut;
   std::vector<int> ix, evid, idose;
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
   int extraEvid = 0;
@@ -298,14 +299,19 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
-  // the value call and `calls` at record i as at a dose rxode2 pushed itself;
-  // NA at a steady state, which is no such dose
-  void pushedCalls(int i, const IntegerMatrix &calls, NumericMatrix &out) {
+  void setupPushed(bool pushed, const IntegerMatrix &calls) {
+    pushedCall = calls;
+    pushedOut = NumericMatrix(pushed ? n : 0, 1 + calls.nrow());
+  }
+
+  // the value call and pushedCall at record i as at a dose rxode2 pushed
+  // itself; NA at a steady state, which is no such dose
+  void pushedRow(int i) {
     const bool skip = ss[i] != 0;
     ind.idx = -1;
-    out(i, 0) = skip ? NA_REAL : call(i, -1, useB ? -1 : 0);
-    for (int k = 0; k < calls.nrow(); k++) {
-      out(i, 1 + k) = skip ? NA_REAL : call(i, calls(k, 0), useB ? calls(k, 1) : 0);
+    pushedOut(i, 0) = skip ? NA_REAL : call(i, -1, useB ? -1 : 0);
+    for (int k = 0; k < pushedCall.nrow(); k++) {
+      pushedOut(i, 1 + k) = skip ? NA_REAL : call(i, pushedCall(k, 0), useB ? pushedCall(k, 1) : 0);
     }
     ind.idx = i;
   }
@@ -317,7 +323,7 @@ struct lcSim {
     ind.idx = i;
     bool ssInf = setupSs(i, yp);
     if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
-    if (pushedRow) pushedRow(i);
+    if (pushedOut.nrow() > 0) pushedRow(i);
     if (!ssInf) applyDose(i, yp, false);
     if (lhsInSolve) {
       ind._rxFlag = 11;
@@ -490,8 +496,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.setupStructs(sensType, ndiff, sensPhi, lagMask, originMask);
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
   NumericMatrix callOut(n, calls.nrow()), state(n, sim.neq);
-  NumericMatrix pushedOut(pushed ? n : 0, 1 + calls.nrow());
-  if (pushed) sim.pushedRow = [&](int i) { sim.pushedCalls(i, calls, pushedOut); };
+  sim.setupPushed(pushed, calls);
   sim.bind();
   if (useB && !linCmtSensIsAD(sensType)) {
     // rxode2's step-size setup starts with a base solve with linH zeroed,
@@ -507,7 +512,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.state(state);
   sim.unbind();
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
-                      _["calls"] = callOut, _["pushed"] = pushedOut);
+                      _["calls"] = callOut, _["pushed"] = sim.pushedOut);
 }
 
 // linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's default stride (no -39)
