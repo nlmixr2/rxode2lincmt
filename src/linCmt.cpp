@@ -3259,6 +3259,7 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
         linCmtBbody(lcb, wsp, rx, ind, id, idx, _t, ncmt, oral0, -1, -1, trans,
                     p1, v1, p2, p3, p4, p5, ka);
       }
+      wsp.memoFlag = IND(ind, _rxFlag); // as a value call's memo hit
       if (wsp.liteIdx == idx) {
         linCmtBliteRestore(lcb, wsp, ind, op, idx, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
       }

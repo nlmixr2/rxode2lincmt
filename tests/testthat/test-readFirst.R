@@ -86,6 +86,9 @@ test_that("a sentinel between the value and a read leaves the read on the value'
     .calls <- rbind(c(-1L, -1L), c(.sentinel, 0L), c(0L, -2L))
     .b <- .hsRun(.ev, .hsPar(1L, 0L), 1L, 0L, useB = TRUE, calls = .calls, readFirst = TRUE)
     expect_equal(.b$solveCalls[, 3], 20 * .b$solveCalls[, 1])
+    # without the value call the reads are the same
+    .r <- .hsRun(.ev, .hsPar(1L, 0L), 1L, 0L, useB = TRUE, calls = .calls[-1, ], readFirst = TRUE)
+    expect_identical(.r$solveCalls, .b$solveCalls[, -1])
   }
 })
 
