@@ -2733,6 +2733,16 @@ static inline bool linCmtBoriginTied(rx_solving_options_ind *ind, int which1,
     IND(ind, _rxFlag) == 11 && IND(ind, linCmtOriginIdx) != idx;
 }
 
+// The seeded flag of a re-queried row: the origin slot's seeded entry.
+static inline int linCmtBoriginSeededOf(const double *origin, int mOrig) {
+  return (origin == NULL) ? 0 : (int)origin[mOrig*RX_LINCMT_ORIGIN_MAX];
+}
+
+// A re-queried row that was never seeded and fits the unsolved buffers.
+static inline bool linCmtBoriginReseedNeeded(bool reQuery, int seeded, int mOrig) {
+  return reQuery && seeded == 0 && mOrig > 0 && mOrig <= RX_LINCMT_ORIGIN_MAX;
+}
+
 static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind,
                                         rx_solving_options *op, int ndiff, int idx,
                                         int ncmt, int oral0, int which1, int which2,
@@ -2747,17 +2757,15 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
   const double *origin = reQuery ?
     linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(mOrig), 0) :
     IND(ind, linCmtOriginOut);
-  int seeded = IND(ind, linCmtOriginOutSeeded);
-  if (reQuery) {
-    seeded = (origin == NULL) ? 0 : (int)origin[mOrig*RX_LINCMT_ORIGIN_MAX];
-  }
+  int seeded = reQuery ? linCmtBoriginSeededOf(origin, mOrig) :
+    IND(ind, linCmtOriginOutSeeded);
   // the initial-amount propagator (which1 = -11), as the decomposition
   const double *P = reQuery ?
     (origin == NULL ? NULL : origin + RX_LINCMT_ORIGIN_SLOTP(mOrig)) :
     linCmtBindGet(ind).originPOut;
   double unsolved[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
   double unsolvedP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
-  if (reQuery && seeded == 0 && mOrig > 0 && mOrig <= RX_LINCMT_ORIGIN_MAX) {
+  if (linCmtBoriginReseedNeeded(reQuery, seeded, mOrig)) {
     linCmtBoriginReseed(ind, op, idx, mOrig, tied, unsolved, unsolvedP,
                         origin, P, seeded, rate);
   }
