@@ -47,13 +47,19 @@
 #' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 #'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 #'   send it
+#' @param pushed 1 to also evaluate the model at each record after the
+#'   first without a steady state as rxode2 does for a dose it pushed itself (`ind->idx` = -1),
+#'   between the advance to the record and the record's dose; 2 for the same in
+#'   the second of two solves, without the calc_lhs pass at each record; 0 for not
 #' @return list with `val` (solve pass value per record), `lhs` (output pass
-#'   value), `state` (solve buffer, one row per record) and `calls` (output
-#'   pass results of `calls`, one row per record)
+#'   value), `state` (solve buffer, one row per record), `calls` (output
+#'   pass results of `calls`, one row per record) and `pushed` (with `pushed`,
+#'   the value and the results of `calls` of those evaluations, one row per
+#'   record)
 #' @keywords internal
 #' @export
-.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni) {
-    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni)
+.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, pushed) {
+    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, pushed)
 }
 
 #' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)
