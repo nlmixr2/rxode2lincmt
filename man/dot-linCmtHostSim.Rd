@@ -31,7 +31,8 @@
   forwardMax,
   inits,
   opInits,
-  hostIni
+  hostIni,
+  readFirst
 )
 }
 \arguments{
@@ -96,6 +97,9 @@ rxode2's \code{u_inis()} leaves in \code{ind->solve} and copies to
 \item{hostIni}{\code{FALSE} to leave rxode2's \code{ind->linCmtIni} accessor
 (\code{.rxode2ptrs()} slot 121) unbound, as with an rxode2 that does not
 send it}
+
+\item{readFirst}{\code{TRUE} to make \code{calls} before the value call instead of
+after it, in the solve as well (a model that reads a derivative first)}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass

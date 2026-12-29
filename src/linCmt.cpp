@@ -312,6 +312,9 @@ typedef struct linCmtBind_s {
   int memoIdx = -1, memoFlag = -1, memoDoSS = -1, memoHpar = -9;
   double memoT = 0.0, memoH = 0.0, memoHV = 0.0, memoVal = 0.0;
   double memoArgs[7] = {0, 0, 0, 0, 0, 0, 0};
+  // A sentinel ran since the memo was stored: the next value call computes
+  // the row again, but the reads still find it standing (linCmtBrowStands).
+  bool memoDrop = false;
   // Second-order history (diffHess models), per record idx: the m amount Hessians
   // (m*n*n, the quadratic carry for the next record) then the central
   // concentration Hessian (n*n).  Filled on each solved row, read back on
@@ -2619,7 +2622,8 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
 }
 
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
-// the -1,-1 solve for this row has already run.  Returns false for a
+// the -1,-1 solve for this row has already run (linCmtBbody() runs it for a
+// model that reads first).  Returns false for a
 // combination no sentinel handles, in which case linCmtB() falls through
 // to the ordinary solve path.
 static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
@@ -2632,7 +2636,7 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // A dose-time/carry sentinel may touch lc state between value calls;
   // pure reads (above) do not.  Drop the last-row value memo either way --
   // correctness over a lost short-circuit.
-  wsp.memoIdx = -1;
+  wsp.memoDrop = true;
   if (which1 == -3) {
     // idx already solved -> a re-query (e.g. the output pass) where
     // ind->InfusionRate has since been cleared/moved on; use the cached rate.
@@ -3017,6 +3021,7 @@ static inline void linCmtBmemoStore(linB_t &lcb, linCmtBind &wsp,
   wsp.memoArgs[3] = p3; wsp.memoArgs[4] = p4; wsp.memoArgs[5] = p5;
   wsp.memoArgs[6] = ka;
   wsp.memoVal = val;
+  wsp.memoDrop = false;
   lcb.memoOwner = &wsp;
 }
 
@@ -3174,6 +3179,34 @@ static double linCmtBrow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   return val;
 }
 
+// The last-row value memo test of linCmtB(): every input the value depends on, bitwise.
+static inline bool linCmtBmemoArgs(const linCmtBind &wsp, double p1, double v1, double p2,
+                                   double p3, double p4, double p5, double ka) {
+  return linCmtSameBits(wsp.memoArgs[0], p1) && linCmtSameBits(wsp.memoArgs[1], v1) &&
+    linCmtSameBits(wsp.memoArgs[2], p2) && linCmtSameBits(wsp.memoArgs[3], p3) &&
+    linCmtSameBits(wsp.memoArgs[4], p4) && linCmtSameBits(wsp.memoArgs[5], p5) &&
+    linCmtSameBits(wsp.memoArgs[6], ka);
+}
+// Whether the row the call asks for stands in this thread slot
+static inline bool linCmtBrowStands(const linB_t &lcb, const linCmtBind &wsp,
+                                    rx_solving_options_ind *ind, int idx, double _t,
+                                    double p1, double v1, double p2, double p3,
+                                    double p4, double p5, double ka) {
+  return lcb.memoOwner == &wsp && wsp.memoIdx == idx && linCmtSameBits(wsp.memoT, _t) &&
+    (wsp.memoFlag == IND(ind, _rxFlag) || IND(ind, _rxFlag) == 11) &&
+    wsp.memoDoSS == (int)IND(ind, doSS) &&
+    wsp.memoHpar == IND(ind, linCmtHparIndex) &&
+    linCmtSameBits(wsp.memoH, IND(ind, linCmtH)) &&
+    linCmtSameBits(wsp.memoHV, IND(ind, linCmtHV)) &&
+    linCmtBmemoArgs(wsp, p1, v1, p2, p3, p4, p5, ka);
+}
+
+// Whether a call uses the row's fx/J/Jg: all but the transition, carry and
+// per-origin sentinels (which1 = -4 .. -11), which keep their own state.
+static inline bool linCmtBusesRow(int which1) {
+  return which1 > -4 || which1 < -11;
+}
+
 // linCmtB() past the value memo: sentinels and reads, a reshape, the thin
 // value path and the row solve.  Kept out of line so the memo hit -- most of
 // the calls a fit makes -- does not pay this frame.
@@ -3187,6 +3220,13 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
   // the subject's first record starts a solve: the last one's rates are stale
   if (idx == 0) wsp.rateIdx = -1;
   if (which1 != -1 || which2 != -1) {
+    if (linCmtBusesRow(which1) &&
+        (!lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff)) ||
+         !linCmtBrowStands(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka))) {
+      // read before the row's value (rxode2lincmt#108): take the value first
+      linCmtBbody(lcb, wsp, rx, ind, id, idx, _t, ncmt, oral0, -1, -1, trans,
+                  p1, v1, p2, p3, p4, p5, ka);
+    }
     if (wsp.liteIdx == idx) {
       linCmtBliteRestore(lcb, wsp, ind, op, idx, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
     }
@@ -3218,27 +3258,6 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
                                  int which1, int which2, int trans,
                                  double p1, double v1, double p2, double p3,
                                  double p4, double p5, double ka);
-
-// The last-row value memo test of linCmtB(): every input the value depends on, bitwise.
-static inline bool linCmtBmemoArgs(const linCmtBind &wsp, double p1, double v1, double p2,
-                                   double p3, double p4, double p5, double ka) {
-  return linCmtSameBits(wsp.memoArgs[0], p1) && linCmtSameBits(wsp.memoArgs[1], v1) &&
-    linCmtSameBits(wsp.memoArgs[2], p2) && linCmtSameBits(wsp.memoArgs[3], p3) &&
-    linCmtSameBits(wsp.memoArgs[4], p4) && linCmtSameBits(wsp.memoArgs[5], p5) &&
-    linCmtSameBits(wsp.memoArgs[6], ka);
-}
-static inline bool linCmtBmemoHit(const linB_t &lcb, const linCmtBind &wsp,
-                                  rx_solving_options_ind *ind, int idx, double _t,
-                                  double p1, double v1, double p2, double p3,
-                                  double p4, double p5, double ka) {
-  return lcb.memoOwner == &wsp && wsp.memoIdx == idx && linCmtSameBits(wsp.memoT, _t) &&
-    (wsp.memoFlag == IND(ind, _rxFlag) || IND(ind, _rxFlag) == 11) &&
-    wsp.memoDoSS == (int)IND(ind, doSS) &&
-    wsp.memoHpar == IND(ind, linCmtHparIndex) &&
-    linCmtSameBits(wsp.memoH, IND(ind, linCmtH)) &&
-    linCmtSameBits(wsp.memoHV, IND(ind, linCmtHV)) &&
-    linCmtBmemoArgs(wsp, p1, v1, p2, p3, p4, p5, ka);
-}
 
 extern "C" double linCmtB(rx_solve *rx, int id,
                           double _t, int linCmt,
@@ -3290,7 +3309,8 @@ extern "C" double linCmtB(rx_solve *rx, int id,
     // the solve (or its calc_lhs pass) memoised.  The row's
     // fx/J/Jg live with the thread slot, so the hit also needs this slot to
     // hold this individual's row.
-    if (linCmtBmemoHit(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
+    if (!wsp.memoDrop &&
+        linCmtBrowStands(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
       lcBump(linCmtMemoHitN);
       return wsp.memoVal;
     }

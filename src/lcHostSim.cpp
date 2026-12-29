@@ -108,6 +108,8 @@ struct lcSim {
   bool hostIni = true;
   // rxode2's calc_lhs pass at each row of the solve, after the row's event
   bool lhsInSolve = false;
+  // calls the model makes before each value call of the solve (none: 0 rows)
+  IntegerMatrix before;
   // what that pass runs at row i; empty for the value call alone
   std::function<void(int)> lhsRow;
   std::vector<int> ix, evid, idose;
@@ -135,6 +137,12 @@ struct lcSim {
     return linCmtA(prx, 0, t[i], 0, ncmt, oral0, which1, trans,
                    theta(i, 0), theta(i, 1), theta(i, 2), theta(i, 3),
                    theta(i, 4), theta(i, 5), theta(i, 6));
+  }
+
+  // the model's value call, after any calls it makes before it
+  double value(int i) {
+    for (int k = 0; k < before.nrow(); k++) call(i, before(k, 0), before(k, 1));
+    return call(i, -1, useB ? -1 : 0);
   }
 
   // the record's dose, as rxode2's handle_evid() applies it
@@ -290,7 +298,7 @@ struct lcSim {
       ind.linCmtHparIndex = hPar;
       ind.linCmtH = hStep;
     }
-    val[i] = call(i, -1, useB ? -1 : 0);
+    val[i] = value(i);
     ind.linCmtHparIndex = -2;
     ind.linCmtH = NA_REAL;
     std::copy(save.begin(), save.begin() + neq, yp);
@@ -309,7 +317,7 @@ struct lcSim {
       if (lhsRow) {
         lhsRow(i);
       } else {
-        call(i, -1, useB ? -1 : 0);
+        value(i);
       }
       ind._rxFlag = 1;
     }
@@ -340,11 +348,12 @@ struct lcSim {
     bool hasVal = callVal.nrow() == n && callVal.ncol() == calls.nrow();
     for (int i = 0; i < n; i++) {
       ind.idx = i;
-      lhs[i] = call(i, -1, useB ? -1 : 0);
+      if (before.nrow() == 0) lhs[i] = value(i);
       for (int k = 0; k < calls.nrow(); k++) {
         callOut(i, k) = call(i, calls(k, 0), useB ? calls(k, 1) : 0,
                              hasVal ? callVal(i, k) : NA_REAL);
       }
+      if (before.nrow() != 0) lhs[i] = value(i);
     }
   }
 
@@ -431,6 +440,8 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 //'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 //'   send it
+//' @param readFirst `TRUE` to make `calls` before the value call instead of
+//'   after it, in the solve as well (a model that reads a derivative first)
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
 //'   value), `state` (solve buffer, one row per record) and `calls` (output
 //'   pass results of `calls`, one row per record)
@@ -444,7 +455,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                    IntegerVector ss, NumericVector ssTau, NumericVector ssVar,
                    IntegerVector ssCmt, int lagMask, int originMask, int hPar,
                    double hStep, int forwardMax, NumericVector inits,
-                   NumericVector opInits, bool hostIni) {
+                   NumericVector opInits, bool hostIni, bool readFirst) {
   int n = t.size();
   int m = ncmt + oral0;
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
@@ -458,6 +469,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.theta = theta; sim.ss = ss; sim.ssTau = ssTau; sim.ssVar = ssVar; sim.ssCmt = ssCmt;
   sim.n = n; sim.ncmt = ncmt; sim.oral0 = oral0; sim.trans = trans; sim.m = m;
   sim.useB = useB; sim.hPar = hPar; sim.hStep = hStep;
+  if (readFirst && useB) sim.before = calls;
   sim.forwardMax = forwardMax;
   // the state width: amounts, then (linCmtB) their sensitivities
   sim.neq = useB ? (m + ncmt*(2*ncmt + oral0) + oral0) : m;

@@ -66,6 +66,10 @@
 
 ## Bug fixes
 
+- A model that read a `linCmtB()` derivative or amount before the value
+  (`which1 = -1`) crashed R, or read what another solve had left there.  The
+  read now takes the row's value first (#108).
+
 - The eta-space carry (`linCmtB()` `which1 = -30 .. -39`) read the wrong
   derivatives from the first record after an infusion's stop when a parameter
   changed within the subject: the rate cache for the stop row was overwritten
