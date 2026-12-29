@@ -56,6 +56,25 @@
     .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni)
 }
 
+#' Solve one synthetic subject again at other event times (test hook)
+#'
+#' As [.linCmtHostSim()] with linCmtB(), for boluses into a model that lags
+#' the depot and the central compartment: the subject is solved at the times
+#' `t0`, then again at `t`, as an estimator does when a lag changes.
+#'
+#' @param t0,t record times of the two solves (each sorted)
+#' @param doseCmt,doseAmt,theta,ncmt,calls as for [.linCmtHostSim()]
+#' @param resetAt record (from 1) that is an EVID 3 reset, 0 for none
+#' @param ssAt record (from 1) that is a steady-state depot bolus (interval
+#'   24), 0 for none: in closed form in the first solve, iterated in the second
+#' @return list of the results of `calls` in the second solve: `out` from the
+#'   output pass, `live` from the solve's own calc_lhs pass
+#' @keywords internal
+#' @export
+.linCmtHostResolve <- function(t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt, ssAt) {
+    .Call(`_rxode2lincmt_linCmtHostResolve`, t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt, ssAt)
+}
+
 #' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)
 #'
 #' Solves the subject as `.linCmtHostSim()` does (linCmtB(), AD Jacobian),

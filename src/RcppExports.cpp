@@ -48,6 +48,25 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// linCmtHostResolve
+List linCmtHostResolve(NumericVector t0, NumericVector t, IntegerVector doseCmt, NumericVector doseAmt, NumericMatrix theta, int ncmt, IntegerMatrix calls, int resetAt, int ssAt);
+RcppExport SEXP _rxode2lincmt_linCmtHostResolve(SEXP t0SEXP, SEXP tSEXP, SEXP doseCmtSEXP, SEXP doseAmtSEXP, SEXP thetaSEXP, SEXP ncmtSEXP, SEXP callsSEXP, SEXP resetAtSEXP, SEXP ssAtSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type t0(t0SEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type t(tSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type doseCmt(doseCmtSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type doseAmt(doseAmtSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type theta(thetaSEXP);
+    Rcpp::traits::input_parameter< int >::type ncmt(ncmtSEXP);
+    Rcpp::traits::input_parameter< IntegerMatrix >::type calls(callsSEXP);
+    Rcpp::traits::input_parameter< int >::type resetAt(resetAtSEXP);
+    Rcpp::traits::input_parameter< int >::type ssAt(ssAtSEXP);
+    rcpp_result_gen = Rcpp::wrap(linCmtHostResolve(t0, t, doseCmt, doseAmt, theta, ncmt, calls, resetAt, ssAt));
+    return rcpp_result_gen;
+END_RCPP
+}
 // linCmtEtaCarrySim
 List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt, NumericVector doseRate, NumericMatrix theta, int ncmt, int oral0, int trans, List passes);
 RcppExport SEXP _rxode2lincmt_linCmtEtaCarrySim(SEXP tSEXP, SEXP doseCmtSEXP, SEXP doseAmtSEXP, SEXP doseRateSEXP, SEXP thetaSEXP, SEXP ncmtSEXP, SEXP oral0SEXP, SEXP transSEXP, SEXP passesSEXP) {
