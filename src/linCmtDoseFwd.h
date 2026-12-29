@@ -105,7 +105,7 @@ static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   double val[16];
   d.m = m; d.n = 0;
   d.ind = ind; d.oral = oral; d.dirs = 0; d.moded = false;
-  const int mask = OPT(op, linCmtOriginMask) >> 8;
+  const int mask = linCmtFwdLanes(ind, op, m);
   for (int l = 0; l < 4 * m; ++l) {
     if ((mask & (1 << l)) == 0) continue;
     val[d.n] = l % 4 == lck::DOSE_F ? 1.0 : 0.0;
