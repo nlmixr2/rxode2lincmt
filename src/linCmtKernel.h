@@ -474,6 +474,18 @@ namespace lck {
     d.ix[5 * i + j] = 1.0 / df;
     return true;
   }
+  // gapPair() for every j > i below node z; false when some pair is too close
+  inline bool gapRow(Disp<double>& d, const double* x, int i, int z, int a, double& gap, double& gapA) {
+    for (int j = i + 1; j < z; ++j)
+      if (!gapPair(d, x, i, j, a, gap, gapA)) return false;
+    return true;
+  }
+  // The nodes of gapTable(): the rates, -ka (if oral) and 0 at index z
+  inline void gapNodes(const Disp<double>& d, double* x, int nc, int a, int z) {
+    for (int i = 0; i < nc; ++i) x[i] = d.x[i];
+    if (a > 0) x[a] = d.xa;
+    x[z] = 0.0;
+  }
   // Values, in one pass over the pairs of nodes (the rates, -ka, last 0): Disp::ix, the smallest distances and
   // the fastest rates.  Disp::sep: every node differs from every other one by a tenth of the larger of the two,
   // so differences of exponentials keep their digits.  Plain comparisons: fmin() and fmax() are calls
@@ -481,9 +493,7 @@ namespace lck {
     if (d.sgn || d.close) return;
     const int nc = d.mc.ncmt, a = d.mc.oral ? nc : -1, z = nc + d.mc.oral;  // the indices of -ka and 0
     double x[5];
-    for (int i = 0; i < nc; ++i) x[i] = d.x[i];
-    if (a > 0) x[a] = d.xa;
-    x[z] = 0.0;
+    gapNodes(d, x, nc, a, z);
     double fast = 0.0, fastD = 0.0, gap = INFINITY, gapA = INFINITY, gapZ = INFINITY;  // gapZ: to the node 0
     for (int i = 0; i < z; ++i) {
       const double ai = std::fabs(x[i]);
@@ -493,8 +503,7 @@ namespace lck {
       if (ai < gapZ) gapZ = ai;
       if (i == a && ai < gapA) gapA = ai;
       d.ix[5 * i + z] = 1.0 / x[i];
-      for (int j = i + 1; j < z; ++j)
-        if (!gapPair(d, x, i, j, a, gap, gapA)) return;
+      if (!gapRow(d, x, i, z, a, gap, gapA)) return;
     }
     d.sep = true;
     d.fast = fast;
