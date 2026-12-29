@@ -33,7 +33,7 @@
   inits = numeric(0),
   opInits = numeric(0),
   hostIni = TRUE,
-  pushed = FALSE
+  pushed = 0L
 ) {
   .n <- nrow(ev)
   if (is.null(ss)) {
@@ -67,7 +67,7 @@
     as.double(inits),
     as.double(opInits),
     hostIni,
-    pushed
+    as.integer(pushed)
   )
 }
 

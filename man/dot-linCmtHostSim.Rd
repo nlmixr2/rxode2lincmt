@@ -98,9 +98,10 @@ rxode2's \code{u_inis()} leaves in \code{ind->solve} and copies to
 (\code{.rxode2ptrs()} slot 121) unbound, as with an rxode2 that does not
 send it}
 
-\item{pushed}{\code{TRUE} to also evaluate the model at each record after the
+\item{pushed}{1 to also evaluate the model at each record after the
 first without a steady state as rxode2 does for a dose it pushed itself (\code{ind->idx} = -1),
-between the advance to the record and the record's dose}
+between the advance to the record and the record's dose; 2 for the same in
+the second of two solves, without the calc_lhs pass at each record; 0 for not}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass

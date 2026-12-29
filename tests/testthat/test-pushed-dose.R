@@ -76,19 +76,13 @@ test_that("a pushed dose sees the doses given at its time", {
   expect_equal(.b$pushed[5, -1][.jac], .b$calls[5, .jac], tolerance = 1e-12)
 })
 
-test_that("a pushed dose before the first advance has the initial conditions' Hessians", {
-  .ev <- data.frame(time = c(0, 0, 1), cmt = c(0L, -1L, -1L), amt = c(100, 0, 0), rate = 0)
-  .h <- .hsRun(
-    .ev,
-    .hsPar(1L, 0L),
-    1L,
-    0L,
-    useB = TRUE,
-    ndiff = 255L,
-    calls = cbind(-21L, c(0L, 1L, 8L)),
-    pushed = TRUE
-  )
-  expect_equal(.h$pushed[2, 2:3], c(0, 0))
+test_that("a pushed dose before the first advance has no Hessians of the solve before", {
+  .ev <- data.frame(time = c(0, 0, 1, 4), cmt = c(0L, -1L, -1L, -1L), amt = c(100, 0, 0, 0), rate = 0)
+  .calls <- cbind(-21L, c(0L, 1L, 7L))
+  .h <- .hsRun(.ev, .hsPar(1L, 0L), 1L, 0L, useB = TRUE, ndiff = 255L, calls = .calls, pushed = 2L)
+  expect_true(all(.h$calls[4, ] != 0)) # what the first solve ended with
+  expect_equal(.h$pushed[2, -1], c(0, 0, 0))
+  expect_equal(.h$pushed[4, -1], .h$calls[4, ], tolerance = 1e-12)
 })
 
 test_that("a pushed dose steps no carry", {

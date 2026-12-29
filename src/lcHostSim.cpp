@@ -112,6 +112,7 @@ struct lcSim {
   std::function<void(int)> lhsRow;
   // the calls between the advance to a row and its dose, and their results; no rows for none
   IntegerMatrix pushedCall;
+  int nSolve = 1; // solves of the subject, one after the other
   NumericMatrix pushedOut;
   std::vector<int> ix, evid, idose;
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
@@ -299,9 +300,11 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
-  void setupPushed(bool pushed, const IntegerMatrix &calls) {
+  void setupPushed(int pushed, const IntegerMatrix &calls) {
+    lhsInSolve = pushed < 2;
+    nSolve = pushed == 2 ? 2 : 1;
     pushedCall = calls;
-    pushedOut = NumericMatrix(pushed ? n : 0, 1 + calls.nrow());
+    pushedOut = NumericMatrix(pushed > 0 ? n : 0, 1 + calls.nrow());
   }
 
   // the value call and pushedCall at record i as at a dose rxode2 pushed
@@ -348,10 +351,15 @@ struct lcSim {
     double xp = t[0];
     ind._rxFlag = 1;
     ind.solvedIdx = 0;
+    ind.linCmtAlast = NULL;
     for (int i = 0; i < n; i++) {
       solveRecord(i, xp, val);
       xp = t[i];
     }
+  }
+
+  void solveAll(NumericVector &val) {
+    for (int k = 0; k < nSolve; k++) solvePass(val);
   }
 
   // rxode2's output pass: the model re-runs on every solved record
@@ -452,9 +460,10 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 //'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 //'   send it
-//' @param pushed `TRUE` to also evaluate the model at each record after the
+//' @param pushed 1 to also evaluate the model at each record after the
 //'   first without a steady state as rxode2 does for a dose it pushed itself (`ind->idx` = -1),
-//'   between the advance to the record and the record's dose
+//'   between the advance to the record and the record's dose; 2 for the same in
+//'   the second of two solves, without the calc_lhs pass at each record; 0 for not
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
 //'   value), `state` (solve buffer, one row per record), `calls` (output
 //'   pass results of `calls`, one row per record) and `pushed` (with `pushed`,
@@ -470,7 +479,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                    IntegerVector ss, NumericVector ssTau, NumericVector ssVar,
                    IntegerVector ssCmt, int lagMask, int originMask, int hPar,
                    double hStep, int forwardMax, NumericVector inits,
-                   NumericVector opInits, bool hostIni, bool pushed) {
+                   NumericVector opInits, bool hostIni, int pushed) {
   int n = t.size();
   int m = ncmt + oral0;
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
@@ -491,7 +500,6 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.ini0.assign(inits.begin(), inits.end());
   sim.opIni0.assign(opInits.begin(), opInits.end());
   sim.hostIni = hostIni;
-  sim.lhsInSolve = true;
   sim.fillRecords();
   sim.setupStructs(sensType, ndiff, sensPhi, lagMask, originMask);
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
@@ -507,7 +515,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
     sim.h = hKeep;
     sim.freeInd();
   }
-  sim.solvePass(val);
+  sim.solveAll(val);
   sim.outputPass(calls, callVal, lhs, callOut);
   sim.state(state);
   sim.unbind();
