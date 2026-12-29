@@ -110,6 +110,8 @@ struct lcSim {
   bool lhsInSolve = false;
   // what that pass runs at row i; empty for the value call alone
   std::function<void(int)> lhsRow;
+  // calls between the advance to row i and its dose; empty for none
+  std::function<void(int)> pushedRow;
   std::vector<int> ix, evid, idose;
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
   int extraEvid = 0;
@@ -303,6 +305,11 @@ struct lcSim {
     ind.idx = i;
     bool ssInf = setupSs(i, yp);
     if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
+    if (pushedRow && ss[i] == 0) {
+      ind.idx = -1;
+      pushedRow(i);
+      ind.idx = i;
+    }
     if (!ssInf) applyDose(i, yp, false);
     if (lhsInSolve) {
       ind._rxFlag = 11;
@@ -431,9 +438,14 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 //'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 //'   send it
+//' @param pushed `TRUE` to also evaluate the model at each record without a
+//'   steady state as rxode2 does for a dose it pushed itself (`ind->idx` = -1),
+//'   between the advance to the record and the record's dose
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
-//'   value), `state` (solve buffer, one row per record) and `calls` (output
-//'   pass results of `calls`, one row per record)
+//'   value), `state` (solve buffer, one row per record), `calls` (output
+//'   pass results of `calls`, one row per record) and `pushed` (with `pushed`,
+//'   the value and the results of `calls` of those evaluations, one row per
+//'   record)
 //' @keywords internal
 //' @export
 // [[Rcpp::export(.linCmtHostSim)]]
@@ -444,7 +456,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                    IntegerVector ss, NumericVector ssTau, NumericVector ssVar,
                    IntegerVector ssCmt, int lagMask, int originMask, int hPar,
                    double hStep, int forwardMax, NumericVector inits,
-                   NumericVector opInits, bool hostIni) {
+                   NumericVector opInits, bool hostIni, bool pushed) {
   int n = t.size();
   int m = ncmt + oral0;
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
@@ -470,6 +482,16 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.setupStructs(sensType, ndiff, sensPhi, lagMask, originMask);
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
   NumericMatrix callOut(n, calls.nrow()), state(n, sim.neq);
+  NumericMatrix pushedOut(pushed ? n : 0, 1 + calls.nrow());
+  std::fill(pushedOut.begin(), pushedOut.end(), NA_REAL);
+  if (pushed) {
+    sim.pushedRow = [&](int i) {
+      pushedOut(i, 0) = sim.call(i, -1, useB ? -1 : 0);
+      for (int k = 0; k < calls.nrow(); k++) {
+        pushedOut(i, 1 + k) = sim.call(i, calls(k, 0), useB ? calls(k, 1) : 0);
+      }
+    };
+  }
   sim.bind();
   if (useB && !linCmtSensIsAD(sensType)) {
     // rxode2's step-size setup starts with a base solve with linH zeroed,
@@ -485,7 +507,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.state(state);
   sim.unbind();
   return List::create(_["val"] = val, _["lhs"] = lhs, _["state"] = state,
-                      _["calls"] = callOut);
+                      _["calls"] = callOut, _["pushed"] = pushedOut);
 }
 
 // linCmt.cpp's RX_LINCMT_ETA_MAX: the eta carry's default stride (no -39)

@@ -66,6 +66,13 @@
 
 ## Bug fixes
 
+- A model that reads a second derivative of `linCmt()` and also has an ODE
+  damaged the memory, and could abort R, when rxode2 applied a dose of its own
+  (such as the end of an `ss = 2` infusion).  The model evaluated at such a dose
+  was taken for a solved record, one before the start of the buffers.  Its value
+  and first derivatives were read there as well, also without second
+  derivatives; they now come from the amounts just solved (#99).
+
 - The eta-space carry (`linCmtB()` `which1 = -30 .. -39`) read the wrong
   derivatives from the first record after an infusion's stop when a parameter
   changed within the subject: the rate cache for the stop row was overwritten

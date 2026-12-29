@@ -1198,6 +1198,24 @@ int linCmtBThreadsSeen(bool reset) {
  * @author Matthew Fidler
  *
  */
+// Is the call for a dose rxode2 pushed itself (an infusion's end, addl, evid_())?
+// Its ind->idx is -1 - its place in the pool of such doses: no record, so nothing
+// kept per record may be read or written at it.
+static inline bool linCmtIsPushed(rx_solving_options_ind *ind, int idx) {
+  return idx < 0 && !IND(ind, doSS);
+}
+
+// The solved amounts of record idx.  For a pushed dose, those the last advance
+// ended with (rxode2 has just solved up to the dose's time), and before any
+// advance the initial ones.
+static inline const double *linCmtSolvedAmt(rx_solving_options_ind *ind, rx_solving_options *op,
+                                            int idx) {
+  if (idx >= 0) return getAdvan(idx);
+  if (IND(ind, linCmtAlast) != NULL) return IND(ind, linCmtSave);
+  if (_lcIndLinCmtIni != NULL) return _lcIndLinCmtIni(ind);
+  return OPT(op, inits) != NULL ? OPT(op, inits) + OPT(op, linOffset) : IND(ind, linCmtSave);
+}
+
 // linCmtA() past the restored-row fast path: model (re)setup, the
 // steady-state setters, the pointers and the row solve.  Kept out of line so
 // the restored rows -- the calc_lhs walks of every solved record -- do not pay
@@ -1251,7 +1269,7 @@ static LINCMT_NOINLINE double linCmtAbody(linA_t &lca, rx_solve *rx,
 
   // Here we restore the last solved value
   if (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) {
-    double *acur = getAdvan(idx);
+    const double *acur = linCmtSolvedAmt(ind, op, idx);
     if (which < 0) {
       lc.restoreFxTo(acur, fx);
       return lc.adjustF(fx, theta);
@@ -1342,7 +1360,7 @@ extern "C" double linCmtA(rx_solve *rx, int id,
   // copy.  Same arithmetic as restoreFxTo() + adjustF(fx, theta).
   if (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx &&
       lca.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) {
-    double *acur = getAdvan(idx);
+    const double *acur = linCmtSolvedAmt(ind, op, idx);
     if (which >= 0) return acur[which];
     linCmtFillTheta(lca.theta, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
     return acur[oral0] / lca.lc.getVc(lca.theta);
@@ -2587,7 +2605,7 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
                                         int trans,
                                         double p1, double v1, double p2, double p3,
                                         double p4, double p5, double ka) {
-  int reQuery = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
+  int reQuery = (idx >= 0 && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
   int mOrig = ncmt + oral0;
   const double *rate = reQuery ? linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
   const double *origin = reQuery ?
@@ -2636,7 +2654,7 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   if (which1 == -3) {
     // idx already solved -> a re-query (e.g. the output pass) where
     // ind->InfusionRate has since been cleared/moved on; use the cached rate.
-    const double *rate = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) ?
+    const double *rate = (idx >= 0 && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx) ?
       linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
     *out = linCmtBdoseTime(lcb.lc, lcb.fx, ind, op, rate, ncmt, oral0, which2,
                            trans, p1, v1, p2, p3, p4, p5, ka);
@@ -3209,6 +3227,41 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
                     p1, v1, p2, p3, p4, p5, ka);
 }
 
+// linCmtB() for a pushed dose (linCmtIsPushed()): rxode2 evaluates the model's
+// right-hand side there for the jumps of its event sensitivities.  It is no step
+// of the solve, so it advances and keeps nothing: the value and the reads come
+// from the amounts and the Jacobian just solved (the per-origin and dose-time
+// reads from the live state), and a call that would step a carry is NA.
+static LINCMT_NOINLINE double linCmtBpushed(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
+                                            rx_solving_options_ind *ind, int idx,
+                                            double _t, int ncmt, int oral0,
+                                            int which1, int which2, int trans,
+                                            double p1, double v1, double p2, double p3,
+                                            double p4, double p5, double ka) {
+  rx_solving_options *op = RXS(rx, op);
+  if (!lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) {
+    linCmtBsetModel(lcb, wsp, ncmt, oral0, trans, IND(ind, linSS), rx);
+  }
+  wsp.memoIdx = -1; // the slot no longer holds the memo's row
+  lcb.memoOwner = NULL;
+  Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> >
+    theta(getLinCmtDoubleAddr(lcb, linCmtBaddrTheta), lcb.lc.getNpars());
+  linCmtFillTheta(theta, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
+  lcb.lc.restoreFxTo(linCmtSolvedAmt(ind, op, idx), lcb.fx);
+  if (which1 == -1 && which2 == -1) {
+    return lcb.lc.adjustF(lcb.fx, theta, IND(ind, linCmtHV));
+  }
+  lcb.lc.restoreJacTo(IND(ind, linCmtSave), lcb.J);
+  lcb.jgStale = true;
+  double out = NA_REAL;
+  if (linCmtBread(lcb, which1, which2, &out)) return out;
+  if (which1 == -3 || (which1 <= -9 && which1 >= -11)) {
+    linCmtBquery(lcb, wsp, rx, ind, op, idx, _t, ncmt, oral0, which1, which2, trans,
+                 p1, v1, p2, p3, p4, p5, ka, &out);
+  }
+  return out;
+}
+
 // Second-order reads (see linCmtBhessStep), defined at the end of this file.
 static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
                               int which1, int which2);
@@ -3272,11 +3325,15 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 #pragma omp atomic write
     linCmtBThreadSeen[_tid] = 1;
   }
+  int idx = IND(ind, idx);
+  if (linCmtIsPushed(ind, idx)) {
+    return linCmtBpushed(lcb, wsp, rx, ind, idx, _t, ncmt, oral0, which1, which2, trans,
+                         p1, v1, p2, p3, p4, p5, ka);
+  }
   if (which1 <= -30 && which1 >= -39) {
     return linCmtBetaSentinel(rx, ind, wsp, _t, ncmt, oral0, which1, which2, trans,
                               p1, v1, p2, p3, p4, p5, ka);
   }
-  int idx = IND(ind, idx);
   if (which1 == -1 && which2 == -1 &&
       lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) {
     // Last-row value memo: the generated model executes this value call

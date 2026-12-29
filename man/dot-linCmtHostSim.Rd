@@ -31,7 +31,8 @@
   forwardMax,
   inits,
   opInits,
-  hostIni
+  hostIni,
+  pushed
 )
 }
 \arguments{
@@ -96,11 +97,17 @@ rxode2's \code{u_inis()} leaves in \code{ind->solve} and copies to
 \item{hostIni}{\code{FALSE} to leave rxode2's \code{ind->linCmtIni} accessor
 (\code{.rxode2ptrs()} slot 121) unbound, as with an rxode2 that does not
 send it}
+
+\item{pushed}{\code{TRUE} to also evaluate the model at each record without a
+steady state as rxode2 does for a dose it pushed itself (\code{ind->idx} = -1),
+between the advance to the record and the record's dose}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass
-value), \code{state} (solve buffer, one row per record) and \code{calls} (output
-pass results of \code{calls}, one row per record)
+value), \code{state} (solve buffer, one row per record), \code{calls} (output
+pass results of \code{calls}, one row per record) and \code{pushed} (with \code{pushed},
+the value and the results of \code{calls} of those evaluations, one row per
+record)
 }
 \description{
 Replays rxode2's linear-only solve loop on local stand-ins for its solver
