@@ -491,12 +491,18 @@ namespace lck {
     }
   }
 
+  // 1/a for a double (the same as stan::math::inv(double)); jets take stan::math::inv
+  inline double gapInv(double a) { return 1.0 / a; }
+  template <class T> T gapInv(const T& a) {
+    using stan::math::inv;
+    return inv(a);
+  }
+
   // Disp::ix, and Disp::sep for values
   template <class T> void gapTable(Disp<T>& d) {
     constexpr bool values = std::is_same<T, double>::value;
     if constexpr (InvDiv<T>::v || values) {
       if (d.sgn || (values && d.close)) return;
-      using stan::math::inv;
       const T *x[5];
       const T zero = 0.0;
       int n = 0;
@@ -509,7 +515,7 @@ namespace lck {
         gaps(d, x, n);
       }
       for (int i = 0; i < n; ++i)
-        for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
+        for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = gapInv(*x[i] - *x[j]);
     }
   }
 

@@ -20,6 +20,5 @@
 #' @export
 #' @keywords internal
 .linCmtCapabilities <- function() {
-  c("etaOrder1", "sameTimeObs", "adjSteadyState", "adjEvents",
-    if (.Call(`_rxode2lincmt_hasDoseRec`)) "doseSens")
+  c("etaOrder1", "sameTimeObs", "adjSteadyState", "adjEvents", if (.Call(`_rxode2lincmt_hasDoseRec`)) "doseSens")
 }
