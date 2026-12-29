@@ -1146,6 +1146,24 @@ int linCmtBThreadsSeen(bool reset) {
   return n;
 }
 
+// Is the call for a dose rxode2 pushed itself (an infusion's end, addl, evid_())?
+// Its ind->idx is -1 - its place in the pool of such doses: no record, so nothing
+// kept per record may be read or written at it.
+static inline bool linCmtIsPushed(rx_solving_options_ind *ind, int idx) {
+  return idx < 0 && !IND(ind, doSS);
+}
+
+// The solved amounts of record idx.  For a pushed dose, those the last advance
+// ended with (rxode2 has just solved up to the dose's time), and before any
+// advance the initial ones.
+static inline const double *linCmtSolvedAmt(rx_solving_options_ind *ind, rx_solving_options *op,
+                                            int idx) {
+  if (idx >= 0) return getAdvan(idx);
+  if (IND(ind, linCmtAlast) != NULL) return IND(ind, linCmtSave);
+  if (_lcIndLinCmtIni != NULL) return _lcIndLinCmtIni(ind);
+  return OPT(op, inits) != NULL ? OPT(op, inits) + OPT(op, linOffset) : IND(ind, linCmtSave);
+}
+
 /*
  *  linCmtA
  *
@@ -1198,24 +1216,6 @@ int linCmtBThreadsSeen(bool reset) {
  * @author Matthew Fidler
  *
  */
-// Is the call for a dose rxode2 pushed itself (an infusion's end, addl, evid_())?
-// Its ind->idx is -1 - its place in the pool of such doses: no record, so nothing
-// kept per record may be read or written at it.
-static inline bool linCmtIsPushed(rx_solving_options_ind *ind, int idx) {
-  return idx < 0 && !IND(ind, doSS);
-}
-
-// The solved amounts of record idx.  For a pushed dose, those the last advance
-// ended with (rxode2 has just solved up to the dose's time), and before any
-// advance the initial ones.
-static inline const double *linCmtSolvedAmt(rx_solving_options_ind *ind, rx_solving_options *op,
-                                            int idx) {
-  if (idx >= 0) return getAdvan(idx);
-  if (IND(ind, linCmtAlast) != NULL) return IND(ind, linCmtSave);
-  if (_lcIndLinCmtIni != NULL) return _lcIndLinCmtIni(ind);
-  return OPT(op, inits) != NULL ? OPT(op, inits) + OPT(op, linOffset) : IND(ind, linCmtSave);
-}
-
 // linCmtA() past the restored-row fast path: model (re)setup, the
 // steady-state setters, the pointers and the row solve.  Kept out of line so
 // the restored rows -- the calc_lhs walks of every solved record -- do not pay

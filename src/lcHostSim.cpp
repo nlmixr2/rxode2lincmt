@@ -298,6 +298,18 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
+  // the value call and `calls` at record i as at a dose rxode2 pushed itself;
+  // NA at a steady state, which is no such dose
+  void pushedCalls(int i, const IntegerMatrix &calls, NumericMatrix &out) {
+    const bool skip = ss[i] != 0;
+    ind.idx = -1;
+    out(i, 0) = skip ? NA_REAL : call(i, -1, useB ? -1 : 0);
+    for (int k = 0; k < calls.nrow(); k++) {
+      out(i, 1 + k) = skip ? NA_REAL : call(i, calls(k, 0), useB ? calls(k, 1) : 0);
+    }
+    ind.idx = i;
+  }
+
   // one record of the solve loop, entered from the previous record's time xp
   void solveRecord(int i, double xp, NumericVector &val) {
     double *yp = solve.data() + (size_t)i*neq;
@@ -305,11 +317,7 @@ struct lcSim {
     ind.idx = i;
     bool ssInf = setupSs(i, yp);
     if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
-    if (pushedRow && ss[i] == 0) {
-      ind.idx = -1;
-      pushedRow(i);
-      ind.idx = i;
-    }
+    if (pushedRow) pushedRow(i);
     if (!ssInf) applyDose(i, yp, false);
     if (lhsInSolve) {
       ind._rxFlag = 11;
@@ -483,15 +491,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);
   NumericMatrix callOut(n, calls.nrow()), state(n, sim.neq);
   NumericMatrix pushedOut(pushed ? n : 0, 1 + calls.nrow());
-  std::fill(pushedOut.begin(), pushedOut.end(), NA_REAL);
-  if (pushed) {
-    sim.pushedRow = [&](int i) {
-      pushedOut(i, 0) = sim.call(i, -1, useB ? -1 : 0);
-      for (int k = 0; k < calls.nrow(); k++) {
-        pushedOut(i, 1 + k) = sim.call(i, calls(k, 0), useB ? calls(k, 1) : 0);
-      }
-    };
-  }
+  if (pushed) sim.pushedRow = [&](int i) { sim.pushedCalls(i, calls, pushedOut); };
   sim.bind();
   if (useB && !linCmtSensIsAD(sensType)) {
     // rxode2's step-size setup starts with a base solve with linH zeroed,
