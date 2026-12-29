@@ -305,15 +305,18 @@ typedef struct linCmtBind_s {
   // generated model executes the value line from dydt, calc_lhs and the
   // output pass) returns the cached adjustF() result and leaves J/Jg/fx
   // standing for the reads.  Keyed on everything the value depends on;
-  // invalidated by a model reshape and by any carry/dose-time sentinel.
+  // invalidated by a model reshape.  The reads find their row with the same
+  // key (linCmtBrowStands()).
   // Row last served by the thin value path (fx + Vc only): J/Jg are stale
   // for that row until a call-form query lazily restores them.
   int liteIdx = -1;
   int memoIdx = -1, memoFlag = -1, memoDoSS = -1, memoHpar = -9;
   double memoT = 0.0, memoH = 0.0, memoHV = 0.0, memoVal = 0.0;
   double memoArgs[7] = {0, 0, 0, 0, 0, 0, 0};
-  // A sentinel ran since the memo was stored: the next value call computes
-  // the row again, but the reads still find it standing (linCmtBrowStands).
+  // the thread slot (linB_t) that holds the memo's row
+  const void *memoSlot = NULL;
+  // A sentinel ran since the memo was stored: a restored row's next value call
+  // restores it again (its event may have been applied since).
   bool memoDrop = false;
   // Second-order history (diffHess models), per record idx: the m amount Hessians
   // (m*n*n, the quadratic carry for the next record) then the central
@@ -2624,8 +2627,8 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
 // the -1,-1 solve for this row has already run (linCmtBbody() runs it for a
 // model that reads first).  Returns false for a
-// combination no sentinel handles, in which case linCmtB() falls through
-// to the ordinary solve path.
+// combination no sentinel handles, in which case linCmtB() returns the row's
+// value.
 static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                 rx_solving_options_ind *ind,
                                 rx_solving_options *op, int idx, double _t,
@@ -2633,9 +2636,9 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                 double p1, double v1, double p2, double p3,
                                 double p4, double p5, double ka, double *out) {
   if (linCmtBread(lcb, which1, which2, out)) return true;
-  // A dose-time/carry sentinel may touch lc state between value calls;
-  // pure reads (above) do not.  Drop the last-row value memo either way --
-  // correctness over a lost short-circuit.
+  // A dose-time/carry sentinel may touch lc state between value calls; pure
+  // reads (above) do not.  Either way the next value call restores its row
+  // again (linCmtBmemoHit()) -- correctness over a lost short-circuit.
   wsp.memoDrop = true;
   if (which1 == -3) {
     // idx already solved -> a re-query (e.g. the output pass) where
@@ -2960,6 +2963,12 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   return true;
 }
 
+// Whether a row restores the amounts the solve stored (already solved, or the
+// lhs pass) instead of advancing.
+static inline bool linCmtBrestores(rx_solving_options_ind *ind, int idx) {
+  return (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) || IND(ind, _rxFlag) == 11;
+}
+
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
 // the Jacobian.  ind->tprior is the prior solved time, ind->tout the time
@@ -2970,7 +2979,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                    double *a, const double *r, int ncmt, int oral0, int trans,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens) {
-  if ((!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) || IND(ind, _rxFlag) == 11) {
+  if (linCmtBrestores(ind, idx)) {
     lcBump(linCmtValRestN);
     double *acur = getAdvan(idx);
     lcb.lc.restoreJacTo(acur, lcb.J);
@@ -3022,6 +3031,7 @@ static inline void linCmtBmemoStore(linB_t &lcb, linCmtBind &wsp,
   wsp.memoArgs[6] = ka;
   wsp.memoVal = val;
   wsp.memoDrop = false;
+  wsp.memoSlot = &lcb;
   lcb.memoOwner = &wsp;
 }
 
@@ -3083,7 +3093,7 @@ static inline bool linCmtBliteOk(rx_solving_options_ind *ind,
                                  rx_solving_options *op, int idx) {
   return (IND(ind, linCmtAlast) == NULL || OPT(op, linCmtOriginMask) == 0) &&
     IND(ind, linCmtHparIndex) < -1 &&
-    ((!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) || IND(ind, _rxFlag) == 11);
+    linCmtBrestores(ind, idx);
 }
 
 static double linCmtBlite(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
@@ -3192,13 +3202,35 @@ static inline bool linCmtBrowStands(const linB_t &lcb, const linCmtBind &wsp,
                                     rx_solving_options_ind *ind, int idx, double _t,
                                     double p1, double v1, double p2, double p3,
                                     double p4, double p5, double ka) {
-  return lcb.memoOwner == &wsp && wsp.memoIdx == idx && linCmtSameBits(wsp.memoT, _t) &&
+  return lcb.memoOwner == &wsp && wsp.memoSlot == &lcb &&
+    wsp.memoIdx == idx && linCmtSameBits(wsp.memoT, _t) &&
     (wsp.memoFlag == IND(ind, _rxFlag) || IND(ind, _rxFlag) == 11) &&
     wsp.memoDoSS == (int)IND(ind, doSS) &&
     wsp.memoHpar == IND(ind, linCmtHparIndex) &&
     linCmtSameBits(wsp.memoH, IND(ind, linCmtH)) &&
     linCmtSameBits(wsp.memoHV, IND(ind, linCmtHV)) &&
     linCmtBmemoArgs(wsp, p1, v1, p2, p3, p4, p5, ka);
+}
+
+// Whether a value call is served from the memo.  After a sentinel a row that
+// restores is restored again; one still being solved is not solved again from
+// the same state, which the second-order history takes for a new solve.
+static inline bool linCmtBmemoHit(const linB_t &lcb, const linCmtBind &wsp,
+                                  rx_solving_options_ind *ind, int idx, double _t,
+                                  double p1, double v1, double p2, double p3,
+                                  double p4, double p5, double ka) {
+  return linCmtBrowStands(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka) &&
+    !(wsp.memoDrop && linCmtBrestores(ind, idx));
+}
+
+// Whether a read may use the row as it stands.  After a sentinel a row the
+// solve left is restored first, once, as the value call would.
+static inline bool linCmtBreadHit(const linB_t &lcb, const linCmtBind &wsp,
+                                  rx_solving_options_ind *ind, int idx, double _t,
+                                  double p1, double v1, double p2, double p3,
+                                  double p4, double p5, double ka) {
+  return linCmtBrowStands(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka) &&
+    !(wsp.memoDrop && wsp.memoFlag != IND(ind, _rxFlag));
 }
 
 // Whether a call uses the row's fx/J/Jg: all but the transition, carry and
@@ -3220,28 +3252,29 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
   // the subject's first record starts a solve: the last one's rates are stale
   if (idx == 0) wsp.rateIdx = -1;
   if (which1 != -1 || which2 != -1) {
-    if (linCmtBusesRow(which1) &&
-        (!lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff)) ||
-         !linCmtBrowStands(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka))) {
-      // read before the row's value (rxode2lincmt#108): take the value first
-      linCmtBbody(lcb, wsp, rx, ind, id, idx, _t, ncmt, oral0, -1, -1, trans,
-                  p1, v1, p2, p3, p4, p5, ka);
-    }
-    if (wsp.liteIdx == idx) {
-      linCmtBliteRestore(lcb, wsp, ind, op, idx, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
+    if (linCmtBusesRow(which1)) {
+      if (!lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff)) ||
+          !linCmtBreadHit(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
+        // read before the row's value (#108): take the value first
+        linCmtBbody(lcb, wsp, rx, ind, id, idx, _t, ncmt, oral0, -1, -1, trans,
+                    p1, v1, p2, p3, p4, p5, ka);
+      }
+      if (wsp.liteIdx == idx) {
+        linCmtBliteRestore(lcb, wsp, ind, op, idx, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
+      }
     }
     double out;
-    if (linCmtBquery(lcb, wsp, rx, ind, op, idx, _t, ncmt, oral0, which1, which2, trans,
-                     p1, v1, p2, p3, p4, p5, ka, &out)) {
-      return out;
-    }
-  } else if (!lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) {
+    // the sentinels that do not use the row are all answered, so it stands here
+    return linCmtBquery(lcb, wsp, rx, ind, op, idx, _t, ncmt, oral0, which1, which2, trans,
+                        p1, v1, p2, p3, p4, p5, ka, &out) ? out : wsp.memoVal;
+  }
+  if (!lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) {
     linCmtBsetModel(lcb, wsp, ncmt, oral0, trans, IND(ind, linSS), rx);
   } else {
     // linCmtB() already missed the value memo
     lcb.lc.setSsType(IND(ind, linSS));
   }
-  if (which1 == -1 && which2 == -1 && linCmtBliteOk(ind, op, idx)) {
+  if (linCmtBliteOk(ind, op, idx)) {
     return linCmtBlite(lcb, wsp, rx, ind, op, id, idx, _t, ncmt, oral0,
                        p1, v1, p2, p3, p4, p5, ka);
   }
@@ -3302,15 +3335,14 @@ extern "C" double linCmtB(rx_solve *rx, int id,
     // many times per row (compute phase and restore path alike); a repeat
     // with an identical key returns the cached result with J/Jg/fx left
     // standing for the reads.  The key covers every input the value
-    // depends on; sentinels and reshapes invalidate (see linCmtBquery /
+    // depends on; sentinels and reshapes invalidate (see linCmtBmemoHit /
     // linCmtBsetModel).  Doubles compare bitwise: rxode2 leaves
     // ind->linCmtH NaN on AD solves, which never equals itself.  The output pass
     // (_rxFlag 11) restores the amounts the solve stored, so it hits the row
     // the solve (or its calc_lhs pass) memoised.  The row's
     // fx/J/Jg live with the thread slot, so the hit also needs this slot to
     // hold this individual's row.
-    if (!wsp.memoDrop &&
-        linCmtBrowStands(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
+    if (linCmtBmemoHit(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
       lcBump(linCmtMemoHitN);
       return wsp.memoVal;
     }
