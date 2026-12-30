@@ -93,7 +93,10 @@
   X(ind, linCmtOriginSS, int, )                                              \
   X(ind, linCmtOriginHist, double*, )                                        \
   X(ind, linCmtOriginHistCap, int, )                                         \
-  X(ind, linCmtOriginHistW, int, )
+  X(ind, linCmtOriginHistW, int, ) \
+  X(ind, on, int*, ) /* 0: the compartment is turned off */ \
+  X(ind, all_times, double*, ) /* the records' times before alag() and f() */ \
+  X(ind, extraDoseTime, double*, )
 
 /* X(name, returnType, (argTypes)) */
 #define RXLC_HOST_FNS(X)                                                     \
