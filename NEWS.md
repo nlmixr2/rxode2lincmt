@@ -4,7 +4,50 @@
   rows keep the model's rates and coefficients per parameter set, and use direct formulas in the exponentials
   where the rates are well apart.
 
+## New features
+
+- A costate-sweep (adjoint) kernel on the one-kernel `linCmt()` solve: `linCmtAdjTape()` records one row per solved
+  interval, `linCmtAdjObs()` returns the first and the contracted second derivatives of the central amounts with
+  respect to the PK slots that carry an eta (what a FOCEi gradient needs) from one forward and one backward pass.
+  One to three compartments, with or without a depot, bolus and infusion doses, steady state.  The entries are
+  registered with `R_RegisterCCallable()`; nothing in the forward solve changes.  Reset, replace, multiply and
+  compartment-off records, doses into any compartment and several doses on one record are transposed.  A multiply
+  record scales by `f()` times its amount, as rxode2 applies it (from rxode2's `rxode2LinCmtDoseRec()`; without it
+  such a subject is refused).  Zero, equal and nearly equal rates (for example `q = 0`) are served in double-double
+  arithmetic by the same sweep.
+- `linCmtAdjObs()`, repaired: a fixed modeled `f()` beside dose parameters is the one the solve applied (such
+  subjects were refused); the Hessian during a depot infusion with central turned off was wrong; a reset right after
+  a steady state.  Refused by name (`why = 4`): a peripheral compartment that is fed and returns nothing (`k21 = 0`
+  or `k31 = 0`) at a steady state or with central turned off, a steady state with `tau <= 0`, and close rates with
+  `k10 < 0`.  The forward solve with central turned off and `k21 = 0` no longer gives `NaN`.
+
+- `linCmtAdjObs()` serves two more steady states: an infusion into the depot next to a central rate (the steady state
+  of the depot's rate alone, as in the forward solve), and one that rxode2 iterates because the dose is zero or
+  negative.  A steady state whose amounts are not those of its closed form is refused (`why = 4`) (#74).
+
+- `linCmtAdjObs()` takes bioavailability, lag time, rate and duration of a dose as more parameters next to the slots
+  (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).
+
+- The depot and central compartments of a `linCmt()` model can be turned off (`EVID = 2`, negative `cmt`).  While one is
+  off its amount is held and nothing flows out of or into it, as in the same model written as ODEs; values and
+  sensitivities are exact.  It needs an rxode2 that gives `ind->on` to rxode2lincmt.
+  `linCmtAdjObs()` and `linCmtThird()` serve them too.  `linCmtAdjObs()` also serves a reset in a model with `cmt(0)`
+  (its derivatives were silently wrong) and initial amounts beside dose parameters (were refused).
+
+- `linCmtB(which1 = -16)` gives the sensitivity of a `linCmt()` model to every modeled `f()`, `alag()`, `rate()` and
+  `dur()` at every kind of dosing record: bolus, infusions, overlapping infusions, replace, multiply, reset and steady
+  state (`ss = 1`, `2`, `3` and constant infusions).  Those of `rate()` and `dur()` did not exist, and that of `f()` was
+  wrong for infusions given by their rate.  It needs an rxode2 that has `rxode2LinCmtDoseRec()`; see
+  `.linCmtCapabilities()`.
+
 ## Performance
+
+- The lag reads of `linCmtB()` (`which1 = -3`, `-9`, `-12` to `-14`) are no
+  longer `NA` for a regimen with a steady-state infusion (`ss = 1` or `2` with
+  a rate or duration, or a constant infusion): rxode2 keeps the infusion rate
+  in force there, so the reads are exact.  Before, the sensitivity to an
+  estimated lag was `NaN` in such a model.  With `ss = 2`, `-9` is still `NA`,
+  and so are the others where unlagged doses sit beside the lagged ones.
 
 - One templated modal-form kernel with divided differences now solves every
   `linCmt()` model (1, 2 and 3 compartments, oral and IV, infusions, steady
@@ -76,6 +119,40 @@
   The dose-time reads (`which1 = -3`, `-9`) of two records at one time are
   right too when the next record starts or stops an infusion.
 
+- The lag reads (`linCmtB()` `which1 = -3`, `-12`, `-13`, `-14`) now serve a
+  regimen that doses a lagged and an unlagged compartment, and one with
+  nonzero initial amounts beside lagged doses, from the lagged doses' own
+  amounts and Jacobian; before, they were `NA` or included the initial
+  amounts, which do not move with the lag (#58).  A steady-state reset while
+  an infusion of the other lag status runs makes them `NA` from the reset on.
+  At a record the solve did not advance they read the rate in force, not 0,
+  and `-12`/`-13` are `NA` for a parameter outside the `ndiff` mask rather
+  than a partial derivative.
+- The lagged-dose Jacobian now starts at zero with each solve instead of
+  carrying the previous solve's final one into the next solve of the same
+  subject (#58).
+- The lag reads and the Hessian (`which1 = -20`, `-21`) follow the extra steps
+  rxode2 takes at a record: the passes that place a lagged steady state and the
+  doses it pushes into an interval.  Before, the Hessian of a lagged
+  steady-state infusion, or of a steady-state bolus with a lag longer than
+  `ii`, started again from zero there, and the per-compartment amounts were
+  booked to the wrong compartment (#58).
+- At records that share a time, and at the first record, the lag reads take the
+  infusion rate in force after the record's own events, not the one after the
+  next record's (#58).
+- At the time of a reset (`evid = 3`) the lag reads and the Hessian no longer
+  use the doses from before it (#58).
+- After a `linCmt()` parameter changes between records (a time-varying
+  covariate), the first-order lag reads `-3` and `-9` keep the parameters under
+  which each dose was delayed; before, they were wrong by the ratio of the
+  parameters.  `-12`, `-13` and `-14` are `NA` from a change that finds lagged
+  doses in the system (#58).
+- The per-compartment reads and the Hessian at a record tied with a second
+  steady-state dose use that dose's steady state when the first record is a
+  steady-state dose too (#58).
+- At a dose into the central compartment the concentration Hessian (`-21`) is
+  that of the amounts after the dose, as the value is; at a record tied with one
+  of another volume it is that of the record's own volume (#58).
 - The closed-form steady states serve a peripheral compartment without exchange
   (`q = 0`, `q2 = 0`): it is empty, as when the doses are repeated from empty
   compartments.  They were `NaN`, so rxode2 repeated the dose up to `maxSS`
@@ -86,7 +163,12 @@
   +0.233 for a repeated bolus), so estimate `q` on the log scale or with a
   lower bound above 0.  Where an amount has no steady state (`cl = q = 0`, or a
   compartment that only takes up) every amount is `NaN`.
-
+- Second-order `linCmt()` sensitivities follow reset, replace and multiply
+  records.  After a reset they were inherited from before it (a silently wrong
+  FOCEi gradient); after a replace or multiply they were `NA`.
+- The sensitivities behind a random effect on `alag()` or `f()` follow these
+  records too: they were kept across a reset (silently wrong EBEs).  Those on
+  `f()` now answer after a replace or multiply record.
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at

@@ -141,7 +141,7 @@ test_that("theta changing between records refills the window", {
   }
 })
 
-test_that("a long regular grid reuses the delta memo and transition matrix", {
+test_that("a long regular grid: every row is solved and its gradient matches differences", {
   skip_on_cran()
   .ev <- .hsEv(1L, times = seq(0.25, 48, by = 0.25))
   .ev2 <- .hsEv(0L, infusion = TRUE, times = seq(0.25, 48, by = 0.25))
@@ -166,25 +166,11 @@ test_that("a long regular grid reuses the delta memo and transition matrix", {
         }
       }
       .s <- .linCmtSeqStats(TRUE)
-      expect_gt(.s[["seqFullRows"]] + .s[["dualRows"]], 0)
+      # two phi settings times two sensTypes, each solving every new time
+      expect_gte(.s[["seqFullRows"]] + .s[["dualRows"]], 4 * (length(unique(.e[[1]]$time)) - 1))
     }
   }
 })
-
-# steady state at the first record, then observations from it
-.hsSsCase <- function(type, oral0) {
-  .ev <- data.frame(time = c(0, 1, 2, 4, 8, 12), cmt = -1L, amt = 0, rate = 0)
-  .ss <- data.frame(type = c(type, rep(0L, 5)), tau = c(12, rep(0, 5)), var = 0, cmt = 0L)
-  if (type == 3L) {
-    .ss$var[1] <- 100
-  } else {
-    # the infusion's rate is live in InfusionRate while the steady state is solved
-    .ev$cmt[1] <- oral0
-    .ev$rate[1] <- 25
-    .ss$var[1] <- 2
-  }
-  list(ev = .ev, ss = .ss)
-}
 
 test_that("steady-state records solve through linCmtA and linCmtB", {
   skip_on_cran()

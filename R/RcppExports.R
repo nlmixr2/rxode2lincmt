@@ -11,7 +11,8 @@
 #'
 #' @param t record times (sorted)
 #' @param doseCmt linCmt state receiving the record's dose (0 = depot when
-#'   oral, else central), or -1 for an observation
+#'   oral, else central), -1 for an observation, -3 for a reset (EVID 3), or -9
+#'   for the start record rxode2 adds before data that begin after time 0
 #' @param doseAmt bolus amount (0 for none)
 #' @param doseRate infusion rate change at the record (0 for none)
 #' @param theta numeric matrix, one row of (p1, v1, p2, p3, p4, p5, ka) per
@@ -29,7 +30,8 @@
 #'   passes (`NA` for the record's own); a 0 x 0 matrix for none
 #' @param linH finite-difference steps (length 7) for the FD methods
 #' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
-#'   repeated infusion, 3 repeated bolus) evaluated at that record
+#'   repeated infusion, 3 repeated bolus) evaluated at that record; 21 to 23
+#'   when it is added to the amounts (its solves are given in `steps`)
 #' @param ssTau,ssVar steady-state interval and infusion duration or bolus
 #'   amount per record
 #' @param ssCmt steady-state bolus compartment per record
@@ -47,13 +49,20 @@
 #' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 #'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 #'   send it
+#' @param steps advances rxode2 takes at a record besides the one to it, in
+#'   order: the pieces before the doses it pushed into the interval, and the
+#'   passes of a lagged steady state.  One row each: the record, `ind->idx`,
+#'   `ind->doSS`, `ind->linSS`, `ssTau`, `ssVar`, start, end, then the event
+#'   that ends it: rate change, compartment (-1 none), bolus amount.  Record
+#'   and index are 0-based; a 0 x 11 matrix for none
+#' @param adj list (th, lane, obsRow, wH, wA) for the costate sweep entry on the tape, or empty
 #' @return list with `val` (solve pass value per record), `lhs` (output pass
 #'   value), `state` (solve buffer, one row per record) and `calls` (output
 #'   pass results of `calls`, one row per record)
 #' @keywords internal
 #' @export
-.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni) {
-    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni)
+.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, tape, adj, steps) {
+    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, tape, adj, steps)
 }
 
 #' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)
