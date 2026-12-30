@@ -58,6 +58,12 @@
   whether the installed rxode2 has what this needs (`"doseSens"`, `"doseDirs"`)
   (#58).
 
+- `linCmtB(which1 = -16)` by direction is exact for an infusion with
+  `f() = 0`, also at steady state.  It was `NaN` or `NA` at a fixed rate, and
+  with a modeled `dur()` the derivative of a bolus.  An infusion given by its
+  rate needs an rxode2 built with this version's `rxode2lincmtHost.h`, else the
+  read is `NA` (#88).
+
 - The depot and central compartments can be turned off (`evid = 2`, negative
   `cmt`): the amount (0, or a constant initial amount) is held and the other
   compartments see it empty, as in the same model written as ODEs, in the values

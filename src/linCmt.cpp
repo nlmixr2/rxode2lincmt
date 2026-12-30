@@ -461,7 +461,8 @@ static inline double linCmtTime(rx_solving_options_ind *ind, int raw) {
 // the time of raw record raw in the event table, before alag() and f(); NA with an rxode2 that does not send it
 static inline double linCmtTableTime(rx_solving_options_ind *ind, int raw) {
   if (!LC_HAS(ind, all_times) || !LC_HAS(ind, extraDoseTime)) return NA_REAL;
-  return raw >= 0 ? IND(ind, all_times)[raw] : IND(ind, extraDoseTime)[-1 - raw];
+  const double *t = raw >= 0 ? IND(ind, all_times) : IND(ind, extraDoseTime);
+  return t == NULL ? NA_REAL : t[raw >= 0 ? raw : -1 - raw];
 }
 
 static int linCmtFwdStopOf(rx_solving_options_ind *ind, int at, int start, int whI);
@@ -589,6 +590,7 @@ struct LinCmtDoseFwd {
   int trans = 1;
   double from = NAN, end = NAN;           // the last solved interval, on the solve's clock
   bool ssNew = false;                     // the last one is not yet compared with the solve's amounts
+  double washed = 0.0;                    // what it found, if its doses are nothing (linCmtFwdSame())
   Vec x, xEnd;                            // the amounts before and after the interval of record `solved`
   std::vector<Vec> T, tEnd;
   std::vector<double> hist;               // [record][lane][amount]
@@ -4405,7 +4407,10 @@ static bool linCmtBssSolve(stan::math::linCmtStan &lc, linCmtBind &wsp, rx_solvi
   }
   lc.linCmtEtaSsStep(p0, nE, E, G, GG, rec.ss, R1, R2, A, S1, S2);
   const int m = lc.ncmt_ + lc.oral0_;
-  const auto same = [&]() { return linCmtFwdSame(Eigen::Map<LinCmtDoseFwd::Vec>(A, m), rec.end, true, in); };
+  // doses of nothing (f() = 0) only wash out what the record found
+  const double *found = in == 0.0 && !rec.turns.empty() ? rec.turns[0].a : NULL;
+  const double washed = found == NULL ? 0.0 : Eigen::Map<const LinCmtDoseFwd::Vec>(found, m).lpNorm<Eigen::Infinity>();
+  const auto same = [&]() { return linCmtFwdSame(Eigen::Map<LinCmtDoseFwd::Vec>(A, m), rec.end, true, in, washed); };
   if (rec.state == 1 || same()) {
     rec.made = 0;
     return true;

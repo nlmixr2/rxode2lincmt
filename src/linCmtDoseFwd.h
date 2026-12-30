@@ -342,6 +342,7 @@ static void linCmtFwdGap(LinCmtDoseFwd &d, double dt, const LinCmtAmtOps &o) {
 // A steady-state record: the event of the list (DoseBuild::steady()), then what is due with it
 static void linCmtFwdSs(LinCmtDoseFwd &d, const lck::SsDose &p, const LinCmtAmtOps &o) {
   LinCmtDoseFwd::Seq &s = *d.s;
+  const double found = d.x.lpNorm<Eigen::Infinity>();
   s.b.steady(p);
   s.list.rec.resize(s.b.records(), p.r);
   const lck::DoseSs &k = s.q.ss.back();
@@ -349,6 +350,7 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const lck::SsDose &p, const LinCmtAmtO
   linCmtFwdDisp(o, 0, dp);
   // its own event alone: those before it in the segment, doses at the same time, have acted
   linCmtFwdJumps(d, s.q.seg.back().e1 - 1, s.q.seg.back().e1, o, d.x, d.T);
+  d.washed = p.r.f == 0.0 ? found : 0.0;
   LinCmtDoseFwd::Vec x;
   std::vector<LinCmtDoseFwd::Vec> T;
   if (k.reps > 0) {
@@ -448,13 +450,14 @@ static inline void linCmtFwdTo(linCmtBind &b, rx_solving_options_ind *ind, rx_so
 
 // each amount to its own size (and the rounding of the largest); ss: a steady state since the last interval, which
 // rxode2 may have iterated: to 1e-5, what its default ssRtol leaves (one stopped by 1e-2 reads NA); in: an amount
-// the doses bring in, beside which one that is washed out is rounding
-static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, bool ss, double in) {
+// the doses bring in, beside which one that is washed out is rounding; washed: what a steady state of nothing
+// (f() = 0) found, of which an iteration leaves as much
+static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, bool ss, double in, double washed) {
   double big = std::fabs(in);
   for (int c = 0; c < x.size(); ++c) big = std::max(big, std::fabs(a[c]));
   const double own = ss ? 1e-5 : 1e-8, all = ss ? 1e-9 : 1e-12;
   for (int c = 0; c < x.size(); ++c) {
-    if (!(std::fabs(x(c) - a[c]) <= own * std::fabs(a[c]) + all * big + 1e-300)) return false;
+    if (!(std::fabs(x(c) - a[c]) <= own * (std::fabs(a[c]) + washed) + all * big + 1e-300)) return false;
   }
   return true;
 }
@@ -496,7 +499,7 @@ static bool linCmtFwdBegin(linCmtBind &b, rx_solving_options_ind *ind, rx_solvin
   if (v.idx == d.at) linCmtFwdDue(d, o);
   linCmtFwdTo(b, ind, op, v.idx, o, linCmtFwdLeft(d, ind, v));
   const double in = std::max(std::fabs(v.r[0]), std::fabs(v.r[o.oral])) * v.dt;
-  if (d.bad || !linCmtFwdSame(d.x, v.a, d.ssNew, in)) return false;
+  if (d.bad || !linCmtFwdSame(d.x, v.a, d.ssNew, in, d.ssNew ? d.washed : 0.0)) return false;
   d.ssNew = false;                        // from here on the amounts are the solve's
   // the interval's rates are those of the record before it (LOCF) or of the one that ends it
   if (linCmtFwdRereads(d, v.idx - 1) || linCmtFwdRereads(d, v.idx)) return false;

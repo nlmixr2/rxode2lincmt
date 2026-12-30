@@ -62,7 +62,11 @@
   dosed <- e$evid == 1
   e$rate <- 0
   e$dur <- 0
-  if (kind == "dur") e$dur[dosed] <- 3 else e$rate[dosed] <- c(rate = 25, modelRate = -1, modelDur = -2)[[kind]]
+  if (kind == "dur") {
+    e$dur[dosed] <- 3
+  } else {
+    e$rate[dosed] <- c(rate = 25, modelRate = -1, modelDur = -2)[[kind]]
+  }
   if (reset) {
     e <- rbind(e, data.frame(time = 8, evid = 3, amt = 0, ii = 0, ss = 0, WT = 0, rate = 0, dur = 0))
   }
@@ -77,11 +81,18 @@
   skip_if(any(tail(.rxode2lincmtHostInfo()$offsets, 2L) < 0L), "needs an rxode2 that sends the records' times")
 }
 
-.fzKinds <- list(rate = NULL, dur = NULL, modelRate = "rate(%s)=rateV", modelDur = "dur(%s)=durV")
+# does rxode2 give nothing for a steady-state infusion of a fixed rate at f() = 0 (nlmixr2/rxode2#2899)?
+.fzSsRate <- function() {
+  m <- .rx("rxode2")("d/dt(central)=-cl/v*central\nf(central)=tF")
+  max(abs(.drRun(m, .fzP, .fzEvents("rate", "central", 1))$central)) < 1e-6
+}
+
+.fzKinds <- list(rate = character(0), dur = character(0), modelRate = "rate(%s)=rateV", modelDur = "dur(%s)=durV")
 
 for (kind in names(.fzKinds)) {
   test_that(paste("the derivative by f() at f() = 0:", kind), {
     .fzSkip()
+    steady <- if (kind != "rate" || .fzSsRate()) 0:2 else 0
     for (oral in 0:1) {
       cmt <- c("central", "depot")[oral + 1L]
       for (lag in c(FALSE, TRUE)) {
@@ -89,7 +100,7 @@ for (kind in names(.fzKinds)) {
         # f() is 0 at every dose, or at those with WT = 1 only
         for (f1 in c(0, 0.6)) {
           p <- replace(.fzP, "f1", f1)
-          for (ss in 0:2) {
+          for (ss in steady) {
             .fzExpect(m, p, .fzEvents(kind, cmt, ss), paste(cmt, "lag", lag, "f1", f1, "ss", ss))
           }
           .fzExpect(m, p, .fzEvents(kind, cmt, reset = TRUE), paste(cmt, "lag", lag, "f1", f1, "reset"))
@@ -106,7 +117,7 @@ test_that("the derivative by log f() is 0 at f() = 0", {
     collapse = "\n"
   ))
   for (kind in c("rate", "dur")) {
-    for (ss in 0:2) {
+    for (ss in if (kind != "rate" || .fzSsRate()) 0:2 else 0) {
       expect_equal(.drRun(m, .fzP, .fzEvents(kind, "central", ss))$s, rep(0, 12), info = paste(kind, "ss", ss))
     }
   }
