@@ -122,3 +122,31 @@ test_that("the derivative by log f() is 0 at f() = 0", {
     }
   }
 })
+
+test_that("an rxode2 that does not send the records' times: NA for an infusion given by its rate, no other", {
+  .fzSkip()
+  off <- .rxode2lincmtHostInfo()$offsets
+  # rxode2 registers again when it is loaded only, so the offsets stay as they are set here
+  on.exit(.rxode2lincmtIniHost(list(off)))
+  .rxode2lincmtIniHost(list(replace(off, length(off) - 0:1, -1L)))
+  m <- .fzModels(0, character(0))
+  z <- .drRun(m$lin, .fzP, .fzEvents("rate", "central"))
+  expect_true(identical(z$s1, rep(NA_real_, 12)))
+  expect_equal(z$cp, rep(0, 12))
+  .fzExpect(m, .fzP, .fzEvents("dur", "central"), "dur")
+})
+
+test_that("a row at the time of the dose has the dose's part, at steady state or not", {
+  .fzSkip()
+  m <- .fzModels(0, .fzKinds$modelRate)
+  e <- rbind(
+    data.frame(time = 0, evid = 1, amt = 100, rate = -1, ss = 0, ii = 0, cmt = "central", WT = 1),
+    data.frame(time = c(0, 1), evid = 0, amt = 0, rate = 0, ss = 0, ii = 0, cmt = "central", WT = 1)
+  )
+  k <- .fzP[["cl"]] / .fzP[["v"]]
+  one <- 100 / .fzP[["v"]]
+  expect_equal(.drRun(m$lin, .fzP, e)$s1, one * exp(-k * 0:1))
+  e$ss[1L] <- 1
+  e$ii[1L] <- 12
+  expect_equal(.drRun(m$lin, .fzP, e)$s1, one * exp(-k * 0:1) / (1 - exp(-k * 12)))
+})
