@@ -467,7 +467,7 @@ static inline double linCmtTableTime(rx_solving_options_ind *ind, int raw) {
 
 static int linCmtFwdStopOf(rx_solving_options_ind *ind, int at, int start, int whI);
 
-// The length before f() of the infusion of a fixed rate that raw record start (sorted position at) starts; NA: not known
+// The length before f() of the fixed-rate infusion that raw record start (sorted position at) starts; NA: not known
 static double linCmtTableLen(rx_solving_options_ind *ind, int at, int start) {
   const int stop = linCmtFwdStopOf(ind, at, start, EVIDF_INF_RATE);
   return stop < 0 ? NA_REAL : linCmtTableTime(ind, stop) - linCmtTableTime(ind, start);

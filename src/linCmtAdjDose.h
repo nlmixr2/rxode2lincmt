@@ -32,7 +32,7 @@ namespace lck {
     double amt, rate;
     int on;
     double f = NAN;                                     // the f() the solve applied to it (NaN: not told)
-    double len = NAN;                                   // of an infusion at f() = 0: its length before f() (NaN: not known)
+    double len = NAN;                                   // at f() = 0: the length before f() (NaN: not known)
   };
   // What r does to the amount x of its compartment, x+ = keep x + d, given its f(): linear in f, for any number type
   template <class T> void doseMap(const DoseRec& r, const T& f, T& keep, T& d) {
