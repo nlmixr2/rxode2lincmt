@@ -5,18 +5,20 @@
 test_that("second-order sensitivities follow reset, replace and multiply records", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
+  skip_if_not_installed("symengine")
+  .sym <- function(name) getExportedValue("symengine", name)
   .model <- function(pk, lin) {
-    base <- rxode2::rxode2(paste(c(pk, lin), collapse = "\n"))
-    s <- rxode2::rxS(base, promoteLinSens = TRUE)
+    base <- .rx("rxode2")(paste(c(pk, lin), collapse = "\n"))
+    s <- .rx("rxS")(base, promoteLinSens = TRUE)
     .toRx <- function(e) {
       .chr <- as.character(e)
-      rxode2::rxFromSE(.chr)
+      .rx("rxFromSE")(.chr)
     }
-    g <- .toRx(symengine::D(get("cp", envir = s), symengine::Symbol("eta.cl")))
+    g <- .toRx(.sym("D")(get("cp", envir = s), .sym("Symbol")("eta.cl")))
     .rt <- paste0("rxGa = ", g)
-    rxode2::rxToSE(.rt, envir = s)
-    h <- .toRx(symengine::D(get("rxGa", envir = s), symengine::Symbol("eta.cl")))
-    rxode2::rxode2(paste(
+    .rx("rxToSE")(.rt, envir = s)
+    h <- .toRx(.sym("D")(get("rxGa", envir = s), .sym("Symbol")("eta.cl")))
+    .rx("rxode2")(paste(
       c(
         pk,
         paste0("cp <- ", .toRx(get("cp", envir = s))),
@@ -39,7 +41,7 @@ test_that("second-order sensitivities follow reset, replace and multiply records
         cmt = c(1, cen, cen, cen, cen, cen)
       )
       .solve <- function(eta) {
-        as.data.frame(rxode2::rxSolve(m, c(eta.cl = eta), ev, returnType = "data.frame", addDosing = FALSE))
+        as.data.frame(.rx("rxSolve")(m, c(eta.cl = eta), ev, returnType = "data.frame", addDosing = FALSE))
       }
       r <- .solve(0.1)
       up <- .solve(0.1 + 1e-5)
@@ -67,7 +69,7 @@ test_that("dose lag and bioavailability sensitivities follow the event records",
   .call <- function(w1, w2) {
     sprintf("linCmtB(rx__PTR__, t, 2, 1, 1, %d, %d, 1, cl, v, 0, 0, 0, 0, ka)", w1, w2)
   }
-  m <- rxode2::rxode2(paste(
+  m <- .rx("rxode2")(paste(
     c(
       "cl <- exp(0.5)",
       "v <- exp(3)",
@@ -91,7 +93,7 @@ test_that("dose lag and bioavailability sensitivities follow the event records",
       cmt = c(1, 2, 2, 2, 2, 1, 2, 2)
     )
     .solve <- function(p) {
-      as.data.frame(rxode2::rxSolve(m, p, ev, returnType = "data.frame", addDosing = FALSE))
+      as.data.frame(.rx("rxSolve")(m, p, ev, returnType = "data.frame", addDosing = FALSE))
     }
     r <- .solve(p)
     .fd <- function(i) {
@@ -124,7 +126,7 @@ test_that("the event records before the first advance act on the initial amounts
   # is declined where central(0) is modeled, so the depot's model takes the
   # initial amount from rxSolve(inits=).
   .model <- function(q) {
-    rxode2::rxode2(paste(
+    .rx("rxode2")(paste(
       c(
         "cl <- exp(0.5)",
         "v <- exp(3)",
@@ -142,7 +144,7 @@ test_that("the event records before the first advance act on the initial amounts
   .check <- function(m, time, evid, amt, cmt) {
     ev <- data.frame(time = time, evid = evid, amt = amt, cmt = cmt)
     .solve <- function(p) {
-      as.data.frame(rxode2::rxSolve(
+      as.data.frame(.rx("rxSolve")(
         m,
         p,
         ev,
@@ -197,7 +199,7 @@ test_that("the concentration Hessian at a dose's time follows the dose", {
       )
     }
     # v is parameter 1 of 2 (3 with a depot); -21 packs k*7 + l
-    rxode2::rxode2(paste(
+    .rx("rxode2")(paste(
       c(
         "cl <- exp(1)",
         "v <- v0",
@@ -218,7 +220,7 @@ test_that("the concentration Hessian at a dose's time follows the dose", {
         cmt = 1 + oral
       )
       .solve <- function(v) {
-        as.data.frame(rxode2::rxSolve(m, c(v0 = v), ev, returnType = "data.frame", addDosing = FALSE))
+        as.data.frame(.rx("rxSolve")(m, c(v0 = v), ev, returnType = "data.frame", addDosing = FALSE))
       }
       d <- 0.02
       .fd <- function(d) (.solve(20 + d)$cp - 2 * .solve(20)$cp + .solve(20 - d)$cp) / d^2
@@ -241,7 +243,7 @@ test_that("a reset with an initial amount in the model keeps the sensitivities o
     sprintf("linCmtB(rx__PTR__, t, 2, 1, 1, %d, %d, 1, cl, v, 0, 0, 0, 0, ka)", w1, w2)
   }
   .new <- "doseSens" %in% .linCmtCapabilities()
-  m <- rxode2::rxode2(paste(
+  m <- .rx("rxode2")(paste(
     c(
       "cl <- exp(0.5)",
       "v <- exp(3)",
@@ -256,7 +258,7 @@ test_that("a reset with an initial amount in the model keeps the sensitivities o
   ))
   ev <- data.frame(time = c(0, 0.5, 1, 2, 2, 3), evid = c(1, 0, 0, 3, 0, 0), amt = c(40, 0, 0, 0, 0, 0), cmt = 2)
   .solve <- function(fd) {
-    as.data.frame(rxode2::rxSolve(m, c(fd = fd, a0 = 48.9), ev, returnType = "data.frame", addDosing = FALSE))
+    as.data.frame(.rx("rxSolve")(m, c(fd = fd, a0 = 48.9), ev, returnType = "data.frame", addDosing = FALSE))
   }
   r <- .solve(0.7)
   .fd <- (.solve(0.701)$cp - .solve(0.699)$cp) / 2e-3
