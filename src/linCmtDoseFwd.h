@@ -249,6 +249,15 @@ static bool linCmtFwdSsInf(LinCmtDoseList &l, int at, int start, int whI, lck::S
   if (model) p.r.rate = -getDose(ind, stop);
   l.skip.push_back(stop);
   if (p.lagged) l.skip.push_back(start);
+  if (p.r.f == 0.0 && (p.r.type == lck::DoseRec::FIXED_RATE || p.r.type == lck::DoseRec::MODEL_RATE)) {
+    // no length: to first order a bolus of the infusion's amount, f() times
+    if (p.r.type == lck::DoseRec::FIXED_RATE) p.r.amt *= linCmtTableLen(ind, at, start);
+    p.r.type = lck::DoseRec::BOLUS;
+    p.len = 0.0;
+    p.lagged = false;  // its lagged record is skipped
+    return !std::isnan(p.r.amt);
+  }
+  p.r.len = p.len;
   return p.len > 0.0 && R_FINITE(p.len);
 }
 
@@ -607,6 +616,8 @@ static double linCmtFwdRead(linCmtBind &b, stan::math::linCmtStan &lc, rx_solvin
   if (l == d.n) return !d.bad && linCmtFwdStill(d, which2) ? 0.0 : NA_REAL;
   if (!here) return NA_REAL;
   const double *t = &d.hist[((size_t)idx * d.n + l) * m];
+  // the length of an infusion with f() = 0 is not known (linCmtTableTime())
+  if (std::any_of(t, t + m, [](double x) { return std::isnan(x); })) return NA_REAL;
   if (out == RX_LINCMT_ORIGIN_CONC) return t[oral] / lc.getVc(th);
   return (unsigned)out < (unsigned)m ? t[out] : NA_REAL;
 }

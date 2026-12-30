@@ -32,6 +32,7 @@ namespace lck {
     double amt, rate;
     int on;
     double f = NAN;                                     // the f() the solve applied to it (NaN: not told)
+    double len = NAN;                                   // of an infusion at f() = 0: its length before f() (NaN: not known)
   };
   // What r does to the amount x of its compartment, x+ = keep x + d, given its f(): linear in f, for any number type
   template <class T> void doseMap(const DoseRec& r, const T& f, T& keep, T& d) {
@@ -138,7 +139,9 @@ namespace lck {
     const int nz;                                       // dose lanes, or directions
     std::vector<double> w;                              // [compartment][kind][nz]: d parameter / d lane
     // w: the weights of the record that started the infusion
+    // len: DoseRec::len
     struct Inf { bool on = false; int cmt = 0; double r = 0.0, r1[4], r2[4][4], t1[4], t2[4][4], t0 = 0.0, F = 1.0;
+                 double len = NAN;
                  std::vector<double> w;
                  int reread = -1;                        // a modeled infusion: DOSE_RATE or DOSE_DUR
                  double n = 1.0, every = 0.0; };         // n equal ones, t0 the oldest's, the next `every` later
@@ -199,7 +202,7 @@ namespace lck {
     // the rate and the length of an infusion as functions of (f, lag, rate, dur)
     Inf start(const DoseRec& r) const {
       Inf f;
-      f.on = true; f.cmt = r.cmt; f.t0 = clock; f.F = val[r.cmt][DOSE_F];
+      f.on = true; f.cmt = r.cmt; f.t0 = clock; f.F = val[r.cmt][DOSE_F]; f.len = r.len;
       f.w.assign(weightsOf(r.cmt), weightsOf(r.cmt) + 4 * nz);
       std::fill(f.r1, f.r1 + 4, 0.0); std::fill(&f.r2[0][0], &f.r2[0][0] + 16, 0.0);
       std::fill(f.t1, f.t1 + 4, 0.0); std::fill(&f.t2[0][0], &f.t2[0][0] + 16, 0.0);
@@ -217,7 +220,7 @@ namespace lck {
       if (r.type == DoseRec::MODEL_DUR) {               // rate f amt / dur
         f.reread = DOSE_DUR;
         f.r = R; f.t1[DOSE_DUR] = 1.0;
-        const double dr = has[r.cmt][DOSE_DUR] ? r.amt / D : R / F;
+        const double dr = has[r.cmt][DOSE_DUR] || F == 0.0 ? r.amt / D : R / F;
         f.r1[DOSE_F] = dr; f.r1[DOSE_DUR] = -R / D;
         f.r2[DOSE_F][DOSE_DUR] = f.r2[DOSE_DUR][DOSE_F] = -dr / D;
         f.r2[DOSE_DUR][DOSE_DUR] = 2.0 * R / (D * D);
@@ -247,7 +250,7 @@ namespace lck {
     void applied(const DoseRec& r) {
       if (std::isnan(r.f) || r.type == DoseRec::STOP) return;
       val[r.cmt][DOSE_F] = r.f;
-      if (r.type == DoseRec::MODEL_DUR) val[r.cmt][DOSE_DUR] = r.f * r.amt / r.rate;
+      if (r.type == DoseRec::MODEL_DUR) val[r.cmt][DOSE_DUR] = r.f == 0.0 ? r.len : r.f * r.amt / r.rate;
     }
     void off(int cmt) {                                 // the infusions into cmt (-1: all) end without a stop
       for (Inf& f : inf) if (f.on && (cmt < 0 || f.cmt == cmt)) { addRate(f, -f.n); f.on = false; }
@@ -261,7 +264,7 @@ namespace lck {
     // what of a stop's time depends on the solved length of the infusion of type (relative: in the logarithms)
     void stopTimes(Inf& f, int type, double F) const {
       const double len = clock - f.t0;
-      if (type == DoseRec::FIXED_RATE) f.t1[DOSE_F] = len / (relative ? 1.0 : F);
+      if (type == DoseRec::FIXED_RATE) f.t1[DOSE_F] = relative ? len : F == 0.0 ? f.len : len / F;
       if (type != DoseRec::MODEL_RATE) return;          // length f amt / rate, f() possibly fixed, without a lane
       f.t1[DOSE_RATE] = relative ? -len : -len / f.r;
       f.t2[DOSE_RATE][DOSE_RATE] = 2.0 * len / (f.r * f.r);

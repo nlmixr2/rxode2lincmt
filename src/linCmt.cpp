@@ -458,6 +458,20 @@ static inline double linCmtTime(rx_solving_options_ind *ind, int raw) {
   return getTime(raw, ind);
 }
 
+// the time of raw record raw in the event table, before alag() and f(); NA with an rxode2 that does not send it
+static inline double linCmtTableTime(rx_solving_options_ind *ind, int raw) {
+  if (!LC_HAS(ind, all_times) || !LC_HAS(ind, extraDoseTime)) return NA_REAL;
+  return raw >= 0 ? IND(ind, all_times)[raw] : IND(ind, extraDoseTime)[-1 - raw];
+}
+
+static int linCmtFwdStopOf(rx_solving_options_ind *ind, int at, int start, int whI);
+
+// The length before f() of the infusion of a fixed rate that raw record start (sorted position at) starts; NA: not known
+static double linCmtTableLen(rx_solving_options_ind *ind, int at, int start) {
+  const int stop = linCmtFwdStopOf(ind, at, start, EVIDF_INF_RATE);
+  return stop < 0 ? NA_REAL : linCmtTableTime(ind, stop) - linCmtTableTime(ind, start);
+}
+
 // rxode2's own account of the dosing record at sorted position at (_lcDoseRec, -1 without), *f its f()
 static inline int linCmtTold(rx_solving_options_ind *ind, int at, double *f) {
   *f = NA_REAL;
@@ -526,9 +540,15 @@ struct LinCmtDoseList {
     }
     if (modeled) r.rate = -getDose(ind, raw + 1);  // rxode2 keeps the rate in the record of the stop, which follows
     if (r.type == lck::DoseRec::MODEL_DUR && (!R_FINITE(r.rate) || r.rate == 0.0)) {
-      r.type = lck::DoseRec::ZERO_DUR;             // rxode2 gives such a dose as a bolus
-      return;
+      // no rate: f() = 0 over a duration, or a duration of 0
+      r.len = r.f == 0.0 ? linCmtTime(ind, raw + 1) - linCmtTime(ind, raw) : 0.0;
+      if (!(r.len > 0.0)) {
+        r.type = lck::DoseRec::ZERO_DUR;           // rxode2 gives such a dose as a bolus
+        return;
+      }
+      r.rate = 0.0;
     }
+    if (r.type == lck::DoseRec::FIXED_RATE && r.f == 0.0) r.len = linCmtTableLen(ind, r.at, raw);
     open.push_back(std::make_pair((int)rec.size(), raw));
   }
   // The record d at sorted position at, with the f() the solve gave it.  Its kind, STEADY for a steady state (not an
