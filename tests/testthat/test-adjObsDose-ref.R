@@ -4,8 +4,6 @@
 # slot lanes (zero, equal and nearly equal rates, both sides of the switch to double-double), ka next to a rate, and
 # rates far apart.
 
-.dlNum <- function(s) as.numeric(strsplit(s, ",", fixed = TRUE)[[1]])
-
 .dlRef <- function() {
   .l <- strsplit(readLines(test_path("fixtures", "dose_lanes_ref.txt")), ";", fixed = TRUE)
   .kind <- vapply(.l, `[[`, "", 1L)
@@ -49,23 +47,9 @@
   list(
     got = list(y = .r$y[1, .s$obs], g = .r$g[.s$obs, , drop = FALSE], H = .r$H, p = as.vector(.r$p)),
     ref = list(y = .dlNum(cs[4]), g = matrix(.dlNum(cs[5]), .no, byrow = TRUE), H = .H, p = .dlNum(cs[7])),
-    ns = .ns,
+    floored = .dlFloored(as.integer(.h[3]), .ncmt),
     id = paste(cs[1], paste(signif(.x[seq_len(.ns)], 17), collapse = " "))
   )
-}
-
-# Worst error of each lane (column), relative to the largest entry of its reference column: a dose lane by that alone (a
-# column that is 0 in the reference, by the largest entry of all).  A slot's column is floored at 1 % of the largest
-# entry: the derivative by an exchange constant next to 0 is itself next to 0, and the sweep raises the smaller constant
-# of a pair to 1e-14 of the larger (src/linCmtDd.h).
-.dlColErr <- function(got, ref, ns) {
-  .top <- apply(abs(ref), 2, max)
-  .slot <- seq_along(.top) <= ns
-  .top[.slot] <- pmax(.top[.slot], 1e-2 * max(.top))
-  .top[.top == 0] <- max(.top)
-  .e <- apply(abs(got - ref), 2, max) / .top
-  .e[!is.finite(.e)] <- Inf
-  max(.e)
 }
 
 test_that("estimated f(), alag(), rate() and dur(): derivatives match the high-precision references", {
@@ -76,9 +60,9 @@ test_that("estimated f(), alag(), rate() and dur(): derivatives match the high-p
     .r <- .dlCase(.cs, .ref)
     .e <- c(
       y = max(abs(.r$got$y - .r$ref$y)) / max(abs(.r$ref$y)),
-      g = .dlColErr(.r$got$g, .r$ref$g, .r$ns),
-      H = .dlColErr(.r$got$H, .r$ref$H, .r$ns),
-      p = max(abs(.r$got$p - .r$ref$p) / max(abs(.r$ref$p)))
+      g = .dlColErr(.r$got$g, .r$ref$g, .r$floored),
+      H = .dlColErr(.r$got$H, .r$ref$H, .r$floored),
+      p = .dlColErr(rbind(.r$got$p), rbind(.r$ref$p), .r$floored)
     )
     expect_identical(names(.e)[!(.e <= .tol)], character(0), info = paste(.r$id, paste(signif(.e, 2), collapse = " ")))
   }

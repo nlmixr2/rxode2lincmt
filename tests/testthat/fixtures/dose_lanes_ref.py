@@ -274,7 +274,7 @@ def main():
                 case(ncmt, oral, 2, th + ([ka] if oral else []), name, into)
     # ka next to the rate of one compartment
     for g in ("0", "1e-8", "1e-3"):
-        for name, into in (("records", 0), ("infusions", 1)):
+        for name, into in (("records", 0), ("infusions", 0)):
             case(1, 1, 2, ["0.3", 20, Dm("0.3") * (1 + Dm(g))], name, into)
     # rates far apart, in clearances and volumes
     th = ["2.1", "21", "3.3", "43", "0.9", "61"]
