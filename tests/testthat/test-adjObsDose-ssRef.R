@@ -111,7 +111,8 @@
 test_that("a steady state: the dose lanes match the high-precision references", {
   .ref <- .dssRef()
   expect_gt(length(.ref$cases), 70L)
-  .tol <- c(y = 1e-12, g = 1e-11, H = 1e-11, p = 1e-11)
+  # p sums second derivatives of both signs over observations and lanes, so it loses more to rounding
+  .tol <- c(y = 1e-12, g = 1e-11, H = 1e-11, p = 1e-10)
   for (.cs in .ref$cases) {
     .r <- .dssCase(.cs, .ref)
     .e <- c(

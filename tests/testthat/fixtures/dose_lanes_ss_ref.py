@@ -7,7 +7,7 @@ from dose_lanes_ref import Dm, J, ZERO, ONE, VAL, events_of, simulate, setup, em
 
 T = "5"                                # the time of the steady-state record
 OBS = ["5.1", "5.9", "8.3", "11.7", "17.2", "19.4", "23.5"]
-# what runs or stays from time 0 in the same compartment (not with a long lag): 1 a bolus, 2 an infusion that is on at T
+# what runs or stays from time 0 in the same compartment (not with a lag beyond T): 1 a bolus, 2 an infusion that is on at T
 BOLUS = "50"
 RATE, LEN = "15", "11"
 # type, amt (of a fixed infusion: its rate), len
@@ -88,7 +88,7 @@ def case(ncmt, oral, trans, th, kind, into, ii, adds, lag, prior):
     values = [list(v) for v in VAL]
     if lag: values[into][1] = lag
     model, val, lanes, x = setup(ncmt, oral, trans, th, [into], values)
-    prior = 0 if lag else prior
+    prior = 0 if lag and Dm(lag) >= Dm(T) else prior   # it would still be on its way at T
     before = [[], [("0", "bolus", into, BOLUS, "0")], [("0", "fixedRate", into, RATE, LEN)]][prior]
     events = events_of(before, val) + steady(model, kind, into, val, ii, adds)
     y = simulate(model, oral, events, OBS)
@@ -101,13 +101,14 @@ def main():
         print("kind;%s;%s;%s;%s" % (name, typ, amt, length))
     print("val;" + ";".join(",".join(v) for v in VAL))
     # kind, ii, ss = 2 (a constant infusion is never one), lag (None: that of VAL), prior; 1.6 and 1.5 are shorter than
-    # the infusion, 13.4 is longer than ii
+    # the infusion, 0.9 than half of it (two earlier ones run at T), 4.4 and 13.4 are lags longer than ii
     variants = [("bolus", "12", False, None, 1), ("modelRate", "12", False, None, 2), ("modelDur", "12", True, None, 2),
                 ("fixedRate", "12", False, None, 1), ("fixedDur", "12", True, None, 1),
                 ("constModel", "0", False, None, 2), ("modelRate", "1.6", False, None, 1),
                 ("bolus", "12", True, None, 2), ("modelDur", "1.5", False, None, 1),
                 ("constFixed", "0", False, None, 1), ("bolus", "12", False, "13.4", 0),
-                ("modelRate", "12", True, "13.4", 0)]
+                ("modelRate", "4", True, "4.4", 1),
+                ("modelRate", "0.9", False, None, 1)]
     # oral, ka, compartment dosed
     models = [(0, None, 0), (1, "1.3", 0), (1, "0.3", 1), (1, "1.3", 1), (1, "0.3", 0)]
     gaps = ["0", "1e-14", "1e-10", "1e-7", "1e-5", "5e-4", "7e-4", "1e-2"]
