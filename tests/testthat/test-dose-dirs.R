@@ -81,7 +81,7 @@ test_that("alag() that differs between the doses: exact, also with a covariate s
   expect_true(all(er < 1e-5))
 })
 
-test_that("modeled dur(): NA once a data record of the running infusion has another derivative", {
+test_that("modeled dur(): a data record of the running infusion with another derivative", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
   skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
@@ -95,7 +95,12 @@ test_that("modeled dur(): NA once a data record of the running infusion has anot
   expect_true(all(er < 1e-5))
   # and during the first one: with ad = 0 the two dur() are equal, d dur / d ad is not
   z <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 1, c(0.3, 0.8)))
-  expect_true(all(is.na(z)))
+  # an rxode2 that gives the weights of its rows alone: not known
+  .cov <- "doseCov" %in% .linCmtCapabilities()
+  expect_true(if (.cov) all(z < 1e-5) else all(is.na(z)))
+  # and with another value there
+  z <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), replace(p, "ad", 0.5), .dirsEvents(-2, 1, c(0.3, 0.8)))
+  expect_true(if (.cov) all(z < 1e-5) else all(is.na(z)))
 })
 
 test_that("alag() at a fixed infusion whose stop reads another covariate than its start", {

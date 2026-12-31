@@ -589,6 +589,7 @@ struct LinCmtDoseFwd {
   Eigen::Matrix<double, Eigen::Dynamic, 2> gEnd, gJump;
   double kaEnd = 0.0, kaJump = 0.0;
   bool moved = false, met = false, split = false;
+  bool stuck = false;                     // a running infusion cannot be followed from here on, until a reset
   Vec x, xEnd;                            // the amounts before and after the interval of record `solved`
   std::vector<Vec> T, tEnd;
   std::vector<double> hist;               // [record][lane][amount]

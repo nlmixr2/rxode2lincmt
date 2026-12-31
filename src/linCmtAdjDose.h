@@ -147,11 +147,14 @@ namespace lck {
     struct Inf { bool on = false; int cmt = 0; double r = 0.0, r1[4], r2[4][4], t1[4], t2[4][4], t0 = 0.0, F = 1.0;
                  std::vector<double> w;
                  int reread = -1;                        // a modeled infusion: DOSE_RATE or DOSE_DUR
-                 double n = 1.0, every = 0.0; };         // n equal ones, t0 the oldest's, the next `every` later
+                 double n = 1.0, every = 0.0;            // n equal ones, t0 the oldest's, the next `every` later
+                 bool moved = false;                     // read again since its start (moveInf()): then instead of w
+                 std::vector<double> rz, tz; };          // d rate, d stop / d lane
     std::vector<Inf> inf;                               // per record: the infusion it started
     int cur = 0;                                        // the running rates
     double clock = 0.0;
     int held = 0;                                       // turned-off compartments (DoseEv::off0)
+    bool modeled = false;                               // was there an infusion with a modeled rate() or dur()?
     int first = 0, ssNext = -1;                         // of the next step: its first event, its steady state
     // the starts and stops of steady states still to come: r at the time `at` and n - 1 more, ii apart
     struct Due { double at, len; DoseRec r; double ii, n; };
@@ -197,6 +200,7 @@ namespace lck {
       b[c] += sign * f.r;
       for (int z = 0; z < nz; ++z) {
         double v = 0.0;
+        if (f.moved) { b[2 * (1 + z) + c] += sign * f.rz[z]; continue; }
         if (!along(f.w.data(), z, f.r1, v)) continue;
         b[2 * (1 + z) + c] += sign * v;
         for (int y = 0; y < nz; ++y) b[2 * (1 + nz * (1 + z) + y) + c] += sign * along2(f.w.data(), z, y, f.r2);
@@ -277,6 +281,22 @@ namespace lck {
       const double half[4] = {0.0, 1.0, 0.0, relative ? 0.0 : 0.5};
       lanes(e, wc, half, nullptr, d1, none);
     }
+    // the stop of an infusion that was read again
+    void stopMoved(const Inf& f, DoseEv& e) const {
+      for (int z = 0; z < nz; ++z) {
+        if (f.tz[z] == 0.0 && f.rz[z] == 0.0) continue;
+        e.lane[e.n] = q.mk + z;
+        e.t1[e.n++] = f.tz[z];
+      }
+    }
+    // the derivatives of the rate and the stop of a running infusion as those of the lanes; left: the time to its stop
+    void unfold(Inf& f, int type, double left) const {
+      const double len = clock - f.t0 + left;
+      if (type == DoseRec::MODEL_RATE) f.t1[DOSE_RATE] = relative ? -len : -len / f.r;
+      f.rz.assign(nz, 0.0); f.tz.assign(nz, 0.0);
+      for (int z = 0; z < nz; ++z) { along(f.w.data(), z, f.r1, f.rz[z]); along(f.w.data(), z, f.t1, f.tz[z]); }
+      f.moved = true;
+    }
     // the end of the infusion r.on started
     void stopOf(const DoseRec& r, DoseEv& e) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0};
@@ -285,8 +305,9 @@ namespace lck {
       Inf &left = inf[r.on];                            // the oldest of n equal ones stops
       left.on = (left.n -= 1.0) > 0.0;
       left.t0 += left.every;
-      stopTimes(f, kind[r.on], f.F);
       addRate(f, -1.0);
+      if (f.moved) { stopMoved(f, e); return; }
+      stopTimes(f, kind[r.on], f.F);
       lanes(e, f.w.data(), f.t1, f.t2, none, none);
     }
 
@@ -334,6 +355,7 @@ namespace lck {
     void running(const DoseRec& r, double age, double n, double every) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0};
       Inf f = start(r);
+      modeled = modeled || f.reread >= 0;
       f.t0 = clock - age;
       f.n = n;
       f.every = every;
@@ -381,17 +403,47 @@ namespace lck {
       if (inf[on].on) std::copy(p, p + nz, inf[on].w.begin() + (size_t)DOSE_LAG * nz);
     }
     double weight(int cmt, int kind, int z) const { return weightsOf(cmt)[(size_t)kind * nz + z]; }
-    // rxode2 re-reads a modeled rate() or dur() at each data record while the infusion runs (rxode2#1586), this list
-    // keeps the start's.  p: the weights of such a record, as weights() takes them, all compartments.  true: they
-    // differ from those of a running infusion, so its derivatives are not the solve's, even where the rates are equal.
-    // have: the kinds p knows, a bit each
-    bool rereads(const double *p, int have = 15) const {
-      for (const Inf& f : inf) {
-        if (!f.on || f.reread < 0 || (have & (1 << f.reread)) == 0) continue;
-        const double *a = f.w.data() + (size_t)f.reread * nz, *b = p + (size_t)(4 * f.cmt + f.reread) * DOSE_DIRS;
-        if (!std::equal(a, a + nz, b)) return true;
+    // Is a modeled infusion that record k started running?
+    bool runs(int k) const { return k >= 0 && k < (int)inf.size() && inf[k].on && inf[k].reread >= 0; }
+    bool anyModeled() const { return modeled; }
+    double rateOf(int k) const { return inf[k].r; }
+    int kindOf(int k) const { return inf[k].reread; }   // DOSE_RATE or DOSE_DUR
+    // does its start move with a parameter, by a lag?
+    bool lagged(int k) const {
+      const double *a = inf[k].w.data() + (size_t)DOSE_LAG * nz;
+      return std::any_of(a, a + nz, [](double x) { return x != 0.0; });
+    }
+    // do the weights p[direction] of its rate() or dur() differ from those it runs with?
+    bool rereads(int k, const double *p) const {
+      const Inf& f = inf[k];
+      return !std::equal(p, p + nz, f.w.begin() + (size_t)f.reread * nz);
+    }
+    // rxode2 reads a modeled rate() or dur() again at each data record while the infusion runs (rxode2#1586).  What is
+    // left of the amount, A = rate * left, then arrives at the new rate, or within the new duration:
+    //   rate():  r+ = rate(), T+ = t + A / r+;   dur():  T+ = start + dur(), r+ = A / (T+ - t)
+    // with t the time of the data.  k: its record; r1, left: the rate from now on and the time to its stop (0, 0: the
+    // new duration is over, it ends here whatever the parameters); p[direction]: the weights of the parameter there
+    // (relative: the lanes keep theirs, 1 in the logarithm)
+    void moveInf(int k, double r1, double left, const double *p) {
+      Inf& f = inf[k];
+      if (!(r1 > 0.0) || !(left > 0.0)) { addRate(f, -1.0); f.on = false; return; }
+      const double left0 = r1 * left / f.r, dur = clock - f.t0 + left;
+      if (!f.moved) unfold(f, kind[k], left0);
+      addRate(f, -1.0);
+      for (int z = 0; z < nz; ++z) {
+        const double dA = f.rz[z] * left0 + f.r * f.tz[z];
+        const double v = relative ? f.w[(size_t)f.reread * nz + z] * (f.reread == DOSE_RATE ? r1 : dur) : p[z];
+        if (f.reread == DOSE_RATE) {
+          f.rz[z] = v;
+          f.tz[z] = (dA - left * v) / r1;
+        } else {
+          f.tz[z] = f.w[(size_t)DOSE_LAG * nz + z] + v;
+          f.rz[z] = (dA - r1 * f.tz[z]) / left;
+        }
       }
-      return false;
+      if (!relative) std::copy(p, p + nz, f.w.begin() + (size_t)f.reread * nz);
+      f.r = r1;
+      addRate(f, 1.0);
     }
     double now() const { return clock; }
     const double *rateNow() const { return q.rate(cur); }
@@ -483,6 +535,7 @@ namespace lck {
       case DoseRec::STOP: stopOf(r, e); break;
       default:
         f = start(r);
+        modeled = modeled || f.reread >= 0;
         addRate(f, 1.0);
         lanes(e, wc, lag, nullptr, none, none);
       }
