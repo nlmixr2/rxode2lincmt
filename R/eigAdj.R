@@ -32,7 +32,7 @@
     as.double(dt),
     as.double(wH),
     as.double(wA),
-    matrix(as.double(ss), nrow = NROW(ss), ncol = 7)
+    matrix(as.double(ss), nrow = NROW(ss), ncol = NCOL(ss))
   )
   stats::setNames(.r, c("g", "H", "p", "y"))
 }

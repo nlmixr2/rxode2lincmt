@@ -11,7 +11,8 @@
   list(
     t0 = as.numeric(.times[2]),
     obs = .dlNum(.times[3]),
-    prior = as.numeric(.times[4]),
+    bolus = as.numeric(.times[4]),
+    infusion = as.numeric(.times[5:6]), # rate, length
     kinds = stats::setNames(.k, vapply(.k, `[[`, "", 2L)),
     val = do.call(rbind, lapply(.l[[which(.kind == "val")]][-1], .dlNum)),
     cases = .l[!(.kind %in% c("times", "kind", "val")) & !startsWith(.kind, "#")]
@@ -46,7 +47,11 @@
   .ev <- list(c(if (.constant) .t0 + .lag else .t0, 12, .cmt, .amt, .rate, 0))
   .due <- numeric(0)
   if (.h[8] == "1") {
-    .ev <- c(list(c(.lag, 0, .cmt, ref$prior, 0, -1)), .ev)
+    .ev <- c(list(c(.lag, 0, .cmt, ref$bolus, 0, -1)), .ev)
+  } else if (.h[8] == "2") {
+    # on at the record, which ends it: its stop (of event 0, the first in time) then does nothing
+    .stop <- .lag + .v[1] * ref$infusion[2]
+    .ev <- c(list(c(.lag, 5, .cmt, ref$infusion[1], 0, -1), c(.stop, 9, .cmt, 0, 0, 0)), .ev)
   }
   if (!.constant) {
     .k <- floor(.lag / .ii)
@@ -113,7 +118,7 @@ test_that("a steady state: the dose lanes match the high-precision references", 
       y = max(abs(.r$got$y - .r$ref$y)) / max(abs(.r$ref$y)),
       g = .dlColErr(.r$got$g, .r$ref$g, .r$floored),
       H = .dlColErr(.r$got$H, .r$ref$H, .r$floored),
-      p = max(abs(.r$got$p - .r$ref$p)) / max(abs(.r$ref$p))
+      p = .dlColErr(rbind(.r$got$p), rbind(.r$ref$p), .r$floored)
     )
     .e[!is.finite(.e)] <- Inf
     expect_identical(names(.e)[!(.e <= .tol)], character(0), info = paste(.r$id, paste(signif(.e, 2), collapse = " ")))

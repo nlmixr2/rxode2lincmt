@@ -7,7 +7,9 @@ from dose_lanes_ref import Dm, J, ZERO, ONE, VAL, events_of, simulate, setup, em
 
 T = "5"                                # the time of the steady-state record
 OBS = ["5.1", "5.9", "8.3", "11.7", "17.2", "19.4", "23.5"]
-PRIOR = "50"                           # a bolus at time 0 into the same compartment (no long lag)
+# what runs or stays from time 0 in the same compartment (not with a long lag): 1 a bolus, 2 an infusion that is on at T
+BOLUS = "50"
+RATE, LEN = "15", "11"
 # type, amt (of a fixed infusion: its rate), len
 KINDS = {"bolus": ("bolus", "100", "0"), "fixedRate": ("fixedRate", "15", "3"), "fixedDur": ("fixedDur", "9", "4"),
          "modelRate": ("modelRate", "60", "0"), "modelDur": ("modelDur", "80", "0"),
@@ -82,26 +84,30 @@ def steady(model, kind, cmt, val, ii, adds):
             events.append((at + L, "stop", cmt, r, "due%d" % j))
     return events
 
-def case(ncmt, oral, trans, th, kind, into, ii, adds, lag):
+def case(ncmt, oral, trans, th, kind, into, ii, adds, lag, prior):
     values = [list(v) for v in VAL]
     if lag: values[into][1] = lag
     model, val, lanes, x = setup(ncmt, oral, trans, th, [into], values)
-    prior = [] if lag else [("0", "bolus", into, PRIOR, "0")]
-    events = events_of(prior, val) + steady(model, kind, into, val, ii, adds)
+    prior = 0 if lag else prior
+    before = [[], [("0", "bolus", into, BOLUS, "0")], [("0", "fixedRate", into, RATE, LEN)]][prior]
+    events = events_of(before, val) + steady(model, kind, into, val, ii, adds)
     y = simulate(model, oral, events, OBS)
-    emit("%d,%d,%d,%s,%d,%s,%d,%d" % (ncmt, oral, trans, kind, into, ii, adds, not lag), x, lanes, y)
+    emit("%d,%d,%d,%s,%d,%s,%d,%d" % (ncmt, oral, trans, kind, into, ii, adds, prior), x, lanes, y)
 
 def main():
-    print("# the case: ncmt,oral,trans,kind,compartment,ii,adds (ss = 2),prior bolus")
-    print("times;%s;%s;%s" % (T, ",".join(OBS), PRIOR))
+    print("# the case: ncmt,oral,trans,kind,compartment,ii,adds (ss = 2),prior (1 bolus, 2 infusion)")
+    print("times;%s;%s;%s;%s;%s" % (T, ",".join(OBS), BOLUS, RATE, LEN))
     for name, (typ, amt, length) in KINDS.items():
         print("kind;%s;%s;%s;%s" % (name, typ, amt, length))
     print("val;" + ";".join(",".join(v) for v in VAL))
-    # kind, ii, ss = 2, lag (None: that of VAL); 1.6 and 1.5 are shorter than the infusion, 13.4 is longer than ii
-    variants = [("bolus", "12", False, None), ("modelRate", "12", False, None), ("modelDur", "12", True, None),
-                ("fixedRate", "12", False, None), ("fixedDur", "12", True, None), ("constModel", "0", False, None),
-                ("modelRate", "1.6", False, None), ("bolus", "12", True, None), ("modelDur", "1.5", False, None),
-                ("constFixed", "0", True, None), ("bolus", "12", False, "13.4"), ("modelRate", "12", True, "13.4")]
+    # kind, ii, ss = 2 (a constant infusion is never one), lag (None: that of VAL), prior; 1.6 and 1.5 are shorter than
+    # the infusion, 13.4 is longer than ii
+    variants = [("bolus", "12", False, None, 1), ("modelRate", "12", False, None, 2), ("modelDur", "12", True, None, 2),
+                ("fixedRate", "12", False, None, 1), ("fixedDur", "12", True, None, 1),
+                ("constModel", "0", False, None, 2), ("modelRate", "1.6", False, None, 1),
+                ("bolus", "12", True, None, 2), ("modelDur", "1.5", False, None, 1),
+                ("constFixed", "0", False, None, 1), ("bolus", "12", False, "13.4", 0),
+                ("modelRate", "12", True, "13.4", 0)]
     # oral, ka, compartment dosed
     models = [(0, None, 0), (1, "1.3", 0), (1, "0.3", 1), (1, "1.3", 1), (1, "0.3", 0)]
     gaps = ["0", "1e-14", "1e-10", "1e-7", "1e-5", "5e-4", "7e-4", "1e-2"]
@@ -110,18 +116,18 @@ def main():
         for ncmt, th in shapes(Dm(g)):
             for _ in range(2):
                 oral, ka, into = models[i % len(models)]
-                kind, ii, adds, lag = variants[i % len(variants)]
-                case(ncmt, oral, 2, th + ([ka] if oral else []), kind, into, ii, adds, lag)
+                case(ncmt, oral, 2, th + ([ka] if oral else []), variants[i % len(variants)][0], into,
+                     *variants[i % len(variants)][1:])
                 i += 1
     # ka next to the rate of one compartment
     for g in ("0", "1e-8", "1e-3"):
-        for kind, ii, adds, lag in variants[:2]:
-            case(1, 1, 2, ["0.3", 20, Dm("0.3") * (1 + Dm(g))], kind, 0, ii, adds, lag)
+        for kind, *rest in variants[:2]:
+            case(1, 1, 2, ["0.3", 20, Dm("0.3") * (1 + Dm(g))], kind, 0, *rest)
     # rates far apart, in clearances and volumes: every variant
     th = ["2.1", "21", "3.3", "43", "0.9", "61"]
-    for i, (kind, ii, adds, lag) in enumerate(variants):
+    for i, (kind, *rest) in enumerate(variants):
         ncmt, (oral, ka, into) = 1 + i % 3, models[i % len(models)]
-        case(ncmt, oral, 1, th[:2 * ncmt] + ([ka] if oral else []), kind, into, ii, adds, lag)
+        case(ncmt, oral, 1, th[:2 * ncmt] + ([ka] if oral else []), kind, into, *rest)
 
 if __name__ == "__main__":
     main()

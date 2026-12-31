@@ -138,8 +138,8 @@ def events_of(records, val):
     return events
 
 def simulate(model, oral, events, obs):
-    """the central amount at each time of obs.  An event "ss" adds (or with adds false puts) the amounts and the
-    running infusions of a periodic state"""
+    """the central amount at each time of obs.  An event "ss" adds (or with adds false puts) the amounts of a
+    periodic state and replaces the running infusions by those of its regimen"""
     events.sort(key=lambda e: e[0].v)
     times = sorted([e[0].v for e in events] + [Dm(o) for o in obs])
     meet = [float(a) for a, b in zip(times, times[1:]) if b - a < Dm("1e-6")]
@@ -187,8 +187,7 @@ def simulate(model, oral, events, obs):
             elif kind == "ss":
                 amounts, infusions, adds = x
                 y = [v + w for v, w in zip(y, amounts)] if adds else list(amounts)
-                running = dict(running) if adds else {}
-                running.update(infusions)
+                running = dict(infusions)      # rxode2 ends the running infusions, with ss = 2 too
                 off.discard(cmt)
             elif kind == "off":
                 y[cmt] = ZERO
