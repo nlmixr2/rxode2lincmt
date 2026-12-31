@@ -57,3 +57,10 @@ one on numbers that carry their derivatives.  The first lines give the record
 sequences and the values of the dose parameters; then one case per line:
 
 `ncmt,oral,trans,sequence,compartment;lane values;lanes;value per observation;grad (observation x lane, row-major);weighted Hessian upper triangle;weighted gradient of the Hessian`
+
+## dose_lanes_ss_ref.txt
+
+As `dose_lanes_ref.txt`, for a steady-state record: boluses, infusions shorter
+and longer than the interval, constant infusions, `ss = 1` and `ss = 2`, and a
+lag longer than the interval.  Made by `dose_lanes_ss_ref.py`, which solves the
+periodic state as a fixed point and uses the simulator of `dose_lanes_ref.py`.

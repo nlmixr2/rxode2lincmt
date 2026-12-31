@@ -17,8 +17,9 @@
 
 # Test hook of the FOCEi contractions with estimated dose parameters (src/linCmtAdjDose.h): lane >= 7 is
 # 7 + 4 * cmt + kind (0 f, 1 alag, 2 rate, 3 dur) with the value in val; ev: matrix with the columns at type
-# cmt amt rate on; dt: [step]
-.lcAdjObsDose <- function(ncmt, oral, trans, th, lane, val, ev, dt, wH, wA) {
+# cmt amt rate on; dt: [step]; ss: the steady states, columns type ii lag len lagged constant adds (on of a STEADY
+# event: its row, from 0)
+.lcAdjObsDose <- function(ncmt, oral, trans, th, lane, val, ev, dt, wH, wA, ss = matrix(0, 0, 7)) {
   .r <- .Call(
     `_rxode2lincmt_lcAdjObsDose`,
     as.integer(ncmt),
@@ -30,7 +31,8 @@
     matrix(as.double(ev), nrow = NROW(ev)),
     as.double(dt),
     as.double(wH),
-    as.double(wA)
+    as.double(wA),
+    matrix(as.double(ss), nrow = NROW(ss), ncol = 7)
   )
   stats::setNames(.r, c("g", "H", "p", "y"))
 }

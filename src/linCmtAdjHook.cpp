@@ -414,39 +414,71 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
 }
 
 namespace {
-  // every event of the test hook's matrix has a type, a compartment of the model and, as on, an earlier event
-  bool eventsOk(SEXP ev, int nCmt) {
-    const int n = Rf_nrows(ev);
+  // every event of the test hook's matrix has a type, a compartment of the model and, as on, an earlier event, or for a
+  // steady state its row of ss
+  bool eventsOk(SEXP ev, SEXP ss, int nCmt) {
+    const int n = Rf_nrows(ev), nSs = Rf_nrows(ss);
     const double *m = REAL(ev);
     for (int e = 0; e < n; ++e) {
       const double type = m[n + e], cmt = m[2 * n + e], on = m[5 * n + e];
-      const bool kind = type >= 0 && type <= lck::DoseRec::ON, into = cmt >= 0 && cmt < nCmt;
-      if (!(kind && into && on >= -1 && on < e)) return false;
+      const bool steady = type == lck::DoseRec::STEADY;
+      const bool kind = (steady || (type >= 0 && type <= lck::DoseRec::ON)) && cmt >= 0 && cmt < nCmt;
+      const bool ref = steady ? on >= 0 && on < nSs : on >= -1 && on < e;
+      if (!(kind && ref)) return false;
     }
     return true;
   }
-  // the events ev (one row each, below) and the steps dt; row [observation]: its step
-  void hookEvents(SEXP ev, SEXP dt, lck::DoseBuild& b, std::vector<int>& row) {
+  // row i of ss: type, ii, lag, len, lagged, constant, adds; r: the STEADY event, which has the cmt, amt and rate
+  lck::SsDose hookSteady(SEXP ss, int i, lck::DoseRec r) {
+    const int n = Rf_nrows(ss);
+    const double *m = REAL(ss) + i;
+    lck::SsDose p;
+    r.type = (int)m[0];
+    r.on = -1;
+    p.r = r;
+    p.ii = m[n];
+    p.lag = m[2 * n];
+    p.len = m[3 * n];
+    p.lagged = m[4 * n] != 0.0;
+    p.constant = m[5 * n] != 0.0;
+    p.adds = m[6 * n] != 0.0;
+    return p;
+  }
+  // the events ev (one row each, below) and the steps dt; row [observation]: its step (a steady state adds one)
+  void hookEvents(SEXP ev, SEXP ss, SEXP dt, lck::DoseBuild& b, const lck::DoseSeq& q, std::vector<int>& row) {
     const int n = Rf_length(dt), nE = Rf_nrows(ev);
     const double *m = REAL(ev);
+    std::vector<int> num;  // [event]: its number among the records of b, which has those of steady states too
+    const auto due = [&b]() { for (lck::DoseRec r; b.isDue(r);) b.event(r); };
     for (int k = 0, e = 0; k < n; ++k) {
-      for (; e < nE && m[e] <= k; ++e)
-        b.event(lck::DoseRec{k, (int)m[nE + e], (int)m[2 * nE + e], m[3 * nE + e], m[4 * nE + e], (int)m[5 * nE + e]});
+      for (; e < nE && m[e] <= k; ++e) {
+        lck::DoseRec r{k, (int)m[nE + e], (int)m[2 * nE + e], m[3 * nE + e], m[4 * nE + e], (int)m[5 * nE + e]};
+        num.push_back((int)b.records());
+        if (r.type == lck::DoseRec::STEADY) {
+          b.steady(hookSteady(ss, r.on, r));
+        } else {
+          if (r.on >= 0) r.on = num[r.on];
+          b.event(r);
+        }
+        due();
+      }
+      due();
       b.step(REAL(dt)[k]);
-      row[k] = k;
+      row[k] = (int)q.seg.size() - 1;
     }
   }
 }  // namespace
 
 // Test hook of linCmtAdjObs with dose lanes: ev: matrix with the columns at (0-based step it comes before), type,
-// cmt, amt, rate, on (0-based row of ev, -1); dt [step]; one observation per step.
-// list(g, H, p, central amount per step)
+// cmt, amt, rate, on (0-based row of ev, -1; a steady state: of ss); dt [step]; one observation per step; ss: see
+// hookSteady().  list(g, H, p, central amount per step)
 extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP val,
-                                           SEXP ev, SEXP dt, SEXP wH, SEXP wA) {
+                                           SEXP ev, SEXP dt, SEXP wH, SEXP wA, SEXP ss) {
   const int nL = Rf_length(lane), n = Rf_length(dt), nE = Rf_nrows(ev);
-  if (Rf_length(val) != nL || Rf_length(wH) != n || Rf_length(wA) != n * nL || Rf_ncols(ev) != 6)
+  if (Rf_length(val) != nL || Rf_length(wH) != n || Rf_length(wA) != n * nL || Rf_ncols(ev) != 6 ||
+      Rf_ncols(ss) != 7)
     (Rf_error)("lcAdjObsDose: arguments of the wrong length");
-  if (!eventsOk(ev, INTEGER(ncmt)[0] + INTEGER(oral)[0])) (Rf_error)("lcAdjObsDose: bad event");
+  if (!eventsOk(ev, ss, INTEGER(ncmt)[0] + INTEGER(oral)[0])) (Rf_error)("lcAdjObsDose: bad event");
   linCmtAdjObsArgs a = linCmtAdjObsArgs();
   a.ncmt = INTEGER(ncmt)[0]; a.oral = INTEGER(oral)[0]; a.trans = INTEGER(trans)[0];
   a.th = REAL(th); a.nLane = nL; a.lane = INTEGER(lane); a.laneVal = REAL(val); a.nObs = n;
@@ -456,13 +488,15 @@ extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEX
   SEXP r = PROTECT(Rf_allocVector(VECSXP, 4));
   {
     ObsHook o{REAL(wH), REAL(wA), std::vector<double>(), n, nL};
-    std::vector<double> H((size_t)nL * nL), p(nL), y(n);
+    std::vector<double> H((size_t)nL * nL), p(nL);
     a.seed = obsHookSeed; a.ctx = &o; a.H = H.data(); a.p = p.data();
     lck::DoseSeq q;
     lck::DoseBuild b(q, a.oral, a.lane, a.laneVal, nL);
     std::vector<int> row(n);
-    hookEvents(ev, dt, b, row);
-    obsHookWhy(r, obsRun(modelIn(&a, q.mk), q, row, nullptr, &a, y.data()), o, H, p);
+    hookEvents(ev, ss, dt, b, q, row);
+    std::vector<double> all(q.seg.size()), y(n);
+    obsHookWhy(r, obsRun(modelIn(&a, q.mk), q, row, nullptr, &a, all.data()), o, H, p);
+    for (int k = 0; k < n; ++k) y[k] = all[row[k]];
     SET_VECTOR_ELT(r, 0, vec(o.g, n, nL)); SET_VECTOR_ELT(r, 1, vec(H, nL, nL)); SET_VECTOR_ELT(r, 2, vec(p, 1, nL));
     SET_VECTOR_ELT(r, 3, vec(y, 1, n));
   }
