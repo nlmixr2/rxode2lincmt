@@ -416,13 +416,13 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
 namespace {
   // every event of the test hook's matrix has a type, a compartment of the model and, as on, an earlier event, or for a
   // steady state its row of ss
-  bool eventsOk(SEXP ev, SEXP ss, int nCmt) {
+  bool eventsOk(SEXP ev, SEXP ss, int ncmt, int oral) {
     const int n = Rf_nrows(ev), nSs = Rf_nrows(ss);
     const double *m = REAL(ev);
     for (int e = 0; e < n; ++e) {
       const double type = m[n + e], cmt = m[2 * n + e], on = m[5 * n + e];
       const bool steady = type == lck::DoseRec::STEADY;
-      const bool kind = (steady || (type >= 0 && type <= lck::DoseRec::ON)) && cmt >= 0 && cmt < nCmt;
+      const bool kind = (steady || (type >= 0 && type <= lck::DoseRec::ON)) && cmt >= 0 && cmt < (steady ? oral + 1 : ncmt + oral);  // no steady state into a peripheral
       // a whole number; an event's is not a steady state, which starts no infusion record a stop could end
       const bool ref = on == std::floor(on) &&
         (steady ? on >= 0 && on < nSs : on >= -1 && on < e && (on < 0 || m[n + (int)on] != lck::DoseRec::STEADY));
@@ -430,15 +430,27 @@ namespace {
     }
     return true;
   }
-  // every steady state: the type of a dose, an interval unless constant, and no time below 0
+  bool flag(double x) { return x == 0.0 || x == 1.0; }
+  // a constant infusion as linCmtFwdSsRead() gives it: of a rate, without length, lag or ss = 2
+  bool constantOk(double type, double lag, double len, double adds) {
+    const bool rate = type >= lck::DoseRec::FIXED_RATE && type <= lck::DoseRec::MODEL_RATE;
+    return rate && lag == 0.0 && len == 0.0 && adds == 0.0;
+  }
+  // doses every ii: a bolus without a length or an infusion with one, a lag only when lagged and of few intervals
+  bool regimenOk(double type, double ii, double lag, double len, double lagged) {
+    const bool bolus = type == lck::DoseRec::BOLUS;
+    const bool infusion = type >= lck::DoseRec::FIXED_RATE && type <= lck::DoseRec::MODEL_DUR;
+    const bool times = std::isfinite(ii) && ii > 0 && lag >= 0 && lag <= 1000 * ii && (lagged == 1.0 || lag == 0.0);
+    return times && (bolus ? len == 0.0 : infusion && std::isfinite(len) && len > 0 && len <= 1000 * ii);
+  }
   bool steadyRowsOk(SEXP ss) {
     const int n = Rf_nrows(ss);
     const double *m = REAL(ss);
     for (int i = 0; i < n; ++i) {
       const double type = m[i], ii = m[n + i], lag = m[2 * n + i], len = m[3 * n + i];
-      const bool dose = type == lck::DoseRec::BOLUS || (type >= lck::DoseRec::FIXED_RATE && type <= lck::DoseRec::MODEL_DUR);
-      const bool times = std::isfinite(lag) && lag >= 0 && std::isfinite(len) && len >= 0;
-      if (!(dose && times && (m[5 * n + i] != 0.0 || (std::isfinite(ii) && ii > 0)))) return false;
+      const double lagged = m[4 * n + i], constant = m[5 * n + i], adds = m[6 * n + i];
+      if (!(flag(lagged) && flag(constant) && flag(adds))) return false;
+      if (!(constant == 1.0 ? constantOk(type, lag, len, adds) : regimenOk(type, ii, lag, len, lagged))) return false;
     }
     return true;
   }
@@ -492,7 +504,7 @@ extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEX
   if (Rf_length(val) != nL || Rf_length(wH) != n || Rf_length(wA) != n * nL || Rf_ncols(ev) != 6 ||
       Rf_ncols(ss) != 7)
     (Rf_error)("lcAdjObsDose: arguments of the wrong length");
-  if (!eventsOk(ev, ss, INTEGER(ncmt)[0] + INTEGER(oral)[0]) || !steadyRowsOk(ss))
+  if (!eventsOk(ev, ss, INTEGER(ncmt)[0], INTEGER(oral)[0]) || !steadyRowsOk(ss))
     (Rf_error)("lcAdjObsDose: bad event");
   linCmtAdjObsArgs a = linCmtAdjObsArgs();
   a.ncmt = INTEGER(ncmt)[0]; a.oral = INTEGER(oral)[0]; a.trans = INTEGER(trans)[0];

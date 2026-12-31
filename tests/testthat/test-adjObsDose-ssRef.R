@@ -42,7 +42,7 @@
   .constant <- .ii == 0
   .t0 <- ref$t0
   # type, ii, lag, len, lagged, constant, adds
-  .ss <- matrix(c(.type, .ii, .lag, if (.constant) 0 else .len, !.constant, .constant, as.integer(.h[7])), 1)
+  .ss <- matrix(c(.type, .ii, if (.constant) c(0, 0) else c(.lag, .len), !.constant, .constant, as.integer(.h[7])), 1)
   # time, type, cmt, amt, rate, on
   .ev <- list(c(if (.constant) .t0 + .lag else .t0, 12, .cmt, .amt, .rate, 0))
   .due <- numeric(0)
@@ -123,4 +123,32 @@ test_that("a steady state: the dose lanes match the high-precision references", 
     .e[!is.finite(.e)] <- Inf
     expect_identical(names(.e)[!(.e <= .tol)], character(0), info = paste(.r$id, paste(signif(.e, 2), collapse = " ")))
   }
+})
+
+test_that("the hook refuses a steady state that a solve cannot give", {
+  # one steady-state record into cmt of a two-compartment iv model
+  run <- function(ss, cmt = 0) {
+    .lcAdjObsDose(
+      2,
+      0,
+      1,
+      c(2, 20, 3, 40),
+      0:3,
+      c(2, 20, 3, 40),
+      matrix(c(0, 12, cmt, 100, 0, 0), 1),
+      1,
+      1,
+      rep(1, 4),
+      matrix(ss, 1)
+    )
+  }
+  expect_true(all(is.finite(run(c(0, 12, 0.35, 0, 1, 0, 0))$H)))
+  expect_error(run(c(0, 12, 0.35, 0, 1, 0, 0), cmt = 1), "bad event") # into a peripheral compartment
+  expect_error(run(c(0, 12, 0.35, 3, 1, 0, 0)), "bad event") # a bolus with a length
+  expect_error(run(c(5, 12, 0.35, 0, 1, 0, 0)), "bad event") # an infusion without one
+  expect_error(run(c(0, 0, 0, 0, 0, 1, 0)), "bad event") # a constant bolus
+  expect_error(run(c(5, 0, 0, 0, 0, 1, 1)), "bad event") # a constant infusion with ss = 2
+  expect_error(run(c(0, 12, 0.35, 0, 0, 0, 0)), "bad event") # a lag, not lagged
+  expect_error(run(c(0, 1e-20, 1, 0, 1, 0, 0)), "bad event") # more intervals than the list can hold
+  expect_error(run(c(0, 12, 0.35, 0, NA, 0, 0)), "bad event")
 })
