@@ -14,12 +14,11 @@ namespace lck {
     int ncmt = 1, oral = 0, trans = 1;
     double th[7] = {0, 0, 0, 0, 0, 0, 0};  // slots in the theta layout
     int nLane = 0, lane[ADJ_MAXQ] = {0, 0, 0, 0, 0, 0, 0};
-    const std::vector<Rec> *rec = nullptr;
   };
 
   using AdjJet2 = stan::math::jet<ADJ_MAXQ, 2>;
   // micro constants from the theta layout (the Eigen macro map is compiled once, in linCmt.cpp)
-  Micro<double> adjMicroD(int ncmt, int oral, int trans, const double *th);
+  Micro<double> adjMicroD(int ncmt, int oral, int trans, const double *th, int off = 0);
   Micro<AdjJet2> adjMicroJ(int ncmt, int oral, int trans, const AdjJet2 *th);
 
   // the one slot map for every slot count: jet<7, 2> seeded on the first n slots, the others stay constants

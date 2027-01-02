@@ -45,3 +45,28 @@ test_that("replay from the tape equals linCmtB's amounts: bolus, infusion, ss", 
     }
   }
 })
+
+test_that("a value read again in one solver step, and the rate probe, leave one tape row per step", {
+  .between <- c(as.list(c(-3L, -4L, -5L, -9L, -15L)), list(c(-5L, -15L, -5L)))
+  for (nm in names(.tpTheta)) {
+    m <- .tpTheta[[nm]]
+    ev <- data.frame(
+      time = c(0, 1, 3, 6, 24, 25, 30),
+      cmt = c(0L, -1L, -1L, -1L, 0L, -1L, -1L),
+      amt = c(500, 0, 0, 0, 300, 0, 0),
+      rate = 0
+    )
+    .n <- nrow(ev)
+    for (.type in c(0L, 3L, 13L)) {
+      ss <- data.frame(type = rep(0L, .n), tau = 0, var = 0, cmt = 0L)
+      if (.type != 0L) {
+        ss[5, ] <- list(.type, 24, 300, 0L)
+      }
+      .run <- function(b) .hsRun(ev, m$th, m$ncmt, m$oral, useB = TRUE, ss = ss, tape = TRUE, between = b)$tape
+      .one <- .run(NULL)
+      for (.b in .between) {
+        expect_equal(.run(.b), .one, label = paste(nm, "type", .type, "between", paste(.b, collapse = " ")))
+      }
+    }
+  }
+})

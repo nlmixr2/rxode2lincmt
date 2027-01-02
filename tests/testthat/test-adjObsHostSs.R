@@ -48,6 +48,13 @@ test_that("steady states at the first two records", {
   .check <- .ahChecker()
   .check(list(.ahRec(0, 1, 60, ii = 3, ss = 2), .ahRec(5.2, 1, 25, ii = 3, ss = 2)), dose = "F")
   .check(list(.ahRec(0, 1, 60, ii = 3, ss = 1), .ahRec(5.2, 1, 25, ii = 3, ss = 2)), lag = FALSE)
+  # at one time: no interval between them, and an armed solve does not evaluate the model at a record
+  for (.s in list(c(2, 1), c(1, 2), c(2, 2))) {
+    for (.rate in list(c(30, 10), c(0, 10), c(30, 0))) {
+      .ev <- Map(function(s, r, amt) .ahRec(0, 1, amt, rate = r, ii = 6, ss = s), .s, .rate, c(60, 25))
+      .check(.ev, lag = FALSE)
+    }
+  }
 })
 
 test_that("a steady state that rxode2 iterated and stopped early has the derivatives of the doses it gave", {

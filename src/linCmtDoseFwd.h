@@ -304,6 +304,31 @@ static void linCmtFwdDue(LinCmtDoseFwd &d, const LinCmtAmtOps &o) {
   }
 }
 
+// The m initial amounts and the records before sorted position `end` as events, steady states among them (ss).  false:
+// one the list does not follow
+static bool linCmtFwdAll(LinCmtDoseList &l, linCmtBind &b, rx_solving_options *op, int m, int oral, int end) {
+  for (int c = 0; c < m; ++c) {
+    const double v = linCmtOriginIni0(l.ind, op, c);
+    if (v != 0.0) l.ini.push_back(lck::DoseRec{-1, lck::DoseRec::ON, c, v, 0.0, -1});
+  }
+  l.initial(-1);
+  return linCmtWalk(-1, end - 1, end - 1, [&](int j, bool own) {
+    const linCmtDose d = linCmtDoseOf(l.ind, IND(l.ind, ix)[j], OPT(op, linOffset));
+    if ((d.evid == 3) != own) return true;
+    const int kind = l.add(j, d, op, m);
+    if (kind == lck::DoseRec::PUSHED) l.rec.push_back(lck::DoseRec{j, kind, 0, 0.0, 0.0, -1});
+    // not one of which rxode2 does not tell what it got
+    if (kind != lck::DoseRec::STEADY) {
+      return kind != -2 && (kind < 0 || kind > lck::DoseRec::MULT || !std::isnan(l.rec.back().f));
+    }
+    lck::SsDose p;
+    if (!linCmtFwdSsRead(l, b, op, j, d, oral, m, b.tapeTrans, p)) return false;
+    l.rec.push_back(lck::DoseRec{j, kind, d.cmt, 0.0, 0.0, (int)l.ss.size()});
+    l.ss.push_back(p);
+    return true;
+  });
+}
+
 // The dispositions with the compartments `off` turned off: those at the time of the state, not of the call
 static inline void linCmtFwdDisp(const LinCmtAmtOps &o, int off, lck::Disp<double> &dp) {
   lck::makeDisp(dp, o.lc.linCmtMicro<double>(o.g, o.ka, off));

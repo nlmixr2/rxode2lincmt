@@ -82,26 +82,26 @@ test_that("steady states at the first two records", {
   ss[1, ] <- list(3L, 12, -100, 0L)
   ss[2, ] <- list(2L, 12, 3, 0L)
   first <- rbind(c(0, 0, 1, 3, 12, -100, 0, 12, 0, 0, 57), matrix(c(0, 0, 1, 0, 0, 0, 0, 12, 0, 0, -100), 80, 11, TRUE))
-  # passes of the second one at its stop record, iterated only: they could be of the first one
-  cycle <- rbind(c(1, 3, 1, 0, 0, 0, 0, 3, -100, 0, 0), c(1, 3, 1, 0, 0, 0, 3, 12, 100, 0, 0))
-  second <- rbind(c(1, 3, 1, 0, 0, 0, 0, 0, 100, 0, 0), cycle[rep(1:2, 40), ])
+  # passes of the second one, iterated only: nothing but the record they run at says that they are not of the first one
+  cycle <- rbind(c(1, 1, 1, 0, 0, 0, 0, 3, -100, 0, 0), c(1, 1, 1, 0, 0, 0, 3, 12, 100, 0, 0))
+  second <- rbind(c(1, 1, 1, 0, 0, 0, 0, 0, 100, 0, 0), cycle[rep(1:2, 40), ])
   # the record of each tells them apart
   .asFdCheck(m, ev, ss, "two at one time", rbind(first, second))
-  # the same bolus twice, the second one iterated at another record before its closed form
+  # the same bolus twice, the second one iterated before its closed form
   ss[1:2, ] <- data.frame(type = 13L, tau = 12, var = 100, cmt = 0L)
   .closed <- function(rec, idx) {
     rbind(c(rec, idx, 1, 3, 12, 100, 0, 12, 0, 0, 0), c(rec, idx, 1, 0, 0, 0, 12, 24, 0, 0, 100))
   }
-  passes <- matrix(c(1, 3, 1, 0, 0, 0, 0, 12, 0, 0, 100), 40, 11, byrow = TRUE)
-  .asFdCheck(m, ev, ss, "the same bolus twice", rbind(.closed(0, 0), passes, .closed(1, 3)))
+  passes <- matrix(c(1, 1, 1, 0, 0, 0, 0, 12, 0, 0, 100), 40, 11, byrow = TRUE)
+  .asFdCheck(m, ev, ss, "the same bolus twice", rbind(.closed(0, 0), passes, .closed(1, 1)))
   # and iterated only, in few passes (a low maxSS)
   r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(.closed(0, 0), passes[1:2, ]))
   expect_identical(r$adj$why, 4L)
-  # the first one iterated only, the closed form of the second one at another record
+  # the first one iterated only, a closed form for the second one
   first <- passes
   first[, 1:2] <- 0
   ss$type <- c(3L, 3L, 0L, 0L, 0L)
-  r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(first, .closed(1, 3)))
+  r <- .asRun(m, ev, ss, 0:2, numeric(3), numeric(9), rbind(first, .closed(1, 1)))
   expect_identical(r$adj$why, 4L)
 })
 
