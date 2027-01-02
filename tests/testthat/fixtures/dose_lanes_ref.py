@@ -111,8 +111,15 @@ class Model:
         half = (dt * dt).scale(Dm("0.5"))
         return [v + dt * a + half * c for v, a, c in zip(y, f, ff)]
 
-def simulate(model, oral, records, val, obs):
-    """the central amount at each time of obs.  records: (time, type, cmt, amt, len); val[cmt]: f, lag, rate, dur"""
+def infusion(typ, f, a, length, rate, dur):
+    """the rate and the length of an infusion record (its amount a, its length as written)"""
+    if typ == "fixedRate": return a, f * J(Dm(length))
+    if typ == "fixedDur": return f * a, J(Dm(length))
+    if typ == "modelRate": return rate, f * a / rate
+    return f * a / dur, dur
+
+def events_of(records, val):
+    """(time, kind, cmt, J, id of the record) of each record, unsorted"""
     events = []                        # (time, kind, cmt, J, id of the infusion)
     for no, (time, typ, cmt, amt, length) in enumerate(records):
         f, lag, rate, dur = val[cmt]
@@ -125,12 +132,14 @@ def simulate(model, oral, records, val, obs):
         if typ in ("bolus", "replace", "mult"):
             events.append((t, typ, cmt, f * a, no))
             continue
-        if typ == "fixedRate": r, L = a, f * J(Dm(length))
-        elif typ == "fixedDur": r, L = f * a, J(Dm(length))
-        elif typ == "modelRate": r, L = rate, f * a / rate
-        else: r, L = f * a / dur, dur
+        r, L = infusion(typ, f, a, length, rate, dur)
         events.append((t, "start", cmt, r, no))
         events.append((t + L, "stop", cmt, r, no))
+    return events
+
+def simulate(model, oral, records, val, obs):
+    """the central amount at each time of obs.  records: (time, type, cmt, amt, len); val[cmt]: f, lag, rate, dur"""
+    events = events_of(records, val)
     events.sort(key=lambda e: e[0].v)
     times = sorted([e[0].v for e in events] + [Dm(o) for o in obs])
     meet = [float(a) for a, b in zip(times, times[1:]) if b - a < Dm("1e-6")]
@@ -243,7 +252,7 @@ def case(ncmt, oral, trans, th, name, into):
     P = [sum(wA[o][s] * sym(y[o], s, r) for o in range(len(obs)) for s in range(m)) for r in range(m)]
     f = lambda a: ",".join("%.16g" % float(v) for v in a)
     print(";".join([
-        "%d,%d,%d,%s,%d" % (ncmt, oral, trans, name, into), f(x), ",".join(str(l) for l in lanes),
+        "%d,%d,%d,%s,%d" % (ncmt, oral, trans, name, into), f(x), ",".join(str(lane) for lane in lanes),
         f(v.v for v in y), f(v.g.get(i, 0) for v in y for i in range(m)),
         f(H[(i, j)] for i in range(m) for j in range(i, m)), f(P)]), flush=True)
 

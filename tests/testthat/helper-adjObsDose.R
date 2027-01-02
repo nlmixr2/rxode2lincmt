@@ -82,10 +82,11 @@
 # a comma-separated field of the reference fixtures
 .dlNum <- function(s) as.numeric(strsplit(s, ",", fixed = TRUE)[[1]])
 
-# Worst error of each lane (column), relative to the largest entry of its reference column (a column that is 0 in the
-# reference, up to its rounding: of all).  floored: the columns held to 1 % of the largest entry at least, the exchange constants of the k,
-# k12, k21 parameterization: a derivative by one of them next to 0 is itself next to 0, and the sweep raises the smaller
-# of a pair to 1e-14 of the larger (src/linCmtDd.h).
+# Worst error of each lane (column), relative to the largest entry of its reference column; a column that is 0
+# throughout (to 1e-30 of the largest entry) is scaled by the largest entry of all.  floored: the columns held to
+# 1 % of the largest entry at least, the exchange constants of the k, k12, k21 parameterization: a derivative by one
+# of them next to 0 is itself next to 0, and the sweep raises the smaller of a pair to 1e-14 of the larger
+# (src/linCmtDd.h).
 .dlColErr <- function(got, ref, floored) {
   .top <- apply(abs(ref), 2, max)
   .top[floored] <- pmax(.top[floored], 1e-2 * max(.top))

@@ -1,5 +1,5 @@
 # Steady states beside estimated dose parameters, and steady states that stopped early, in the costate sweep on a real
-# solve (.ahChecker())
+# solve, checked through the ahChecker helper
 
 .asDose <- function(ss, rate = 0, amt = 60) list(.ahRec(0, 1, 40), .ahRec(2.2, 1, amt, rate = rate, ii = 3, ss = ss))
 

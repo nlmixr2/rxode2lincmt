@@ -41,12 +41,12 @@
   .wA <- matrix(0, .m, length(.s$dt))
   .wA[, .s$obs] <- outer(seq_len(.m) - 1, .o, function(s, o) 1 + ((o + 2 * s) %% 5) / 8)
   .r <- .lcAdjObsDose(.ncmt, .oral, as.integer(.h[3]), .x[seq_len(.ns)], .lane, .x, .s$ev, .s$dt, .wH, .wA)
-  .H <- matrix(0, .m, .m)
-  .H[lower.tri(.H, diag = TRUE)] <- .dlNum(cs[6])
-  .H <- .H + t(.H) - diag(diag(.H), .m)
+  .hRef <- matrix(0, .m, .m)
+  .hRef[lower.tri(.hRef, diag = TRUE)] <- .dlNum(cs[6])
+  .hRef <- .hRef + t(.hRef) - diag(diag(.hRef), .m)
   list(
     got = list(y = .r$y[1, .s$obs], g = .r$g[.s$obs, , drop = FALSE], H = .r$H, p = as.vector(.r$p)),
-    ref = list(y = .dlNum(cs[4]), g = matrix(.dlNum(cs[5]), .no, byrow = TRUE), H = .H, p = .dlNum(cs[7])),
+    ref = list(y = .dlNum(cs[4]), g = matrix(.dlNum(cs[5]), .no, byrow = TRUE), H = .hRef, p = .dlNum(cs[7])),
     floored = .dlFloored(as.integer(.h[3]), .ncmt),
     id = paste(cs[1], paste(signif(.x[seq_len(.ns)], 17), collapse = " "))
   )
