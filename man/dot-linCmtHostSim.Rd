@@ -31,14 +31,18 @@
   forwardMax,
   inits,
   opInits,
-  hostIni
+  hostIni,
+  steps,
+  thetaBefore = NULL,
+  between = NULL
 )
 }
 \arguments{
 \item{t}{record times (sorted)}
 
 \item{doseCmt}{linCmt state receiving the record's dose (0 = depot when
-oral, else central), or -1 for an observation}
+oral, else central), -1 for an observation, -3 for a reset (EVID 3), or -9
+for the start record rxode2 adds before data that begin after time 0}
 
 \item{doseAmt}{bolus amount (0 for none)}
 
@@ -70,7 +74,8 @@ passes (\code{NA} for the record's own); a 0 x 0 matrix for none}
 \item{linH}{finite-difference steps (length 7) for the FD methods}
 
 \item{ss}{per-record steady-state type (0 none, 1 infinite infusion, 2
-repeated infusion, 3 repeated bolus) evaluated at that record}
+repeated infusion, 3 repeated bolus; 12 and 13 the same added to the
+solved state, \code{ss = 2}) evaluated at that record}
 
 \item{ssTau, ssVar}{steady-state interval and infusion duration or bolus
 amount per record}
@@ -96,6 +101,20 @@ rxode2's \code{u_inis()} leaves in \code{ind->solve} and copies to
 \item{hostIni}{\code{FALSE} to leave rxode2's \code{ind->linCmtIni} accessor
 (\code{.rxode2ptrs()} slot 121) unbound, as with an rxode2 that does not
 send it}
+
+\item{steps}{advances rxode2 takes at a record besides the one to it, in
+order: the pieces before the doses it pushed into the interval, and the
+passes of a lagged steady state.  One row each: the record, \code{ind->idx},
+\code{ind->doSS}, \code{ind->linSS}, \code{ssTau}, \code{ssVar}, start, end, then the event
+that ends it: rate change, compartment (-1 none), bolus amount.  Record
+and index are 0-based; a 0 x 11 matrix for none}
+
+\item{thetaBefore}{\code{theta} of a whole pass (solve and output) made first on
+the same subject, as a fit's earlier evaluation, or \code{NULL} for none}
+
+\item{between}{\code{which1} of the sentinels (with \code{which2} 0) a model calls in
+each solver step after its value call, each followed by the value call
+again (\code{useB} only), or \code{NULL} for none}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass

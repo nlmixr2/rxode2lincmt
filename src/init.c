@@ -20,6 +20,8 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP);
 SEXP _rxode2lincmt_hasIndSolveThread(void);
 SEXP _rxode2lincmt_hasCarryAccessors(void);
 SEXP _rxode2lincmt_hasLinCmtIni(void);
+SEXP _rxode2lincmt_hasDoseRec(void);
+SEXP _rxode2lincmt_hasIndOn(void);
 SEXP _rxode2lincmt_hostFieldNames(void);
 // src/solComp.cpp, src/macros2micros.cpp, src/rxDerived.cpp
 SEXP _rxode2lincmt_solComp2(SEXP, SEXP, SEXP);
@@ -39,6 +41,7 @@ SEXP _rxode2lincmt_linCmtCarrySetFast(SEXP);
 SEXP _rxode2lincmt_linCmtCarrySentinelMax(void);
 SEXP _rxode2lincmt_linCmtEtaDirMax(void);
 SEXP _rxode2lincmt_linCmtCarryMaxPairs(void);
+SEXP _rxode2lincmt_linCmtCarrySsPart(void);
 SEXP _rxode2lincmt_linCmtCarryFastStats(SEXP);
 SEXP _rxode2lincmt_carryEventProbe(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
                                    SEXP, SEXP);
@@ -47,10 +50,12 @@ SEXP _rxode2lincmt_linCmtCarryLiveTest(SEXP, SEXP, SEXP, SEXP, SEXP,
 SEXP _rxode2lincmt_linCmtBSensTypesSeen(SEXP);
 SEXP _rxode2lincmt_linCmtBThreadsSeen(SEXP);
 SEXP _rxode2lincmt_linCmtValueCacheCheck(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
-SEXP _rxode2lincmt_linCmtHostSim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
+SEXP _rxode2lincmt_linCmtHostSim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
                                   SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
-                                  SEXP, SEXP, SEXP, SEXP);
-SEXP _rxode2lincmt_linCmtEtaCarrySim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+                                  SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+SEXP _rxode2lincmt_linCmtHostResolve(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+SEXP _rxode2lincmt_linCmtEtaCarrySim(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
+                                      SEXP);
 
 static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_ptr", (DL_FUNC) &_rxode2lincmt_ptr, 0},
@@ -61,6 +66,8 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_hasIndSolveThread", (DL_FUNC) &_rxode2lincmt_hasIndSolveThread, 0},
   {"_rxode2lincmt_hasCarryAccessors", (DL_FUNC) &_rxode2lincmt_hasCarryAccessors, 0},
   {"_rxode2lincmt_hasLinCmtIni", (DL_FUNC) &_rxode2lincmt_hasLinCmtIni, 0},
+  {"_rxode2lincmt_hasDoseRec", (DL_FUNC) &_rxode2lincmt_hasDoseRec, 0},
+  {"_rxode2lincmt_hasIndOn", (DL_FUNC) &_rxode2lincmt_hasIndOn, 0},
   {"_rxode2lincmt_hostFieldNames", (DL_FUNC) &_rxode2lincmt_hostFieldNames, 0},
   {"_rxode2lincmt_solComp2", (DL_FUNC) &_rxode2lincmt_solComp2, 3},
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},
@@ -73,14 +80,16 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_linCmtCarrySentinelMax", (DL_FUNC) &_rxode2lincmt_linCmtCarrySentinelMax, 0},
   {"_rxode2lincmt_linCmtEtaDirMax", (DL_FUNC) &_rxode2lincmt_linCmtEtaDirMax, 0},
   {"_rxode2lincmt_linCmtCarryMaxPairs", (DL_FUNC) &_rxode2lincmt_linCmtCarryMaxPairs, 0},
+  {"_rxode2lincmt_linCmtCarrySsPart", (DL_FUNC) &_rxode2lincmt_linCmtCarrySsPart, 0},
   {"_rxode2lincmt_linCmtCarryFastStats", (DL_FUNC) &_rxode2lincmt_linCmtCarryFastStats, 1},
   {"_rxode2lincmt_carryEventProbe", (DL_FUNC) &_rxode2lincmt_carryEventProbe, 13},
   {"_rxode2lincmt_linCmtCarryLiveTest", (DL_FUNC) &_rxode2lincmt_linCmtCarryLiveTest, 10},
   {"_rxode2lincmt_linCmtBSensTypesSeen", (DL_FUNC) &_rxode2lincmt_linCmtBSensTypesSeen, 1},
   {"_rxode2lincmt_linCmtBThreadsSeen", (DL_FUNC) &_rxode2lincmt_linCmtBThreadsSeen, 1},
   {"_rxode2lincmt_linCmtValueCacheCheck", (DL_FUNC) &_rxode2lincmt_linCmtValueCacheCheck, 7},
-  {"_rxode2lincmt_linCmtHostSim", (DL_FUNC) &_rxode2lincmt_linCmtHostSim, 27},
-  {"_rxode2lincmt_linCmtEtaCarrySim", (DL_FUNC) &_rxode2lincmt_linCmtEtaCarrySim, 9},
+  {"_rxode2lincmt_linCmtHostSim", (DL_FUNC) &_rxode2lincmt_linCmtHostSim, 30},
+  {"_rxode2lincmt_linCmtHostResolve", (DL_FUNC) &_rxode2lincmt_linCmtHostResolve, 9},
+  {"_rxode2lincmt_linCmtEtaCarrySim", (DL_FUNC) &_rxode2lincmt_linCmtEtaCarrySim, 14},
   {NULL, NULL, 0}
 };
 

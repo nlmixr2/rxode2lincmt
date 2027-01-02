@@ -73,6 +73,21 @@ extern lcIndIntP_t _lcIndLinCmtCarryRow;
    block (RXLC_ORIGIN_MAX of them), copied from ind->solve after u_inis(): */
 typedef double *(*lcIndDblP_t)(rx_solving_options_ind *);
 extern lcIndDblP_t _lcIndLinCmtIni;
+/* what the solve did with the dosing record at a sorted position: *f the f() it applied, the return value the record
+   that started the infusion it stops (-1: none); found by its name in the table: */
+typedef int (*lcDoseRec_t)(rx_solving_options_ind *, int, double *);
+extern lcDoseRec_t _lcDoseRec;
+typedef int (*lcDoseCov_t)(rx_solving_options_ind *, int);
+extern lcDoseCov_t _lcDoseCovMoves;
+/* the dose interval of a raw record, by name as well */
+typedef double (*lcIndIi_t)(rx_solving_options_ind *, int);
+extern lcIndIi_t _lcIndIi;
+/* the number of the subject's solve, by name; 0 while rxode2 only looks at the rates of a steady state (NULL: an rxode2
+   that does not tell, linCmtBsolveInfer()) */
+typedef unsigned int (*lcIndCount_t)(rx_solving_options_ind *);
+extern lcIndCount_t _lcIndSolveNo;
+// the covariates an interval is solved with (linCmtCovKind(); NULL: an rxode2 that does not tell)
+extern lcOpInt_t _lcOpLocf;
 
 /* The subject's thread slot for a pool of mx: the one rxode2 recorded at its
    setup, so no thread-local read per call; else rx_get_thread() */
@@ -104,6 +119,9 @@ static inline rx_solve *getRxSolve_(void) {
 #define EVID0_INFRM 8
 #define EVID0_SS0 9
 #define EVID0_SS 10
+#define EVID0_SS3 11
+#define EVID0_SS30 12
+#define EVID0_SSINF3 13
 #define EVID0_SS20 19
 #define EVID0_SS2 20
 #define EVID0_OFF 30
@@ -120,6 +138,11 @@ static inline void getWh(int evid, int *wh, int *cmt, int *wh100, int *whI, int 
   *wh0   = (*wh % 10000) / 100;
   *cmt   = *wh0 - 1 + *wh100 * 100;
   *wh0   = evid - *wh100 * 100000 - *whI * 10000 - *wh0 * 100;
+  // ss = 3 reads as ss = 1 (rxode2#1728)
+  if (evid >= 100 && *wh0 >= EVID0_SS3 && *wh0 <= EVID0_SSINF3) {
+    *wh0 = (*wh0 == EVID0_SS3) ? EVID0_SS :
+      ((*wh0 == EVID0_SS30) ? EVID0_SS0 : EVID0_SSINF);
+  }
 }
 
 /* From rxode2's rxode2parse.h / rxode2parseHandleEvid.h / rxode2.h */
