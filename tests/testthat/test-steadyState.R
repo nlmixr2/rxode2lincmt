@@ -424,3 +424,43 @@ test_that("without a steady state every amount is NaN", {
     }
   }
 })
+
+test_that("a growing model has no steady state: NaN (#78)", {
+  .isNan <- function(par, ncmt, oral0, cs) {
+    .a <- .ssArgs(cs)
+    for (.deriv in c(FALSE, TRUE)) {
+      .r <- do.call(.ssCall, c(list(par, ncmt, oral0), .a, list(deriv = .deriv)))
+      .lab <- sprintf("ncmt %d oral %d type %d deriv %d", ncmt, oral0, .a$type, .deriv)
+      expect_true(all(is.nan(.r$Alast[seq_len(ncmt + oral0)])), label = .lab)
+    }
+  }
+  for (.ncmt in 1:3) {
+    for (.oral0 in 0:1) {
+      .par <- .ssPar
+      .par[["cl"]] <- -0.5
+      for (.cs in .ssCases(.ncmt, .oral0)) {
+        .isNan(.par, .ncmt, .oral0, .cs)
+      }
+      # infusions longer than the interval
+      .isNan(.par, .ncmt, .oral0, list(type = 2L, rate = c(numeric(.oral0), 7), tau = 12, tinf = 30))
+    }
+  }
+})
+
+test_that("a growing depot has a steady state only while nothing enters it (#78)", {
+  .par <- .ssPar
+  .par[["ka"]] <- -0.1
+  for (.ncmt in 1:3) {
+    for (.cs in .ssCases(.ncmt, 1L)) {
+      .a <- .ssArgs(.cs)
+      .depot <- if (.a$type == 3L) .a$bolusCmt == 0L else .a$rate[1L] != 0
+      .r <- do.call(.ssCall, c(list(.par, .ncmt, 1L), .a))
+      .amt <- .r$Alast[seq_len(.ncmt + 1L)]
+      if (.depot) {
+        expect_true(all(is.nan(.amt)))
+      } else {
+        expect_equal(.amt, do.call(.ssRef, c(list(.par, .ncmt, 1L), .a)), tolerance = 1e-8)
+      }
+    }
+  }
+})

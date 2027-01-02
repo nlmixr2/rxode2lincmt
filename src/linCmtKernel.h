@@ -1205,6 +1205,11 @@ namespace lck {
     return e[0] > 0.0 && e[2] > 0.0 && e[0] * e[1] > e[2];
   }
 
+  // a central or peripheral amount that only grows, as decays() of the values
+  template <class T> inline bool grows(const Micro<T>& m) {
+    return anyNegative(m) && !decays(Micro<double>{m.ncmt, m.oral, val(m.ka), val(m.k10), val(m.k12), val(m.k21), val(m.k13), val(m.k31)});
+  }
+
   // (I - Phi(tau))^-1 of the values.  What a unit in compartment j leaves behind elsewhere (o[i][j], i != j)
   // and what of it is gone (loss[j] = k10 int Phi_cj) are positive and sum to 1 - Phi_jj: the elimination on
   // them adds positive numbers only and keeps every digit for tau rates near 0.  A pivot of 0 is a
@@ -1316,6 +1321,8 @@ namespace lck {
     double yv[4];
     for (int i = 0; i < n; ++i) yv[i] = val(d[i]);
     inv.solve(yv);
+    // a depot that grows (ka < 0) has a steady state only while nothing enters it
+    if (dp.mc.oral && val(dp.mc.ka) < 0.0 && val(d[0]) != 0.0) for (int i = 0; i < n; ++i) yv[i] = NAN;
     for (int i = 0; i < n; ++i) y[i] = yv[i];
     if (Ord<T>::v == 0) return;
     Prop<T> p;
@@ -1331,11 +1338,12 @@ namespace lck {
 
   // infinite infusion: y = -A^-1 b, every compartment in closed form.  As SsInv: a peripheral compartment
   // without exchange is empty and stays so (what an exchange would take from the central one is lost), and
-  // every amount is NaN where one of them only grows (nothing leaves a compartment that is fed)
+  // every amount is NaN where one of them only grows (nothing leaves a compartment that is fed, or a rate is
+  // negative enough that it does not decay; -A^-1 b would then only be a number)
   template <class T> void ssInfinite(const Micro<T>& mc, double rd, double rc, T *y) {
     const int c = mc.oral, n = mc.oral + mc.ncmt;
     const T *out[2] = {&mc.k12, &mc.k13}, *back[2] = {&mc.k21, &mc.k31};
-    bool empty[2], none = mc.oral && rd != 0.0 && val(mc.ka) == 0.0;
+    bool empty[2], none = grows(mc) || (mc.oral && rd != 0.0 && val(mc.ka) <= 0.0);
     T k = mc.k10;
     for (int j = 0; j < mc.ncmt - 1; ++j) {
       empty[j] = val(*back[j]) == 0.0;
