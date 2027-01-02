@@ -137,13 +137,13 @@ def events_of(records, val):
         events.append((t + L, "stop", cmt, r, no))
     return events
 
-def simulate(model, oral, records, val, obs):
-    """the central amount at each time of obs.  records: (time, type, cmt, amt, len); val[cmt]: f, lag, rate, dur"""
-    events = events_of(records, val)
+def simulate(model, oral, events, obs):
+    """the central amount at each time of obs.  An event "ss" adds (or with adds false puts) the amounts of a
+    periodic state and replaces the running infusions by those of its regimen"""
     events.sort(key=lambda e: e[0].v)
     times = sorted([e[0].v for e in events] + [Dm(o) for o in obs])
     meet = [float(a) for a, b in zip(times, times[1:]) if b - a < Dm("1e-6")]
-    assert not meet, "%s: two times meet at %s, no derivative" % (records, meet)
+    assert not meet, "two times meet at %s, no derivative" % meet
     n = model.n
     y, running, off, now, out = [ZERO] * n, {}, set(), ZERO, []
 
@@ -184,6 +184,11 @@ def simulate(model, oral, records, val, obs):
                 off.discard(cmt)
             elif kind == "stop":
                 running.pop(no, None)
+            elif kind == "ss":
+                amounts, infusions, adds = x
+                y = [v + w for v, w in zip(y, amounts)] if adds else list(amounts)
+                running = dict(infusions)      # rxode2 ends the running infusions, with ss = 2 too
+                off.discard(cmt)
             elif kind == "off":
                 y[cmt] = ZERO
                 off.add(cmt)
@@ -218,22 +223,19 @@ def resolve(name, oral, into):
     """the records of a sequence; into: the compartment "c" stands for"""
     return [(t, typ, into if c == "c" else c, a, L) for t, typ, c, a, L in SEQS[name][1]]
 
-def case(ncmt, oral, trans, th, name, into):
-    """one line: the lanes are the slots, then f, alag, rate, dur of every compartment the sequence doses"""
+def setup(ncmt, oral, trans, th, dosed, values=VAL):
+    """model, val[cmt] (f, lag, rate, dur), lanes (the slots, then those of every compartment dosed) and their values"""
     ns = 2 * ncmt + oral
-    records = resolve(name, oral, into)
-    dosed = sorted({c for _, typ, c, _, _ in records if typ not in ("reset", "off")})
     lanes = list(range(ns)) + [7 + 4 * c + k for c in dosed for k in range(4)]
-    m = len(lanes)
     var = lambda v, i: J(Dm(v), {i: Dm(1)})
     p = [var(x, i) for i, x in enumerate(th)]
-    val = [[J(Dm(x)) for x in row] for row in VAL[:1 + oral]]
+    val = [[J(Dm(x)) for x in row] for row in values[:1 + oral]]
     x = [Dm(t) for t in th]
     e = ns
     for c in dosed:
         for k in range(4):
-            val[c][k] = var(VAL[c][k], e)
-            x.append(Dm(VAL[c][k]))
+            val[c][k] = var(values[c][k], e)
+            x.append(Dm(values[c][k]))
             e += 1
     ka = p[ns - 1] if oral else None
     if trans == 1:                     # CL, V, Q, V2, Q3, V3
@@ -242,19 +244,29 @@ def case(ncmt, oral, trans, th, name, into):
     else:                              # k, v, k12, k21, k13, k31
         k10 = p[0]
         ex = [(p[2 * i], p[2 * i + 1]) for i in range(1, ncmt)]
-    obs = SEQS[name][0]
-    y = simulate(Model(ncmt, oral, k10, ex, ka), oral, records, val, obs)
+    return Model(ncmt, oral, k10, ex, ka), val, lanes, x
+
+def emit(head, x, lanes, y):
+    """one line: the case, lane values, lanes, y per observation, its gradient, weighted Hessian and weighted gradient"""
+    m, nobs = len(lanes), len(y)
     # the weights of the test: exact in binary
-    wH = [1 + Dm(o % 3) / 4 for o in range(len(obs))]
-    wA = [[1 + Dm((o + 2 * s) % 5) / 8 for s in range(m)] for o in range(len(obs))]
+    wH = [1 + Dm(o % 3) / 4 for o in range(nobs)]
+    wA = [[1 + Dm((o + 2 * s) % 5) / 8 for s in range(m)] for o in range(nobs)]
     H = {(i, j): sum(w * v.h.get((i, j), 0) for w, v in zip(wH, y)) for i in range(m) for j in range(i, m)}
     sym = lambda v, i, j: v.h.get((i, j) if i <= j else (j, i), 0)
-    P = [sum(wA[o][s] * sym(y[o], s, r) for o in range(len(obs)) for s in range(m)) for r in range(m)]
+    P = [sum(wA[o][s] * sym(y[o], s, r) for o in range(nobs) for s in range(m)) for r in range(m)]
     f = lambda a: ",".join("%.16g" % float(v) for v in a)
     print(";".join([
-        "%d,%d,%d,%s,%d" % (ncmt, oral, trans, name, into), f(x), ",".join(str(lane) for lane in lanes),
+        head, f(x), ",".join(str(lane) for lane in lanes),
         f(v.v for v in y), f(v.g.get(i, 0) for v in y for i in range(m)),
         f(H[(i, j)] for i in range(m) for j in range(i, m)), f(P)]), flush=True)
+
+def case(ncmt, oral, trans, th, name, into):
+    records = resolve(name, oral, into)
+    dosed = sorted({c for _, typ, c, _, _ in records if typ not in ("reset", "off")})
+    model, val, lanes, x = setup(ncmt, oral, trans, th, dosed)
+    y = simulate(model, oral, events_of(records, val), SEQS[name][0])
+    emit("%d,%d,%d,%s,%d" % (ncmt, oral, trans, name, into), x, lanes, y)
 
 # rates of the k, v, k12, k21, k13, k31 parameterization that meet as g -> 0
 def shapes(g):
