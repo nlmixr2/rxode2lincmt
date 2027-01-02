@@ -70,6 +70,11 @@
   `NaN` for an infinite infusion, and for a dose into a depot with `ka < 0`.
   Both returned meaningless, often negative, amounts (#78).
 
+- A steady state of a growing model says so: `linCmtModelDouble()` and
+  `linCmtModelHess()` warn, and a solve stops with the message when rxode2
+  provides its solve-error recorder, in place of "could not solve the system"
+  (#78).
+
 - The eta-space carry (`linCmtB()` `which1 = -30 .. -39`) read the wrong
   derivatives from the first record after an infusion's stop when a parameter
   changed within the subject: the rate cache for the stop row was overwritten
