@@ -45,3 +45,15 @@ signs (fixed seed).  One case per line:
 kind 0: from the amounts 100, 50, 25, ...; 1: infusion of rate 50 into the
 central compartment; 2: steady state of a dose of 100 every 12, then t; 3:
 steady state of an infusion of rate 50 for 2 every 12, then t.
+
+## dose_lanes_ref.txt
+
+Reference values for `linCmtAdjObs()` with estimated f(), alag(), rate() and
+dur(): the central amount with its first and second derivatives in the slots and
+the dose lanes, at 50 digits, on the close-rate grid (zero, equal and nearly
+equal rates, both sides of the switch to double-double).  Made by
+`dose_lanes_ref.py` (standard library only), which simulates the records one by
+one on numbers that carry their derivatives.  The first lines give the record
+sequences and the values of the dose parameters; then one case per line:
+
+`ncmt,oral,trans,sequence,compartment;lane values;lanes;value per observation;grad (observation x lane, row-major);weighted Hessian upper triangle;weighted gradient of the Hessian`
