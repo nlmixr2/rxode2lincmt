@@ -429,7 +429,10 @@ test_that("a growing model has no steady state: NaN (#78)", {
   .isNan <- function(par, ncmt, oral0, cs) {
     .a <- .ssArgs(cs)
     for (.deriv in c(FALSE, TRUE)) {
-      .r <- do.call(.ssCall, c(list(par, ncmt, oral0), .a, list(deriv = .deriv)))
+      expect_warning(
+        .r <- do.call(.ssCall, c(list(par, ncmt, oral0), .a, list(deriv = .deriv))),
+        "no steady state"
+      )
       .lab <- sprintf("ncmt %d oral %d type %d deriv %d", ncmt, oral0, .a$type, .deriv)
       expect_true(all(is.nan(.r$Alast[seq_len(ncmt + oral0)])), label = .lab)
     }
@@ -454,13 +457,32 @@ test_that("a growing depot has a steady state only while nothing enters it (#78)
     for (.cs in .ssCases(.ncmt, 1L)) {
       .a <- .ssArgs(.cs)
       .depot <- if (.a$type == 3L) .a$bolusCmt == 0L else .a$rate[1L] != 0
-      .r <- do.call(.ssCall, c(list(.par, .ncmt, 1L), .a))
-      .amt <- .r$Alast[seq_len(.ncmt + 1L)]
       if (.depot) {
-        expect_true(all(is.nan(.amt)))
+        expect_warning(.r <- do.call(.ssCall, c(list(.par, .ncmt, 1L), .a)), "no steady state")
+        expect_true(all(is.nan(.r$Alast[seq_len(.ncmt + 1L)])))
       } else {
+        expect_no_warning(.r <- do.call(.ssCall, c(list(.par, .ncmt, 1L), .a)))
+        .amt <- .r$Alast[seq_len(.ncmt + 1L)]
         expect_equal(.amt, do.call(.ssRef, c(list(.par, .ncmt, 1L), .a)), tolerance = 1e-8)
       }
     }
+  }
+})
+
+test_that("a solve reports a growing model's steady state to rxode2's recorder (#78)", {
+  .seHook <- function(on) .Call(`_rxode2lincmt_solveErrHook`, on)
+  on.exit(.seHook(FALSE))
+  .ev <- data.frame(time = c(0, 1, 2), cmt = c(0L, -1L, -1L), amt = c(100, 0, 0), rate = 0)
+  .ss <- data.frame(type = c(3L, 0L, 0L), tau = 12, var = 100, cmt = 0L)
+  .solve <- function(cl, useB) {
+    .par <- .hsPar(1L, 0L)
+    .par[1L] <- cl
+    .seHook(TRUE)
+    .hsRun(.ev, .par, 1L, 0L, useB = useB, ss = .ss)
+    .seHook(FALSE)
+  }
+  for (.useB in c(FALSE, TRUE)) {
+    expect_match(.solve(-2, .useB), "no steady state")
+    expect_identical(.solve(2, .useB), NA_character_)
   }
 })

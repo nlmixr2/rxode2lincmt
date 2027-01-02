@@ -695,6 +695,7 @@ RObject linCmtModelDouble(double dt,
                           int sensType=3,
                           double sensH=0.001) {
   stan::math::linCmtStan lc(ncmt, oral0, trans, deriv, type, ndiff);
+  lc.direct_ = true;
   if (type == linCmtSsInf) {
     lc.setSsInf(tinf, tau);
   } else if (type == linCmtSsBolus) {
@@ -773,6 +774,7 @@ RObject linCmtModelDouble(double dt,
   delete[] a;
   delete[] r;
   delete[] asave;
+  if (lc.growing_) Rcpp::warning(LC_NO_STEADY_STATE);
   return retList;
 }
 
@@ -806,6 +808,7 @@ List linCmtModelHess(double dt,
                      double amt = 0.0, int bolusCmt = 0, int ndiff = 0,
                      bool quadCarry = true) {
   stan::math::linCmtStan lc(ncmt, oral0, trans, true, type, ndiff);
+  lc.direct_ = true;
   if (type == linCmtSsInf) {
     lc.setSsInf(tinf, tau);
   } else if (type == linCmtSsBolus) {
@@ -843,6 +846,7 @@ List linCmtModelHess(double dt,
   Eigen::Matrix<double, -1, 1> Jg(n);
   lc.getJacCp(J, fx, theta, Jg);
   double val = lc.adjustF(fx, theta);
+  if (lc.growing_) Rcpp::warning(LC_NO_STEADY_STATE);
   return List::create(_["val"] = wrap(val),
                       _["Jg"] = wrap(Jg),
                       _["Hc"] = Hc,

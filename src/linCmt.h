@@ -110,6 +110,9 @@ namespace stan {
       double bolusAmt_ = 0.0;
       int bolusCmt_ = 0;
       int type_ = 0;
+      // a steady state was asked of a growing model (#78); an R call (direct_) warns, a solve reports it
+      mutable bool growing_ = false;
+      bool direct_ = false;
       int numDiff_ = 0;
       long long shapeKey_ = 0;  // the four shape fields packed (isSame is one compare)
       static long long packShape(int ncmt, int oral0, int trans, int numDiff) {
@@ -890,12 +893,22 @@ namespace stan {
         return true;
       }
 
+      // ssBolus() and ssInfinite() give NaN here: say why
+      template <typename T>
+      void linCmtSteadyGrowing(const lck::Micro<T>& mc) const {
+        const bool depot = type_ == linCmtSsBolus ? bolusCmt_ == 0 && bolusAmt_ != 0 : rate_[0] > 0;
+        if (!(lck::grows(mc) || (oral0_ == 1 && lck::val(mc.ka) < 0.0 && depot))) return;
+        growing_ = true;
+        if (!direct_ && _lcSolveErr != NULL) _lcSolveErr(LC_NO_STEADY_STATE);
+      }
+
       template <typename T>
       void linCmtSteady(const lck::Disp<T>& dp,
                         Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
         T y[lck::MS];
         const bool ok = type_ == linCmtSsBolus ? linCmtSteadyBolus<T>(dp, y)
                                                : linCmtSteadyInf<T>(dp, y);
+        if (ok) linCmtSteadyGrowing<T>(dp.mc);
         for (int i = 0; i < ncmt_ + oral0_; i++) ret(i) = ok ? y[i] : T(NA_REAL);
       }
 
