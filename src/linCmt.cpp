@@ -5994,6 +5994,22 @@ static int linCmtTimeEnd(rx_solving_options_ind *ind, int at) {
   while (end < n && lck::sameTime(t, linCmtTime(ind, IND(ind, ix)[end]))) ++end;
   return end;
 }
+// The sweep over the dosing records that come apart (dose parameters), up to the last observation.
+template <class Args, class Run>
+static int linCmtTapeDoseRun(rx_solving_options_ind *ind, Args *a, linCmtBind &wsp, rx_solving_options *op, int m,
+                             Run run, bool ties) {
+  // a record the tape does not follow, or no tape
+  a->why = wsp.tapeBad || _lcDoseRec == NULL ? 4 : 3;
+  if (a->why == 4 || wsp.tape.empty()) return 0;
+  LinCmtDoseList l;
+  l.ind = ind;
+  const int last = a->obsRow[a->nObs - 1];
+  if (!linCmtFwdAll(l, wsp, op, m, a->oral, ties ? linCmtTimeEnd(ind, last) : last)) { a->why = 4; return 0; }
+  for (lck::DoseRec &r : l.rec) if (ties && r.at >= 0) r.time = linCmtTime(ind, IND(ind, ix)[r.at]);
+  l.rec.reserve(1);  // never NULL: that is the sweep without dose parameters
+  return run(wsp.tape.data(), (int)wsp.tape.size(), l.rec.data(), (int)l.rec.size(),
+             l.ss.data(), a);
+}
 // A sweep (run, linCmtAdjHook.cpp) over the subject's tape: 1 ok, 0 with a->why set.  With dose parameters the dosing
 // records come apart, up to the last observation (ties: and those behind it at its time; they get their times).
 template <class Args, class Run>
@@ -6009,17 +6025,7 @@ static int linCmtTapeRun(rx_solving_options_ind *ind, Args *a, Run run, bool tie
     a->why = linCmtTapeObs(wsp, ind, op, m, a->oral, a->obsRow, a->nObs, rows);
     return a->why == 0 ? run(rows.data(), (int)rows.size(), NULL, 0, NULL, a) : 0;
   }
-  // a record the tape does not follow, or no tape
-  a->why = wsp.tapeBad || _lcDoseRec == NULL ? 4 : 3;
-  if (a->why == 4 || wsp.tape.empty()) return 0;
-  LinCmtDoseList l;
-  l.ind = ind;
-  const int last = a->obsRow[a->nObs - 1];
-  if (!linCmtFwdAll(l, wsp, op, m, a->oral, ties ? linCmtTimeEnd(ind, last) : last)) { a->why = 4; return 0; }
-  for (lck::DoseRec &r : l.rec) if (ties && r.at >= 0) r.time = linCmtTime(ind, IND(ind, ix)[r.at]);
-  l.rec.reserve(1);  // never NULL: that is the sweep without dose parameters
-  return run(wsp.tape.data(), (int)wsp.tape.size(), l.rec.data(), (int)l.rec.size(),
-             l.ss.data(), a);
+  return linCmtTapeDoseRun(ind, a, wsp, op, m, run, ties);
 }
 extern "C" int linCmtAdjObsTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
                                 linCmtAdjObsArgs *a);

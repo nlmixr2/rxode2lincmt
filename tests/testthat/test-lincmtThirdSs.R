@@ -1,4 +1,4 @@
-# linCmtThird() at steady states: beside estimated dose parameters, with a lag, iterated and stopped early (.ahChecker())
+# linCmtThird() at steady states: beside estimated dose parameters, lagged, iterated and stopped early (.ahChecker())
 
 .tsDose <- function(ss, rate = 0) list(.ahRec(0, 1, 40), .ahRec(2.2, 1, 60, rate = rate, ii = 3, ss = ss))
 
