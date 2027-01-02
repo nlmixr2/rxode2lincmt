@@ -56,7 +56,7 @@ test_that("second-order reads follow a modeled rate() and dur()", {
   .p <- c(cl = 0.4, v = 3)
   for (.mod in list(c("rate(central)=40", -1), c("dur(central)=2.2", -2))) {
     .e$rate <- c(as.numeric(.mod[2]), 0, 0, 0, 0, 0)
-    .m <- rxode2::rxode2(paste(
+    .m <- .rx("rxode2")(paste(
       c(
         paste0("cp=", .lin(-1, -1)),
         .mod[1],
@@ -65,7 +65,7 @@ test_that("second-order reads follow a modeled rate() and dur()", {
       ),
       collapse = "\n"
     ))
-    .run <- function(q) rxode2::rxSolve(.m, q, .e, returnType = "data.frame", cores = 1L)
+    .run <- function(q) .rx("rxSolve")(.m, q, .e, returnType = "data.frame", cores = 1L)
     .h <- .run(.p)
     for (.k in 1:2) {
       .d <- 1e-5 * .p[.k]

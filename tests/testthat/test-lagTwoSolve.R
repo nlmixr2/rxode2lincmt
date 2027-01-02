@@ -23,7 +23,7 @@
 
 test_that("own-lag reads follow steady states, iterated ones included", {
   .twSkip()
-  .ode <- rxode2::rxode2(
+  .ode <- .rx("rxode2")(
     "
     d/dt(depot) = -ka*depot
     d/dt(central) = ka*depot - (cl/v + q/v)*central + q/vp*periph
@@ -50,7 +50,7 @@ test_that("own-lag reads follow steady states, iterated ones included", {
     (.run(m, replace(.p, par, .p[[par]] + h), e)[[col]] - .run(m, replace(.p, par, .p[[par]] - h), e)[[col]]) / (2 * h)
   }
   for (.beside in list(NULL, "d/dt(eff)=cp-eff")) {
-    .m <- rxode2::rxode2(.ltsModel(.beside))
+    .m <- .rx("rxode2")(.ltsModel(.beside))
     for (.e in .events) {
       .got <- .run(.m, .p, .e)
       for (.q in 0:1) {

@@ -22,7 +22,7 @@
 # largest relative difference of the reads from the central differences of the ODE model in drv; NA: a read is NA
 .dirsCompare <- function(linMod, odeMod, drv, p, e) {
   run <- function(m, p) {
-    suppressWarnings(as.data.frame(rxode2::rxSolve(
+    suppressWarnings(as.data.frame(.rx("rxSolve")(
       m,
       p[intersect(names(p), m$params)],
       e,
@@ -70,8 +70,8 @@ test_that("alag() that differs between the doses: exact, NA with a covariate ste
   skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
   lag <- "exp(e1*(occ==1) + e2*(occ==2) + bl*WT)"
   cmd <- paste0("alag(central)=", lag)
-  linMod <- rxode2::rxode2(.dirsLin(1, paste0(lag, c("*(occ==1)", "*(occ==2)", "*WT")), cmd))
-  odeMod <- rxode2::rxode2(.dirsOde(cmd))
+  linMod <- .rx("rxode2")(.dirsLin(1, paste0(lag, c("*(occ==1)", "*(occ==2)", "*WT")), cmd))
+  odeMod <- .rx("rxode2")(.dirsOde(cmd))
   p <- c(cl = 0.4, v = 3, e1 = -0.7, e2 = -0.4, bl = 0.25)
   er <- .dirsCompare(linMod, odeMod, c("e1", "e2", "bl"), p, .dirsEvents(0, 6, c(0.3, 0.8)))
   expect_true(all(er < 1e-5))
@@ -85,8 +85,8 @@ test_that("modeled dur(): NA once a data record of the running infusion has anot
   skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
   dur <- "exp(tdur) + ad*WT"
   cmd <- paste0("dur(central)=", dur)
-  linMod <- rxode2::rxode2(.dirsLin(3, c("exp(tdur)", "WT"), cmd))
-  odeMod <- rxode2::rxode2(.dirsOde(cmd))
+  linMod <- .rx("rxode2")(.dirsLin(3, c("exp(tdur)", "WT"), cmd))
+  odeMod <- .rx("rxode2")(.dirsOde(cmd))
   p <- c(cl = 0.4, v = 3, tdur = 0.7, ad = 0)
   # WT changes between the infusions (they last 2 h)
   er <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 6, c(0.3, 0.8)))
@@ -101,14 +101,14 @@ test_that("alag() at a fixed infusion whose stop reads another covariate than it
   skip_if_not_installed("rxode2")
   skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
   cmd <- "alag(central)=exp(-0.7+bl*WT)"
-  m <- rxode2::rxode2(.dirsLin(1, "exp(-0.7+bl*WT)*WT", cmd))
+  m <- .rx("rxode2")(.dirsLin(1, "exp(-0.7+bl*WT)*WT", cmd))
   p <- c(cl = 0.4, v = 3, bl = 0.25)
   # 75 at 50 per hour: the stop's record is at 1.5, it acts at about 2.1
   for (wt in list(c(0.8, 0.8, 0.8, 0.3), c(0.8, 0.5, 0.1, -0.7), c(0.8, 0.5, 0.8, 0.8))) {
     e <- data.frame(time = c(0, 1, 1.7, 3), evid = c(1, 0, 0, 0), amt = c(75, 0, 0, 0), rate = c(50, 0, 0, 0), WT = wt)
     e$cmt <- "central"
     if (wt[2L] == 0.8) {
-      expect_lt(.dirsCompare(m, rxode2::rxode2(.dirsOde(cmd)), "bl", p, e), 1e-5)
+      expect_lt(.dirsCompare(m, .rx("rxode2")(.dirsOde(cmd)), "bl", p, e), 1e-5)
     } else {
       expect_equal(is.na(.drRun(m, p, e)$s1), c(FALSE, FALSE, TRUE))
     }

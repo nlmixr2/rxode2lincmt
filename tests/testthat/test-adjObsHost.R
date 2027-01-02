@@ -4,7 +4,7 @@ test_that("the host's dosing records: fixed f(), a reset, initial amounts, a com
   skip_if_not_installed("rxode2")
   skip_if_not_installed("Rcpp")
   skip_if_not(exists(".rxode2ptrs", envir = asNamespace("rxode2"), inherits = FALSE))
-  skip_if_not("rxode2LinCmtAdjArm" %in% names(rxode2::.rxode2ptrs()), "rxode2 without the costate-sweep hook")
+  skip_if_not("rxode2LinCmtAdjArm" %in% names(.rx(".rxode2ptrs")()), "rxode2 without the costate-sweep hook")
   .inc <- function(p) paste0("-I", system.file("include", package = p))
   .old <- Sys.getenv("PKG_CPPFLAGS", unset = NA)
   on.exit(if (is.na(.old)) Sys.unsetenv("PKG_CPPFLAGS") else Sys.setenv(PKG_CPPFLAGS = .old))
@@ -17,7 +17,7 @@ test_that("the host's dosing records: fixed f(), a reset, initial amounts, a com
   .obs <- c(0.9, 2.45, 3.1, 4.7, 7.6, 9.1)
   .x <- function(time, evid, amt = 0, cmt = "central") data.frame(time = time, evid = evid, amt = amt, cmt = cmt)
   .solve <- function(mod, par, ev) {
-    rxode2::rxSolve(
+    .rx("rxSolve")(
       mod,
       par[intersect(names(par), mod$params)],
       ev,
@@ -30,14 +30,14 @@ test_that("the host's dosing records: fixed f(), a reset, initial amounts, a com
   }
   .check <- function(records, extra = NULL, lag = TRUE) {
     .more <- c(extra, if (lag) "alag(central)=LAG")
-    .ml <- rxode2::rxode2(paste(c(.lin, .more), collapse = "\n"))
-    .mo <- rxode2::rxode2(paste(c(.ode, .more), collapse = "\n"))
+    .ml <- .rx("rxode2")(paste(c(.lin, .more), collapse = "\n"))
+    .mo <- .rx("rxode2")(paste(c(.ode, .more), collapse = "\n"))
     .ev <- do.call(rbind, c(records, lapply(.obs, .x, evid = 0)))
     .ev <- .ev[order(.ev$time), ]
     .prm <- c("cl", "v", if (lag) "LAG")
     # lane 8: alag() of the central compartment
     adjHostArm(
-      rxode2::.rxode2ptrs(),
+      .rx(".rxode2ptrs")(),
       1L,
       0L,
       .par[c("cl", "v")],
@@ -88,7 +88,7 @@ test_that("steady state with central switched off: only the depot fills, forward
     data.frame(time = time, evid = evid, amt = amt, cmt = cmt, ss = ss, ii = ii, rate = rate)
   }
   .solve <- function(mod, par, ev) {
-    rxode2::rxSolve(
+    .rx("rxSolve")(
       mod,
       par[mod$params[mod$params %in% names(par)]],
       ev,
@@ -99,8 +99,8 @@ test_that("steady state with central switched off: only the depot fills, forward
       rtol = 1e-13
     )
   }
-  .ml <- rxode2::rxode2(.lin)
-  .mo <- rxode2::rxode2(.ode)
+  .ml <- .rx("rxode2")(.lin)
+  .mo <- .rx("rxode2")(.ode)
   for (.ss in 1:2) {
     for (.rate in c(0, 40)) {
       .ev <- do.call(
@@ -117,7 +117,7 @@ test_that("steady state with central switched off: only the depot fills, forward
       )
       .ev <- .ev[order(.ev$time), ]
       .info <- paste("ss", .ss, "rate", .rate)
-      adjHostArm(rxode2::.rxode2ptrs(), 1L, 1L, .par[c("cl", "v", "ka")], c(0L, 1L, 2L), c(0, 0, 0))
+      adjHostArm(.rx(".rxode2ptrs")(), 1L, 1L, .par[c("cl", "v", "ka")], c(0L, 1L, 2L), c(0, 0, 0))
       .l <- .solve(.ml, .par, .ev)
       .r <- adjHostDisarm()
       .o <- .solve(.mo, .par, .ev)

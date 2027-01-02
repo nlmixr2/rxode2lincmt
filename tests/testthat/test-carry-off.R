@@ -9,7 +9,7 @@ test_that("the carry empties and holds a turned-off compartment", {
     sprintf("linCmtB(rx__PTR__, t, 0, 1, 1, %d, %d, 1, %s, %s, 0, 0, 0, ka)", w1, w2, p, x)
   }
   pre <- "cl = 0.37*exp(e)*WT\nv = 2.7\nka = 1.2"
-  lin <- rxode2::rxode2(paste(
+  lin <- .rx("rxode2")(paste(
     c(
       pre,
       paste0("cp = ", l(-1, -1)),
@@ -23,7 +23,7 @@ test_that("the carry empties and holds a turned-off compartment", {
     ),
     collapse = "\n"
   ))
-  ode <- rxode2::rxode2(paste(
+  ode <- .rx("rxode2")(paste(
     c(pre, "d/dt(depot) = -ka*depot", "d/dt(central) = ka*depot - cl/v*central", "cp = central/v"),
     collapse = "\n"
   ))
@@ -42,7 +42,7 @@ test_that("the carry empties and holds a turned-off compartment", {
     e <- cases[[n]][order(cases[[n]]$time), ]
     e$WT <- seq(0.7, 1.4, length.out = nrow(e))
     run <- function(m, eta) {
-      rxode2::rxSolve(
+      .rx("rxSolve")(
         m,
         c(e = eta),
         e,

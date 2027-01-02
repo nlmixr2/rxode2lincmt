@@ -9,7 +9,7 @@
   skip_if_not_installed("rxode2")
   skip_if_not_installed("Rcpp")
   skip_if_not(exists(".rxode2ptrs", envir = asNamespace("rxode2"), inherits = FALSE))
-  skip_if_not("rxode2LinCmtAdjArm" %in% names(rxode2::.rxode2ptrs()), "rxode2 without the costate-sweep hook")
+  skip_if_not("rxode2LinCmtAdjArm" %in% names(.rx(".rxode2ptrs")()), "rxode2 without the costate-sweep hook")
   .inc <- function(p) paste0("-I", system.file("include", package = p))
   .old <- Sys.getenv("PKG_CPPFLAGS", unset = NA)
   on.exit(if (is.na(.old)) Sys.unsetenv("PKG_CPPFLAGS") else Sys.setenv(PKG_CPPFLAGS = .old))
@@ -31,7 +31,7 @@
   .line <- c(F = "f(central)=F", LAG = "alag(central)=LAG", RTE = "rate(central)=RTE", DUR = "dur(central)=DUR")
   .obs <- c(0.9, 2.45, 3.1, 4.7, 7.6, 9.1)
   .solve <- function(mod, par, ev, maxSS = 5000) {
-    rxode2::rxSolve(
+    .rx("rxSolve")(
       mod,
       par[intersect(names(par), mod$params)],
       ev,
@@ -50,7 +50,7 @@
   .model <- function(lines) {
     k <- paste(lines, collapse = "\n")
     if (!exists(k, envir = .models, inherits = FALSE)) {
-      assign(k, rxode2::rxode2(k), envir = .models)
+      assign(k, .rx("rxode2")(k), envir = .models)
     }
     get(k, envir = .models)
   }
@@ -64,7 +64,7 @@
     .ev <- .ev[order(.ev$time), ]
     .prm <- c("cl", "v", dose)
     .sweep <- function(p) {
-      adjHostArm(rxode2::.rxode2ptrs(), 1L, 0L, p[c("cl", "v")], c(0L, 1L, .lane[dose]), c(0, 0, p[dose]))
+      adjHostArm(.rx(".rxode2ptrs")(), 1L, 0L, p[c("cl", "v")], c(0L, 1L, .lane[dose]), c(0, 0, p[dose]))
       on.exit(adjHostDisarm())
       .solve(.ml, p, .ev, maxSS)
       .r <- adjHostDisarm()
@@ -121,7 +121,7 @@
     .n <- length(.prm)
     .sums <- function(p) {
       .val <- c(numeric(length(slots)), p[dose])
-      thirdHostArm(rxode2::.rxode2ptrs(), 1L + two, as.integer(two), th * p[.slot], .lanes, .val)
+      thirdHostArm(.rx(".rxode2ptrs")(), 1L + two, as.integer(two), th * p[.slot], .lanes, .val)
       on.exit(thirdHostDisarm())
       .solve(.ml, p, .ev, maxSS)
       .r <- thirdHostDisarm()

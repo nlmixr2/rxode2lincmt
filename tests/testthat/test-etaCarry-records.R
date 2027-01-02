@@ -33,11 +33,11 @@
   )
   read <- c(paste0("c1=", l(-33, 0)), paste0("c2=", l(-34, 0)))
   list(
-    lin = rxode2::rxode2(paste(
+    lin = .rx("rxode2")(paste(
       c(pre, paste0("cp=", l(-1, -1)), f, put, paste0("a=", l(-32, 0)), read),
       collapse = "\n"
     )),
-    ode = rxode2::rxode2(paste(c(pre, ode, f), collapse = "\n"))
+    ode = .rx("rxode2")(paste(c(pre, ode, f), collapse = "\n"))
   )
 }
 
@@ -168,7 +168,7 @@ test_that("a reset as the second record keeps the derivatives of the steady stat
 test_that("the eta carry reads NA where a midpoint covariate moves that only multiplies eta", {
   .erSkip()
   l <- function(w1, w2, p = "0,0,0,0") sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, %s, 0.0)", w1, w2, p)
-  lin <- rxode2::rxode2(paste(
+  lin <- .rx("rxode2")(paste(
     c(
       "cl=0.37*exp(e*WT)\nv=2.7",
       paste0("cp=", l(-1, -1)),
@@ -179,7 +179,7 @@ test_that("the eta carry reads NA where a midpoint covariate moves that only mul
     ),
     collapse = "\n"
   ))
-  ode <- rxode2::rxode2("cl=0.37*exp(e*WT)\nv=2.7\nd/dt(central)=-cl/v*central\ncp=central/v")
+  ode <- .rx("rxode2")("cl=0.37*exp(e*WT)\nv=2.7\nd/dt(central)=-cl/v*central\ncp=central/v")
   # at e = 0 every record has the same clearance, and another derivative of it
   for (dose in list(.erRec(0, 1, 100), .erRec(0, 1, 100, 20, ss = 1, ii = 60))) {
     e <- rbind(dose, .erRec(c(2, 4, 8, 20)))

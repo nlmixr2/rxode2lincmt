@@ -145,7 +145,7 @@ test_that("the third derivatives equal differences of the second", {
           (s2(p) - s2(q)) / (2 * h)
         }
         ref <- (4 * d(1e-3) - d(2e-3)) / 3 * outer(u, u)
-        expect_lt(max(abs(t3[, , k] - ref)) / max(abs(t3)), 1e-7, label = paste(nm, sc, k))
+        expect_lt(max(abs(matrix(t3, ncol = n)[, k] - c(ref))) / max(abs(t3)), 1e-7, label = paste(nm, sc, k))
       }
     }
   }
@@ -212,7 +212,7 @@ test_that("compartments off: third order agrees with the second-order sweep and 
           (.ltSym2(third(p), n) - .ltSym2(third(q), n)) / (2 * h)
         }
         ref <- (4 * d(1e-3) - d(2e-3)) / 3 * outer(u, u)
-        expect_lt(max(abs(t3[, , k] - ref)) / max(abs(t3)), 1e-7, label = paste(info, k))
+        expect_lt(max(abs(matrix(t3, ncol = n)[, k] - c(ref))) / max(abs(t3)), 1e-7, label = paste(info, k))
       }
     }
   }

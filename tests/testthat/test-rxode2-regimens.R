@@ -44,7 +44,7 @@ test_that("the dose-time and Hessian reads of random regimens are right or NA", 
   .d5 <- function(f, h) (-f(2 * h) + 8 * f(h) - 8 * f(-h) + f(-2 * h)) / (12 * h)
   for (.oral in 0:1) {
     .lagged <- if (.oral) "depot" else "central"
-    .m <- rxode2::rxode2(paste(
+    .m <- .rx("rxode2")(paste(
       c(
         paste0("cp <- ", .rrCall(-1, -1, .oral)),
         paste0("g <- ", .rrCall(-2, 0, .oral)),
@@ -58,7 +58,7 @@ test_that("the dose-time and Hessian reads of random regimens are right or NA", 
     .run <- function(n = "tl", d = 0) {
       .q <- .p
       .q[n] <- .q[n] + d
-      as.data.frame(rxode2::rxSolve(.m, .q, .ev, returnType = "data.frame", addDosing = FALSE))
+      as.data.frame(.rx("rxSolve")(.m, .q, .ev, returnType = "data.frame", addDosing = FALSE))
     }
     .r <- .run()
     .fd <- cbind(
